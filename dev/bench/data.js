@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796223450536,
+  "lastUpdate": 1796325829693,
   "repoUrl": "https://github.com/QianQianLuLu1/FlashGaze",
   "entries": {
     "Benchmark": [
@@ -4714,6 +4714,89 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.000012846408557750802",
             "extra": "mean: 285.4851999991581 usec\nrounds: 10"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "FlashGaze Init",
+            "email": "init@flashgaze.local"
+          },
+          "committer": {
+            "name": "FlashGaze Init",
+            "email": "init@flashgaze.local"
+          },
+          "id": "8d35cee54aa340a9a5abdb85f86b9ffbc058208f",
+          "message": "docs(ci): §11 补本轮的五项口径与 tip 运行结论，并说明那几条 cancelled 不是失败\n\n§1–§5 五项口径是为 gh-pages 那轮写的，第四轮（§11）此前只给了根因/修法/红绿表，读者要自己\n推断五项是否沿用。补 §11.0 逐条写死：依赖 0 新增（git diff 只有 tests/ 与 docs/）、启动与验证\n命令、错误处理（不动生产分支，被测工具的 rc=2 与四类分类语义保持；新增的是测试侧「解码失败在\nPOSIX 抛异常、在 Windows 返回 None」这一口径）、参数校验（复用 _run 的 encoding 入参，守卫无\n入参、不设白名单）、基础测试用例（指向 11.4 的正常/异常/边界三类红绿表）。\n\n另记录文档跟进提交的远端结果：8b1345d / 5232bbe / 50c4713 的 CI 因 concurrency.cancel-in-progress\n被后续推送取消 —— cancelled 不是 failure，是我连推文档的副作用；tip 475633d 的 CI run\n42206547889 = success（21 job，0 非绿）、Benchmark 42206548111 = success，gh-pages 推进到\nf8bef9a8。纯文档，无代码改动。",
+          "timestamp": "2026-11-06T11:30:30Z",
+          "url": "https://github.com/QianQianLuLu1/FlashGaze/commit/8d35cee54aa340a9a5abdb85f86b9ffbc058208f"
+        },
+        "date": 1796325829418,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "benchmarks/test_batch_bench.py::test_score_batch_small_20",
+            "value": 12.600489163589511,
+            "unit": "iter/sec",
+            "range": "stddev: 0.004137978977871394",
+            "extra": "mean: 79.36199833333528 msec\nrounds: 3"
+          },
+          {
+            "name": "benchmarks/test_batch_bench.py::test_score_batch_full_100_2000x1500",
+            "value": 0.30652330361005026,
+            "unit": "iter/sec",
+            "range": "stddev: 0.12131947447355079",
+            "extra": "mean: 3.2623946963333332 sec\nrounds: 3"
+          },
+          {
+            "name": "benchmarks/test_cv_engine_bench.py::test_evaluate_2000x1500",
+            "value": 13.034119394788453,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0015361477684544197",
+            "extra": "mean: 76.72171550000061 msec\nrounds: 8"
+          },
+          {
+            "name": "benchmarks/test_cv_engine_bench.py::test_evaluate_512x384",
+            "value": 220.60500979095795,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00003261164111041149",
+            "extra": "mean: 4.532988624998069 msec\nrounds: 8"
+          },
+          {
+            "name": "benchmarks/test_cv_engine_bench.py::test_compute_sharpness_inmemory",
+            "value": 2442.236423187629,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000019371247454401633",
+            "extra": "mean: 409.46076739564427 usec\nrounds: 1509"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_decode_bgr_jpeg_2000x1500",
+            "value": 22.11803394539171,
+            "unit": "iter/sec",
+            "range": "stddev: 0.007368225035108456",
+            "extra": "mean: 45.21197509999979 msec\nrounds: 10"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_downscale_inter_area_3840",
+            "value": 46.12113716676974,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0003998043769851627",
+            "extra": "mean: 21.682032608695078 msec\nrounds: 46"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_encode_bgr_b64_2000x1500",
+            "value": 97.6551820001052,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00014518425686485303",
+            "extra": "mean: 10.240111989130519 msec\nrounds: 92"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_iter_images_scan",
+            "value": 1529.5569286566133,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000026388219173638042",
+            "extra": "mean: 653.7840999996547 usec\nrounds: 10"
           }
         ]
       }
