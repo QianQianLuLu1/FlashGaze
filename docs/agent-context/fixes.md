@@ -522,8 +522,9 @@
   `extras-health.yml` 的 charts 与 sentinel 两处内联脚本同缺陷（sentinel 已有身份，但同样
   `--depth=50`）。
 - **取证**：本机 `gh` 未登录，改用只读 REST（凭据来自本机 git credential，未落盘/未改配置）
-  拿到 run 列表、jobs/steps、check-run 注解、job 日志、branches、rulesets；关键日志原文与
-  证据缺口见 `docs/ci-fix-plan.md` 附录 A / A.6。
+  拿到 run 列表、jobs/steps、check-run 注解、job 日志、branches、rulesets；关键日志原文见
+  本节下方引用的 job 日志片段。证据缺口如实保留：`commit_refs_rules` 的触发机制在平台侧、
+  仓库内不可复现（`rulesets=0`、`gh-pages` 未保护），只能定性为瞬时内部错误。
 - **修复（依赖零新增，未改测试矩阵/阈值/超时，未用 skip/xfail/重试掩盖）**：
   新增 `tools/ci/push_gh_pages.py`——参数校验、完整 fetch、显式身份、
   `fatal-auth` / `non-fast-forward` / `transient` / `unknown` 分类、有界退避、

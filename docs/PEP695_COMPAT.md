@@ -18,7 +18,7 @@ PEP 695（Python 3.12 引入）提供了更简洁的类型参数语法：
 - 依赖侧连带约束：`numpy>=1.24.0,<2.3` 的上限有**两个独立成因**，任一未解除都不能放宽——① numpy **2.3** 起 `requires-python` 升至 `>=3.11`（官方发布说明：2.3.0 支持 Python 3.11–3.13），与本项目 `requires-python = ">=3.10"` 直接冲突，这是当前 `<2.3` 的**生效约束**；② numpy **2.5+** 内置 stubs 使用 PEP 695 `type` 语法，与 mypy 的 py3.10 目标冲突。
 - mypy 的 PEP 695 解析门槛实测为 **3.12**（mypy 1.20.2：`--python-version 3.10` 与 `3.11` 均报 `Type statement is only supported in Python 3.12 and greater`，仅 `3.12` 通过）。因此「把 mypy 目标升到 3.11」**不能**解除成因 ②，解锁下限必须是 3.12+。
 
-> 上游跟踪现状（截至 2026-08）：mypy issue [#15238 "Support for PEP 695"](https://github.com/python/mypy/issues/15238) 仍指出低 `python_version` 目标下解析受限，未完整支持向下兼容。本治理文档即用于持续跟踪该进展。
+> 上游跟踪现状（复核于 2026-12-11）：总议题 mypy [#15238 "Support for PEP 695"](https://github.com/python/mypy/issues/15238) 已于 **2024-09-23 关闭**（PEP 695 自 mypy 1.11 起默认启用），但关闭说明同时声明「仍有已知缺口、余项拆到 `topic-pep-695` 标签下的独立 issue」。**「`python_version < 3.12` 目标下能解析 PEP 695」这一条至今没有兑现**：本项目在钉版 `mypy 1.20.2` 上实测，`--python-version 3.10` / `3.11` 均报 `Type statement is only supported in Python 3.12 and greater`，仅 `3.12` 通过。因此本文件的解锁口径不变，且**以本仓实测为生效依据**，不以议题状态为准。
 
 ## 2. 约束链
 
@@ -42,7 +42,7 @@ requires-python = ">=3.10"            # pyproject [project]
 
 | 跟踪项 | 位置 / 链接 | 关注信号 |
 |---|---|---|
-| mypy PEP 695 支持总议题 | [python/mypy#15238](https://github.com/python/mypy/issues/15238) | 是否声明支持 `python_version < 3.12` 目标下的 PEP 695 解析；是否合入相关 PR |
+| mypy PEP 695 支持总议题 | [python/mypy#15238](https://github.com/python/mypy/issues/15238) | 已关闭（2024-09-23，1.11 起默认启用）；改看 `topic-pep-695` 标签下是否出现「低 `python_version` 目标解析」相关条目（关闭说明明确留有已知缺口） |
 | mypy 发布说明 | [mypy changelog](https://mypy.readthedocs.io/en/stable/changelog.html) | 出现 "PEP 695" + "older Python versions" / "backport parsing" 类条目 |
 | mypy 钉定版本 | `requirements-dev.txt` `mypy==1.20.2`（原 `>=1.11,<2` 区间；`<2` 上界承载的解锁语义已并入钉版注释） | 解锁后改钉接纳 PEP 695 解析的新单版本，钉版本身不改变解锁条件 |
 | numpy stubs PEP 695 使用 | `numpy` 2.3（`requires-python` 跃迁）与 2.5+（stubs 语法）发布说明 | 2.3 起是否恢复 py3.10 支持；stubs 是否回退/隔离 PEP 695 语法，或 mypy 已能兼容 |
@@ -56,6 +56,10 @@ python -m mypy --python-version 3.12 flashgaze   # 仅验证解析能力，不�
 ```
 
 > 注意：上面命令以 `--python-version` 覆盖仅用于本地探测，**不修改** `pyproject.toml` 的正式配置；正式解锁见第 5 节。
+>
+> 现场判别：若本机 numpy 已被装到 `2.5+`（越过 `pyproject.toml` 的 `<2.3` 上限），`--python-version 3.10` 会直接停在
+> `numpy/__init__.pyi: Type statement is only supported in Python 3.12 and greater [syntax]`——这是成因 ② 的现场，
+> **不是本仓代码的问题**；同理此时不带参数的 `python -m mypy` 也必红。先把 numpy 装回约束内（或改用干净 venv）再判定。
 
 ## 4. 解锁检查单（OR 两路）
 

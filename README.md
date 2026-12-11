@@ -10,7 +10,7 @@ Hybrid CV + VLM engine for scoring and filtering photos on your machine, designe
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![CI](https://github.com/QianQianLuLu1/FlashGaze/actions/workflows/ci.yml/badge.svg)](https://github.com/QianQianLuLu1/FlashGaze/actions/workflows/ci.yml)
 [![Codecov](https://codecov.io/gh/QianQianLuLu1/FlashGaze/badge.svg)](https://codecov.io/gh/QianQianLuLu1/FlashGaze)
-[![Tests](https://img.shields.io/badge/tests-1030%20passed%20(2026--10--17%20snapshot)-brightgreen.svg)](#testing)
+[![Tests](https://img.shields.io/badge/tests-1069%20passed%20(2026--12--11%20snapshot)-brightgreen.svg)](#testing)
 [![Version](https://img.shields.io/badge/version-0.1.2-orange.svg)](#)
 
 **[English](#english) · [中文](#中文)**
@@ -261,7 +261,7 @@ The table above is the `score` surface. `flashgaze cleanup` shares the scoring k
 | `--force` | Bypass the 95% batch-deletion guard. **Must** be paired with `--confirm-fingerprint`; `--force` on its own is rejected with exit code 1 **before scoring starts** (no VLM cost is burned on an input that cannot pass) |
 | `--confirm-fingerprint FP` | The `summary.fingerprint` of the pending-delete list, taken from an earlier **`--json`** dry-run report (the human-readable report prints only a `<fingerprint>` placeholder). Missing or stale → the whole batch is blocked, nothing is deleted, exit code 1 (`status="blocked"` over MCP) |
 | `--no-recycle` | Delete in place instead of moving to the recycle bin — no rollback point, therefore requires `--force` |
-| `--guard-min-sample N` | Fewest scored images before the ratio guard engages (default 6 = `CLEANUP_GUARD_MIN_SAMPLE`, floored at 1). Declared in the shared scoring group, so `score` accepts it too, though it only constrains the deletion guard. The guard cannot be switched off by configuration; passing it requires `--force` plus a matching fingerprint |
+| `--guard-min-sample N` | Fewest scored images before the ratio guard engages (default 6 = `CLEANUP_GUARD_MIN_SAMPLE`, floored at 1). Declared in the shared scoring group, so `score` accepts it too, though it only constrains the deletion guard. The guard cannot be switched off by configuration. Bypassing it is the only path that needs `--force` **plus** a matching fingerprint — the flag itself needs neither |
 
 `flashgaze restore` rolls one cleanup batch back from its audit manifest:
 
@@ -605,7 +605,7 @@ pytest tests/ -v --cov=flashgaze --cov-report=term-missing
 
 The default run carries a baked-in filter (`pyproject.toml` `[tool.pytest.ini_options]`, review item M-17): `addopts = '-m "not e2e"'` plus `testpaths = ["tests"]`, so a bare `pytest` / `pytest tests/` only collects `tests/` and never touches the browser-E2E suite or the top-level `benchmarks/` — one machine-executable definition of what a pass covers. An explicit `-m` on the command line overrides the default entirely (re-state all exclusions you need, e.g. `-m "not slow and not e2e"`); `-o addopts=` lifts the default; `make test` / `make test-all` are the one-click equivalents.
 
-**Dated snapshot — 2026-10-17, Windows / Python 3.12.10, extras `mcp,gui,exif,xlsx` installed:** `python -m pytest tests/ --collect-only -q` reports `1058/1096 tests collected (38 deselected)`, and `python -m pytest tests/ -q` reports `1030 passed / 28 skipped / 38 deselected`. The 38 deselected are the **two** module-level `e2e` suites — the Playwright Web GUI tests (`tests/e2e/test_webui_e2e.py`) **and** the CLI end-to-end tests (`tests/test_cli_e2e.py`); each carries a module-level `pytestmark`, so the default filter drops both together. These totals move with the installed extras (a module whose dependency is absent skips during collection), so read them as a snapshot rather than a contract; the durable invariant is the default filter itself (and the fact that what it drops is exactly those two module-level `e2e` suites), whereas `38 deselected` is just this snapshot's count and will move as e2e cases are added or removed. Coverage spans the CV engine, VLM client, hybrid scorer, exporter, CLI parser, end-to-end flows, reproducibility, config layers, and the three-layer Web GUI below.
+**Dated snapshot — 2026-12-11, Windows / Python 3.12.10, extras `mcp,gui,exif,xlsx` installed (no `cv-enhanced` contrib deps, no `portrait`/`dedup`):** `python -m pytest tests/ --collect-only -q` reports `1105/1143 tests collected (38 deselected)`, and `python -m pytest tests/ -q` reports `1069 passed / 36 skipped / 38 deselected`. The skip count is higher than CI's because this box has neither `opencv-contrib` (BRISQUE noise) nor `face_recognition`/`imagededup`; a machine with the full extras skips less — that is the first reason the numbers are a snapshot, not a contract. The 38 deselected are the **two** module-level `e2e` suites — the Playwright Web GUI tests (`tests/e2e/test_webui_e2e.py`) **and** the CLI end-to-end tests (`tests/test_cli_e2e.py`); each carries a module-level `pytestmark`, so the default filter drops both together. These totals move with the installed extras (a module whose dependency is absent skips during collection), so read them as a snapshot rather than a contract; the durable invariant is the default filter itself (and the fact that what it drops is exactly those two module-level `e2e` suites), whereas `38 deselected` is just this snapshot's count and will move as e2e cases are added or removed. Coverage spans the CV engine, VLM client, hybrid scorer, exporter, CLI parser, end-to-end flows, reproducibility, config layers, and the three-layer Web GUI below.
 
 Coverage gate: total coverage must stay ≥ 80% (configured in `.coveragerc`, enforced by the same `pytest --cov` run locally and in CI). `mcp_server`, `webui/app`, and `exif_writer` are inside the gate — the main CI matrix installs the lightweight `mcp,gui,exif,heic` extras so their tests run there (without them the gate measures skipped tests: 79.31% in practice). The three dependency-heavy optional modules (`xlsx_exporter`, `deduplicator`, `portrait_engine`) are excluded from the main gate and enforced by the CI `extras` job instead (`.coveragerc-extras`: unconditional hard floor of 50% overall plus per-module floors in `ci.yml`; see `docs/extras-governance.md`). Each of the 12 matrix legs uploads two artifacts — `coverage-<os>-py<ver>` (only `coverage.xml`, so cross-leg diffs stay comparable) and `junit-<os>-py<ver>` — and writes its own pass/fail/error line to the job summary; a leg that breaks is diagnosable without guessing. `coverage` itself is pinned to a single version in `requirements-dev.txt`: coverage 7.17.0 dropped Python 3.10, so an unpinned matrix resolves two different measurement engines in one run and the per-leg numbers stop being comparable (see `docs/agent-context/pitfalls.md` §3.7). The static-analysis toolchain is pinned the same way (`ruff==0.16.10` / `mypy==1.20.2` / `types-requests==2.33.0.20261006`) so a red `lint` / `typecheck` job is attributable. Note that both jobs run on ubuntu, and two classes of failure are invisible from a Windows dev box by construction — `EXE001` needs a file exec bit that NTFS does not have, and mypy resolves typeshed's `sys.platform` branches for the machine it runs on — so `make typecheck-posix` supplies the other view locally (see §3.8).
 
@@ -655,7 +655,7 @@ python -m ruff format .        # format before committing
 python -m ruff check .
 ```
 
-Lint and format enforcement runs in CI (`lint` job, blocking). The configuration lives in `pyproject.toml` (`[tool.ruff]`): `target-version = "py310"`, `line-length = 100`, and the ruff 0.16 default rule set (413 rules) with RUF001–RUF003 disabled (false positives on Chinese comments). The ruff version is pinned to a minor range (`>=0.16,<0.17`) because ruff expands its default rule set across minor versions — upgrades arrive as reviewed Dependabot PRs. Broad `except Exception` blocks on fault-isolation paths (per-image / per-plugin degradation, entry-point error mapping) carry per-line `# noqa: BLE001` with the justification. The same checks run locally before commit via a pre-commit hook and the Makefile — see [Local Code Quality Guard](#local-code-quality-guard).
+Lint and format enforcement runs in CI (`lint` job, blocking). The configuration lives in `pyproject.toml` (`[tool.ruff]`): `target-version = "py310"`, `line-length = 100`, and the ruff 0.16 default rule set (413 rules) with RUF001–RUF003 disabled (false positives on Chinese comments). The ruff version is pinned to a **single release** in `requirements-dev.txt` (`ruff==0.16.10`), so CI and a local install always run the same rule set — an upgrade arrives as a reviewed Dependabot PR and is re-pinned, never resolved as a range (ruff expands its default rule set across minor versions, which is exactly why a range is unsafe here). Broad `except Exception` blocks on fault-isolation paths (per-image / per-plugin degradation, entry-point error mapping) carry per-line `# noqa: BLE001` with the justification. The same checks run locally before commit via a pre-commit hook and the Makefile — see [Local Code Quality Guard](#local-code-quality-guard).
 
 ## Security Scanning
 
@@ -668,7 +668,7 @@ Dependency security scanning runs in the dedicated `security.yml` workflow, trig
 
 ## Local Code Quality Guard
 
-Today ruff and mypy run **only in CI**, so non-compliant code can still be committed. The repo ships two complementary local guards that reuse the *exact same* commands as the CI `lint` / `typecheck` jobs (so versions and rules stay in `pyproject.toml` — single source of truth, zero drift):
+CI's `lint` / `typecheck` jobs are the gate that can actually block a merge; the repo also ships two complementary local guards that reuse the *exact same* commands (so versions and rules stay in `pyproject.toml` — single source of truth, zero drift), which means the same check fires before a commit is accepted locally:
 
 - **pre-commit hook** (`.pre-commit-config.yaml`): auto-runs `ruff check`, `ruff format --check`, `mypy`, and `python -m tools.check_agents_md` (AGENTS.md section + scoped-doc integrity) on every `git commit`. Install once with:
   ```bash
@@ -850,6 +850,8 @@ pip install -e ".[xlsx]"   # Excel 清单导出（openpyxl）
 
 ## 快速开始
 
+> 不写代码、只想把工具交给 AI 助手用（或帮别人装）？先读 [`使用指南.md`](使用指南.md)：里面用白话说明了每个文件夹是干什么的，以及「要装进 AI 助手的是根目录的 `SKILL.md` 文件」这个最容易搞错的地方。
+
 ```bash
 # 零成本快速初筛（仅 CV，无需 API Key）
 flashgaze ./photos --top 30 --json --no-vlm
@@ -969,7 +971,7 @@ flashgaze restore ./photos/.flashgaze_deleted_2026-10-17T091200Z_1234.jsonl
 | `--force` | 越过 95% 批量删除护栏。**必须**与 `--confirm-fingerprint` 同行；单独使用会在**评分开始前**就以退出码 1 被拒（不在必然被拦的输入上白烧 VLM 算力） |
 | `--confirm-fingerprint FP` | 来自先前**带 `--json` 的** dry_run 报告 `summary.fingerprint` 的待删清单指纹（人类可读报告在拦截时只打印 `<指纹>` 占位符，取不到真实值）。缺失或过期 → 整批拦截、一张不删、退出码 1（MCP 侧 `status="blocked"`） |
 | `--no-recycle` | 直接删除而不进回收站（无回滚点），因此必须配 `--force` |
-| `--guard-min-sample N` | 护栏启用所需的最少评分图数（默认 6 = `CLEANUP_GUARD_MIN_SAMPLE`，下限钳到 1）。声明在共用的评分参数组里，故 `score` 也接受该旗，但它只约束删除护栏。护栏**不可经配置关闭**，放行只能走 `--force` + 匹配指纹 |
+| `--guard-min-sample N` | 护栏启用所需的最少评分图数（默认 6 = `CLEANUP_GUARD_MIN_SAMPLE`，下限钳到 1）。声明在共用的评分参数组里，故 `score` 也接受该旗，但它只约束删除护栏。护栏**不可经配置关闭**；只有「护栏拦截后放行」这条路径需要 `--force` + 匹配指纹，该旗本身不需要 |
 
 `flashgaze restore` 按审计清单整批回滚一次清理：
 
@@ -1311,7 +1313,7 @@ pytest tests/ -v --cov=flashgaze --cov-report=term-missing
 
 默认运行带内置过滤（`pyproject.toml` 的 `[tool.pytest.ini_options]`，审查项 M-17）：`addopts = '-m "not e2e"'` + `testpaths = ["tests"]`——裸跑 `pytest` / `pytest tests/` 只收集 `tests/`，不触及浏览器 E2E 与顶层 `benchmarks/`，「什么算一次通过」由此有机器可执行的单一定义。命令行显式 `-m` 会整体覆盖默认（自定义时须写全排除项，如 `-m "not slow and not e2e"`）；`-o addopts=` 整体解除默认过滤；一键入口为 `make test` / `make test-all`。
 
-**带日期的实测快照 —— 2026-10-17，Windows / Python 3.12.10，已装 extras `mcp,gui,exif,xlsx`：** `python -m pytest tests/ --collect-only -q` 报 `1058/1096 tests collected (38 deselected)`；`python -m pytest tests/ -q` 报 `1030 通过 / 28 跳过 / 38 取消选择`。被取消选择的 38 项来自**两个**模块级 `e2e` 套件——Playwright Web GUI 用例（`tests/e2e/test_webui_e2e.py`）**与** CLI 端到端用例（`tests/test_cli_e2e.py`）；两者都以模块级 `pytestmark` 声明，故被默认过滤一并排除。总数随已装 extras 变动（依赖缺失的模块在收集阶段即跳过），因此把它当快照读，别当契约；长期成立的不变量只有默认过滤本身（以及「它排除的恰好是上述两个模块级 `e2e` 套件」这一事实），`38 deselected` 只是本次快照的读数，随 e2e 用例增减而变。覆盖 CV 引擎、VLM 客户端、混合评分器、导出器、CLI 解析器、端到端流程、可复现性、配置层，以及下述 Web GUI 三层覆盖。
+**带日期的实测快照 —— 2026-12-11，Windows / Python 3.12.10，已装 extras `mcp,gui,exif,xlsx`（未装 `cv-enhanced` 的 contrib 依赖，也未装 `portrait`/`dedup`）：** `python -m pytest tests/ --collect-only -q` 报 `1105/1143 tests collected (38 deselected)`；`python -m pytest tests/ -q` 报 `1069 通过 / 36 跳过 / 38 取消选择`。跳过数比 CI 多，原因是本机既无 `opencv-contrib`（BRISQUE 噪点）也无 `face_recognition`/`imagededup`；装全 extras 的机器跳过更少——这正是「当快照读、别当契约」的第一层原因。被取消选择的 38 项来自**两个**模块级 `e2e` 套件——Playwright Web GUI 用例（`tests/e2e/test_webui_e2e.py`）**与** CLI 端到端用例（`tests/test_cli_e2e.py`）；两者都以模块级 `pytestmark` 声明，故被默认过滤一并排除。总数随已装 extras 变动（依赖缺失的模块在收集阶段即跳过），长期成立的不变量只有默认过滤本身（以及「它排除的恰好是上述两个模块级 `e2e` 套件」这一事实），`38 deselected` 只是本次快照的读数，随 e2e 用例增减而变。覆盖 CV 引擎、VLM 客户端、混合评分器、导出器、CLI 解析器、端到端流程、可复现性、配置层，以及下述 Web GUI 三层覆盖。
 
 覆盖率门禁：总覆盖率须 ≥ 80%（配置在 `.coveragerc`，本地与 CI 的同一条 `pytest --cov` 命令都会强制执行）。`mcp_server`、`webui/app` 与 `exif_writer` 已纳入门槛——CI 主矩阵加装 `mcp,gui,exif,heic` 轻量 extras 使其测试在主矩阵真实执行（缺依赖时对应测试跳过、门禁失真，实测仅装 `mcp` 时总覆盖率 79.31% 不达标）。三个重依赖可选模块（`xlsx_exporter`、`deduplicator`、`portrait_engine`）不纳入主门槛，由 CI 的 `extras` job 硬门槛强制（`.coveragerc-extras`：无条件总下限 50% + `ci.yml` 逐模块下限；见 `docs/extras-governance.md`）。12 条矩阵腿各自上传两个产物——`coverage-<os>-py<ver>`（只含 `coverage.xml`，保持跨腿可比对）与 `junit-<os>-py<ver>`——并把本腿的通过/失败/错误写进 job summary，某条腿挂了可直接定位到用例，不必靠覆盖率缺失去猜。`coverage` 本身在 `requirements-dev.txt` 里钉死单版本：7.17.0 起放弃 Python 3.10，不钉版时同一次矩阵会解析出两个测量引擎，跨腿覆盖率不再同口径（见 `docs/agent-context/pitfalls.md` §3.7）。静态检查工具链同口径钉死（`ruff==0.16.10` / `mypy==1.20.2` / `types-requests==2.33.0.20261006`），让 `lint` / `typecheck` 变红时可归因；但这两个 job 跑在 ubuntu，`EXE001`（要看文件 exec 位，NTFS 无该语义）与 mypy 的 typeshed 平台分支在 Windows 开发机上天生看不见，本地须用 `make typecheck-posix` 补上另一视角（见 §3.8）。
 
@@ -1361,7 +1363,7 @@ python -m ruff format .        # 提交前先格式化
 python -m ruff check .
 ```
 
-代码规范检查与格式化使用 ruff，CI 中由 `lint` job 执行（阻塞主流程）。配置位于 `pyproject.toml` 的 `[tool.ruff]`：`target-version = "py310"`、行宽 100，规则集跟随 ruff 0.16 默认（413 条），仅关闭对中文注释/字符串全量误报的 RUF001-003。ruff 版本钉在 minor 区间（`>=0.16,<0.17`）——ruff 0.x 的 minor 版本会扩充默认规则集，升级经 Dependabot 月度 PR 评审后进入。容错路径上刻意捕获 `Exception` 的位置（单图/单插件降级、入口错误码收敛）均带行级 `# noqa: BLE001` 及理由。同样的检查在提交前也会由 pre-commit 钩子与 Makefile 在本地运行——见下方「本地代码质量守护」。
+代码规范检查与格式化使用 ruff，CI 中由 `lint` job 执行（阻塞主流程）。配置位于 `pyproject.toml` 的 `[tool.ruff]`：`target-version = "py310"`、行宽 100，规则集跟随 ruff 0.16 默认（413 条），仅关闭对中文注释/字符串全量误报的 RUF001-003。ruff 版本在 `requirements-dev.txt` 钉死**单版本**（`ruff==0.16.10`），使 CI 与本地始终同一套规则；升级经 Dependabot 评审 PR 后重新钉版，不改回区间式——ruff 0.x 的 minor 版本会扩充默认规则集，这正是区间式不安全的原因。容错路径上刻意捕获 `Exception` 的位置（单图/单插件降级、入口错误码收敛）均带行级 `# noqa: BLE001` 及理由。同样的检查在提交前也会由 pre-commit 钩子与 Makefile 在本地运行——见下方「本地代码质量守护」。
 
 ## 安全扫描
 
@@ -1374,7 +1376,7 @@ python -m ruff check .
 
 ## 本地代码质量守护
 
-目前 ruff 与 mypy **仅在 CI 中运行**，不合规代码仍可能被提交。仓库内置两套互补的本地守护，复用与 CI `lint` / `typecheck` job **完全相同**的命令（版本与规则统一来自 `pyproject.toml`，单一配置源、零漂移）：
+CI 的 `lint` / `typecheck` job 是真正能阻塞合并的闸门；仓库另外内置两套互补的本地守护，复用**完全相同**的命令（版本与规则统一来自 `pyproject.toml`，单一配置源、零漂移），使不合规提交在本地就被拦下：
 
 - **pre-commit 钩子**（`.pre-commit-config.yaml`）：每次 `git commit` 自动运行 `ruff check`、`ruff format --check`、`mypy` 与 `python -m tools.check_agents_md`（AGENTS.md 章节完整性 + 作用域文档存在性）。只需安装一次：
   ```bash

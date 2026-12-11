@@ -1,6 +1,6 @@
 """把本地 gh-pages 提交推送到远端，替代 workflow 里的两处内联重试脚本。
 
-设计目标（对应 docs/ci-fix-plan.md）：
+设计目标（对应 docs/agent-context/fixes.md §4.13）：
 - rebase 前显式注入提交身份，不依赖 runner 的全局 gitconfig；
 - 同步远端时做完整 fetch（禁止会制造浅历史的参数）；
 - 对 push 失败分类：权限类立即失败，非快进/平台瞬时类有限次退避重试；
