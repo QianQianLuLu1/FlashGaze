@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796979585422,
+  "lastUpdate": 1797005399929,
   "repoUrl": "https://github.com/QianQianLuLu1/FlashGaze",
   "entries": {
     "Benchmark": [
@@ -5378,6 +5378,86 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.000008607204718657215",
             "extra": "mean: 650.5360000005567 usec\nrounds: 10"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "283140742+QianQianLuLu1@users.noreply.github.com",
+            "name": "QianQianLuLu1",
+            "username": "QianQianLuLu1"
+          },
+          "committer": {
+            "email": "283140742+QianQianLuLu1@users.noreply.github.com",
+            "name": "QianQianLuLu1",
+            "username": "QianQianLuLu1"
+          },
+          "distinct": true,
+          "id": "47d94c6520920633798a8e34f2ae7368b52d445e",
+          "message": "docs: 文档盘点收口——订正 7 处过期断言，删掉已闭环的 ci-fix-plan\n\n本轮零生产代码变更：git diff 只有 docs、README/AGENTS/CHANGELOG/使用指南 与一处 docstring，\nworkflow、阈值、测试矩阵、超时预算均未动。\n\n逐处订正的都是「写过就再没对过」的断言，不是措辞偏好：\n- README：ruff 从「区间 >=0.16,<0.17」改成事实上的单版本钉死（requirements-dev.txt:55\n  ruff==0.16.10，有契约测试守护）；删掉「ruff/mypy 仅在 CI 跑」，同节下文即说 pre-commit\n  四钩子 always_run；测试快照换成 2026-12-11 实测 1069 passed / 36 skipped / 38 deselected，\n  并写明本机缺 opencv-contrib、face_recognition、imagededup 故跳过数高于 CI；--guard-min-sample\n  的 --force 要求归位到「护栏拦截后放行」这条路径，该旗本身不需要。\n- AGENTS.md：尾部 5 段 run-log（重复的 Codecov 待办、逐 step 秒数、临时推论）压成 3 条现状，\n  55,489 → 20,828 字节；§4 表头 4 列而 4.11/4.12 只有 3 个单元格，补齐「子主题」列；\n  check_agents_md 仍 PASS。\n- 使用指南.md：1.3 节原列的 _plans/_rescued/_cg_*/flashgaze.egg-info.stash 全都不存在，\n  改成「本地跑起来之后才会出现」的目录；1.2 节补 tools/ci、benchmarks、workflows；\n  README 补一行入口（此前全仓无引用）。\n- CHANGELOG.md：「显式 --apply 才 unlink」与回收站语义冲突，改为同卷改名进\n  .flashgaze_deleted/ 并写 JSONL 审计清单、可 restore 回滚；历史版本节不改写。\n- PEP695_COMPAT.md：上游 #15238 已于 2024-09-23 关闭，「仍指…未完整支持」过期；改记关闭说明\n  留有已知缺口 + 本仓 mypy 1.20.2 实测（3.10/3.11 报 Type statement 仅 3.12+，3.12 通过），\n  并补本机 numpy 2.5 越过 <2.3 时先停在 numpy/__init__.pyi 的现场判别。\n- fixes.md §4.13 与 push_gh_pages.py docstring 改指内部锚点，不再指向被删文档。\n\n删除 docs/ci-fix-plan.md（716 行）：已闭环的历史实施计划，正文含 9 处失效的本机绝对路径\n（D:\\Zcode项目\\SaiTu skill），结论已被 fixes.md §4.13/§4.14 吸收；删后全仓 grep 0 命中。\n\n验证：check_agents_md PASS；docs 一致性 4 passed；推送脚本契约 16 passed；全量\n1069 passed / 36 skipped / 38 deselected，与改前基线逐项一致（零回归）；14 个 md 的引用扫描\nchecked=496 missing=0；ruff check/format 全绿。反向对照三例（引用校验、README 锚点、AGENTS\n章节缺失）均能判红，守卫不是恒绿。详见 文档清理变更说明.md。",
+          "timestamp": "2026-12-12T00:08:47+08:00",
+          "tree_id": "b2070d267ce8289a21ac4029cc7b2e9180b0cc9b",
+          "url": "https://github.com/QianQianLuLu1/FlashGaze/commit/47d94c6520920633798a8e34f2ae7368b52d445e"
+        },
+        "date": 1797005399432,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "benchmarks/test_batch_bench.py::test_score_batch_small_20",
+            "value": 13.9178750544661,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0006521569928672839",
+            "extra": "mean: 71.85004866666844 msec\nrounds: 3"
+          },
+          {
+            "name": "benchmarks/test_cv_engine_bench.py::test_evaluate_2000x1500",
+            "value": 13.678461105554055,
+            "unit": "iter/sec",
+            "range": "stddev: 0.001625633926051349",
+            "extra": "mean: 73.10763924999986 msec\nrounds: 8"
+          },
+          {
+            "name": "benchmarks/test_cv_engine_bench.py::test_evaluate_512x384",
+            "value": 217.87209121693198,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00008814567780861737",
+            "extra": "mean: 4.589849000000257 msec\nrounds: 8"
+          },
+          {
+            "name": "benchmarks/test_cv_engine_bench.py::test_compute_sharpness_inmemory",
+            "value": 1889.8212930810666,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000025047454620546154",
+            "extra": "mean: 529.1505623633079 usec\nrounds: 1371"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_decode_bgr_jpeg_2000x1500",
+            "value": 21.570469666368226,
+            "unit": "iter/sec",
+            "range": "stddev: 0.006602723029309526",
+            "extra": "mean: 46.35967670000056 msec\nrounds: 10"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_downscale_inter_area_3840",
+            "value": 52.09095786002554,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0008662551218722589",
+            "extra": "mean: 19.197189705881705 msec\nrounds: 51"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_encode_bgr_b64_2000x1500",
+            "value": 105.01640482262421,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00031489734996885513",
+            "extra": "mean: 9.52232179047673 msec\nrounds: 105"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_iter_images_scan",
+            "value": 2360.5867002182067,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000012248815417773593",
+            "extra": "mean: 423.62350000004767 usec\nrounds: 10"
           }
         ]
       }
