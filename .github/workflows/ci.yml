@@ -176,22 +176,15 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v5
 
-      - name: Set up Python 3.13
-        uses: actions/setup-python@v6
+      # C1 治理：装配步骤经 composite action 单一真源（.github/actions/setup-flashgaze）。
+      # 本 job 形态：py3.13 + 纯安装（无 extras）+ dev 工具链——mypy 最小环境口径
+      # （可选 extras 由 pyproject 的 mypy overrides 以 ignore_missing_imports 处理；
+      # @mcp.tool() 在 Any 下的 untyped-decorator 由 mcp_server 专属 override 放行；
+      # 检查范围由配置 files=["flashgaze"] 提供）。其余 job 分批迁移（CI run 号取证）。
+      - name: Set up Python and install dependencies
+        uses: ./.github/actions/setup-flashgaze
         with:
           python-version: "3.13"
-          cache: 'pip'
-
-      # 只装基础依赖：可选 extras（gradio/mcp/piexif 等）与 e2e 专属依赖
-      # （playwright，仅 requirements-e2e.txt）由 pyproject 的 mypy overrides
-      # 以 ignore_missing_imports 处理；@mcp.tool() 在 Any 下的 untyped-decorator
-      # 由 mcp_server 专属 override 放行。保证本地最小环境与 CI 同一结果
-      # （检查范围由配置 files=["flashgaze"] 提供）
-      - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -e .
-          pip install -r requirements-dev.txt
 
       - name: Run mypy
         run: python -m mypy

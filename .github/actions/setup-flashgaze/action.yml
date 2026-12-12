@@ -1,0 +1,56 @@
+# FlashGaze CI 环境装配 composite action（C1 治理：安装块单一真源）。
+#
+# 收敛 5 个 workflow 重复的「setup-python + 依赖安装」块。inputs 覆盖差异项：
+# - python-version：CI 固定 3.13；矩阵腿由调用方以 ${{ matrix.python-version }} 传入
+# - extras：pip install -e ".[<extras>]" 的组合（空 = 纯安装无 extras）
+# - install-dev：是否追加 requirements-dev.txt（lint/typecheck/test 等 dev 工具链 job）
+#
+# 逐项保持：checkout 由调用方自理（各 job 的 ref/sp persist-credentials 差异不收敛）；
+# 依赖以 pyproject.toml 为单一配置源；tools 钉版见 requirements-dev.txt。
+#
+# 迁移策略：本地交付先在 ci.yml typecheck job（形态最简）应用；其余 job
+# （test 矩阵 / lint / extras / benchmark / security / release）分批迁移，
+# 每批以 CI run 号取证后推进（AGENTS.md §7 惯例）——避免一次性大改导致
+# 12 腿全红且无法本地定位。
+name: 'setup-flashgaze'
+description: 'FlashGaze CI 依赖装配（setup-python + pip install -e .[extras] + dev 工具链）'
+
+inputs:
+  python-version:
+    description: 'Python 版本（CI 固定 3.13；矩阵腿由调用方传入 matrix 变量）'
+    required: false
+    default: '3.13'
+  extras:
+    description: 'pip install -e ".[extras]" 的 extras 组合（空字符串 = 无 extras 纯安装）'
+    required: false
+    default: ''
+  install-dev:
+    description: '是否安装 requirements-dev.txt（ruff/mypy/pytest 等开发工具链）'
+    required: false
+    default: 'true'
+  use-pip-cache:
+    description: '是否启用 actions/setup-python 的 pip 缓存（静态 job 无依赖变更时可关）'
+    required: false
+    default: 'true'
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@v6
+      with:
+        python-version: ${{ inputs.python-version }}
+        cache: ${{ inputs.use-pip-cache == 'true' && 'pip' || '' }}
+
+    - name: Install dependencies
+      shell: bash
+      run: |
+        python -m pip install --upgrade pip
+        if [ -n "${{ inputs.extras }}" ]; then
+          pip install -e ".[${{ inputs.extras }}]"
+        else
+          pip install -e .
+        fi
+        if [ "${{ inputs.install-dev }}" = "true" ]; then
+          pip install -r requirements-dev.txt
+        fi
