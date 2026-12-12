@@ -371,3 +371,28 @@ Neumaier 补偿求和，3.10/3.11 仍是朴素左折叠；叠加两次归一化�
      这条断言在 ubuntu / macOS / windows 三条腿上走的是同一段代码吗？
      本机是 Windows，`mypy --platform linux` 那套「补另一视角」的做法对**运行时行为**同样适用，
      只是本轮没人给测试写这一面镜子——CI 承担了它。
+
+## 3.16 快照由单一平台生成 ⇒ 比对必须归一「平台可变字节」，否则 POSIX 腿全红
+
+- **现象**（CI run 48959328497 = #43，`main@081f27c`）：8 条 ubuntu/macOS 腿同报
+  `score_json.txt` / `score_manifest.csv` / `cleanup_dry_run.json` / `mcp_responses.json`
+  四份 golden 不一致；**唯一不含路径字段**的 `mcp_schema.json` 在 12 腿全绿；
+  windows 四腿（除一条未复现的腿）全绿。开发者本机也是 Windows，`pytest` 本机全过。
+- **根因**：golden 在 Windows 上 `REGEN_GOLDEN=1` 生成，`path` 落盘成 `<WS>\\x.jpg`
+  （CSV 里是 `<WS>\x.jpg`）；POSIX 腿 `str(Path)` 给 `<WS>/x.jpg`。
+  既有 `_normalize` 只把**临时目录前缀**换成 `<WS>`，于是「前缀对了、分隔符没对」，
+  逐条路径必 diff——而且 diff 长得很像「分数算错了」，极易被误判成评分回归。
+- **一般化**：
+  1. 快照类断言要先问「这份字节里哪些部分**由运行平台决定**」。本项目已知两类：
+     临时目录前缀（`<WS>`）与路径分隔符（`\` vs `/`）；换行已由 `newline="\n"` 与
+     文本模式读写统一，别再引入第三种。
+  2. 归一要做在**比对入口、且两侧同时做**（`_golden_compare`），不要只清洗被测输出——
+     只清一侧等于让 golden 永远带着生成机的方言，Windows 腿绿、POSIX 腿红。
+     也**不要**为此重生成 golden（P0 之后禁止，语义会被悄悄改写）。
+  3. 归一必须自带**反向对照**：`test_golden_compare_is_separator_agnostic` 同时断言
+     「异分隔符等价」与「值不同必须判红」。少了后一半，归一就退化成「吞差异」。
+  4. 同一批改动里的新增测试也要过静态门禁：本轮 `ruff format` 与 `mypy` 的红全落在
+     P0–P4 新测试文件上（`**overrides: object` 落到 `bool` 形参、失效的 `type: ignore`、
+     `yield` fixture 返回 `None`/`Path`、`CaptureFixture` 缺泛型、
+     `sys.platform != "win32"` 在 `--platform linux` 下被判恒真 → `unreachable`）。
+     后一条与 §3.8 同源：平台盲区判定用 `os.name`，不用 `sys.platform`。

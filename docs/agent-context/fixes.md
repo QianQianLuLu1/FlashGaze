@@ -671,3 +671,42 @@
   `e2e` chromium 67s / firefox 122s 全绿；同 push 的 Benchmark 42200923177 success，
   gh-pages 连续推进 `bf2acf93` → `0b859dd8`。中间态 `37d7b7f`（run 42198208112）为 failure，
   已如实留在 11.6 与 §3.15，不当作没发生。
+
+## 4.15 CI #43 三红：golden 生成机分隔符 + 未过静态检查的新测试（2026-12-12，非审查编号项）
+
+- **现象**（run `48959328497` = CI #43，`main@081f27c`，push）：P0–P4 治理批次（52 个文件）
+  自上次绿点 `47d94c6`（run `48821707651`）之后首次整批进入 CI，19 个 job 中 11 红：
+  `ruff`（step 6 `Check formatting`）、`mypy`（step `Run mypy`）、以及 12 条 test 腿中的 9 条。
+  同 sha 的 Benchmark #73 / Security #49 / Dup Advisory #1 / extras-health #56 全绿——
+  不是 runner 或依赖源故障。
+- **红 1：8 条 ubuntu/macOS 腿同报四份快照**（`score_json.txt` / `score_manifest.csv` /
+  `cleanup_dry_run.json` / `mcp_responses.json`），而**唯一不含路径字段**的 `mcp_schema.json`
+  在 12 腿全绿。golden 由 Windows 生成，`path` 落盘为 `<WS>\\x.jpg`（CSV 为 `<WS>\x.jpg`）；
+  POSIX 腿 `str(Path)` 给 `<WS>/x.jpg`。`_normalize` 只归一临时目录前缀（`<WS>`），
+  没有归一 OS 分隔符 ⇒ 每条路径都 diff。
+  **改法**：`_golden_compare` 入口对**两侧**做 `\\+ → /` 归一（分隔符形态不参与比对），
+  golden 字节一个字都不动（P0 之后禁止重生成，`REGEN_GOLDEN` 仍只属 P0）。
+  并用一条用例把「归一后是否还具备裁判能力」钉住：同路径异分隔符必须等价，
+  `/b.jpg` 对 `/a.jpg` 必须判红（否则归一就变成了吞差异）。
+- **红 2：`ruff format --check`** 只报 `tests/test_governance_baseline.py` 的
+  `_FakeScorer.score_paths` 签名——可单行（≤100 列）却被折成三行。按 ruff 0.16.10 重排，零逻辑改动。
+- **红 3：`mypy` 10 条（`--platform linux` 11 条）**，全部落在本批次新测试文件，属「新代码
+  没跑过静态门禁」而非环境：`factories.make_score/make_scores` 的 `**overrides: object` 把
+  `dict[str, object]` 落到 `bool` 形参（改 `Any`，透传语义）、4 处已失效的
+  `# type: ignore`、两个 `yield` fixture 的返回类型（`Iterator[...]`）、
+  `pytest.CaptureFixture[str]` 泛型、`roots: list[str | Path]`、
+  以及 `sys.platform != "win32"` 在 `--platform linux` 下被判恒真后触发的 `unreachable`
+  （改 `os.name != "nt"`，与 §3.8 的既有口径一致）。
+- **未复现项（不声称已修）**：`test (windows-latest, py3.12)` 那一腿当次两步 exit 1、
+  junit 无 `<failure>` 元素（注解只剩两条 step 失败），本机同版本 py3.12 全量
+  `1185 passed / 34 skipped` 无法复现；#44 复跑即绿。按环境性单次失败记录，留待复发再取证。
+- **本地证据**（Windows py3.12，venv 装 `[mcp,gui,exif,heic]` + `requirements-dev.txt`）：
+  `ruff check` 全绿、`ruff format --check` 119 files already formatted、
+  `mypy` 与 `mypy --platform linux` 各 `Success: no issues found in 98 source files`、
+  `pytest tests/ --cov=flashgaze` → **1186 passed / 34 skipped / 28 deselected**，
+  coverage **90.52%**（`fail_under=80` 达标，排除「覆盖率静默掉线」这一嫌疑）。
+- **CI 终验**（run `49001145267` = CI #44 = `1f55640`，push）：**success**，21 个 job =
+  20 success + 1 skipped（webkit 是设计上的非门禁 job）、**0 失败**；12 条 test 腿全绿
+  （含 `linux py3.13` 这条此前报四份快照的腿与 `windows py3.12` 这条未复现腿）、
+  `extras` 双腿真实执行并 success（含 step 6 硬下限）、`e2e` chromium/firefox success；
+  同 push 的 Benchmark #74 / Dup Advisory #2 success。
