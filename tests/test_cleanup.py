@@ -573,7 +573,7 @@ def test_score_images_passes_exclude_dirs(tmp_path: Path, monkeypatch: pytest.Mo
 
     calls: dict[str, Any] = {}
     monkeypatch.setattr(
-        "flashgaze.mcp_server.iter_images",
+        "flashgaze.core.pipeline.iter_images",
         lambda directory, recursive=True, exclude_dirs=(): (
             calls.setdefault("args", (directory, exclude_dirs)) or []
         ),
@@ -600,7 +600,7 @@ def test_export_selected_images_passes_exclude_dirs(
 
     calls: dict[str, Any] = {}
     monkeypatch.setattr(
-        "flashgaze.mcp_server.iter_images",
+        "flashgaze.core.pipeline.iter_images",
         lambda directory, recursive=True, exclude_dirs=(): (
             calls.setdefault("args", (directory, exclude_dirs)) or []
         ),
@@ -635,7 +635,7 @@ def test_cleanup_workspace_images_passes_exclude_dirs(
 
     calls: dict[str, Any] = {}
     monkeypatch.setattr(
-        "flashgaze.mcp_server.iter_images",
+        "flashgaze.core.pipeline.iter_images",
         lambda directory, recursive=True, exclude_dirs=(): (
             calls.setdefault("args", (directory, exclude_dirs)) or []
         ),
