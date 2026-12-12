@@ -805,7 +805,9 @@ class TestNoDownscalePassthrough:
 
         dst = tmp_path / "sharp.jpg"
         shutil.copy(sharp_img, dst)
-        with mock.patch("flashgaze.mcp_server.make_scorer") as ms:
+        # P3 薄壳化后 score_images 的评分走 core.pipeline（编排单一真源），
+        # spy 点跟随实现下沉；断言意图（参数 → Config 透传）不变
+        with mock.patch("flashgaze.core.pipeline.make_scorer") as ms:
             captured: dict[str, Any] = {}
 
             def _spy(config: Config) -> Any:
@@ -824,7 +826,8 @@ class TestNoDownscalePassthrough:
 
         dst = tmp_path / "sharp.jpg"
         shutil.copy(sharp_img, dst)
-        with mock.patch("flashgaze.mcp_server.make_scorer") as ms:
+        # 同上：spy 点跟随 pipeline 下沉
+        with mock.patch("flashgaze.core.pipeline.make_scorer") as ms:
             captured: dict[str, Any] = {}
 
             def _spy(config: Config) -> Any:
@@ -839,7 +842,8 @@ class TestNoDownscalePassthrough:
 
     def test_score_uploaded_images_true_disables_downscale(self, sharp_img: str) -> None:
         """传 no_downscale=True 应透传到 Config.no_downscale == True。"""
-        with mock.patch("flashgaze.mcp_server.make_scorer") as ms:
+        # P3 薄壳化后评分走 core.pipeline，spy 点跟随下沉
+        with mock.patch("flashgaze.core.pipeline.make_scorer") as ms:
             captured = {}
             ms.side_effect = lambda config: captured.update({"config": config}) or ms.return_value
             ms.return_value.score_paths.return_value = []
@@ -848,7 +852,7 @@ class TestNoDownscalePassthrough:
 
     def test_score_uploaded_images_default_false(self, sharp_img: str) -> None:
         """不传 no_downscale 应与现行为一致：Config.no_downscale == False。"""
-        with mock.patch("flashgaze.mcp_server.make_scorer") as ms:
+        with mock.patch("flashgaze.core.pipeline.make_scorer") as ms:
             captured = {}
             ms.side_effect = lambda config: captured.update({"config": config}) or ms.return_value
             ms.return_value.score_paths.return_value = []

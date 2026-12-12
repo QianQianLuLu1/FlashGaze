@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import json
 import os
-import time
 from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
@@ -27,17 +26,15 @@ from flashgaze.core.cleanup import (
     CleanupError,
     _resolve_scored,
     classify_and_delete,
-    exclusion_dirs,
     is_within_directory,
 )
 from flashgaze.core.exporter import Exporter
 from flashgaze.core.factory import make_scorer
-from flashgaze.core.vlm_client import sampling_params_for_config
+from flashgaze.core.pipeline import PreparedBatch, prepare, score_prepared, summary_extras
 from flashgaze.defaults import ENV_MCP_ALLOWED_ROOTS, SUPPORTED_EXTENSIONS
 from flashgaze.models.options import ScoringOptions
 from flashgaze.models.schemas import Config, ExitCode, ImageScore
 from flashgaze.utils.config import build_config
-from flashgaze.utils.image_io import iter_images
 from flashgaze.utils.logging import get_logger
 from flashgaze.utils.paths import is_within, is_within_any, resolve_within
 
@@ -67,6 +64,46 @@ def _config_from(directory: str, opts: ScoringOptions) -> Config:
     if not directory:
         get_logger().debug("MCP: directory 为空，走上传评分契约（按显式路径评分，不扫描目录）")
     return build_config(directory=directory, **opts.to_config_kwargs())
+
+
+def _full_knobs(
+    *,
+    top: int | None,
+    threshold: float | None,
+    no_vlm: bool | None,
+    enable_composition: bool | None,
+    enable_noise: bool | None,
+    enable_color: bool | None,
+    enable_portrait: bool | None,
+    dedup: bool | None,
+    dedup_threshold: int | None,
+    workers: int | None,
+    vlm_provider: str | None,
+    scene: str | None,
+    no_downscale: bool,
+) -> ScoringOptions:
+    """批量评分工具的 13 旋钮统一构造（A2 治理，4 处逐字重复收敛）。
+
+    供 ``score_images`` / ``export_selected_images`` /
+    ``score_uploaded_images`` / ``cleanup_workspace_images`` 共用；
+    ``score_single_image`` 参数集不同（无 top/threshold/dedup/workers），
+    保持就地构造。
+    """
+    return ScoringOptions(
+        top=top,
+        threshold=threshold,
+        no_vlm=no_vlm,
+        enable_composition=enable_composition,
+        enable_noise=enable_noise,
+        enable_color=enable_color,
+        enable_portrait=enable_portrait,
+        dedup=dedup,
+        dedup_threshold=dedup_threshold,
+        workers=workers,
+        vlm_provider=vlm_provider,
+        scene=scene,
+        no_downscale=no_downscale,
+    )
 
 
 def _error(
@@ -259,7 +296,7 @@ def score_images(
     try:
         config = _config_from(
             directory,
-            ScoringOptions(
+            _full_knobs(
                 top=top,
                 threshold=threshold,
                 no_vlm=no_vlm,
@@ -270,15 +307,16 @@ def score_images(
                 dedup=dedup,
                 dedup_threshold=dedup_threshold,
                 workers=workers,
-                no_downscale=no_downscale,
                 vlm_provider=vlm_provider,
                 scene=scene,
+                no_downscale=no_downscale,
             ),
         )
     except Exception as e:  # noqa: BLE001 — 配置装配兜底：任何异常收敛为错误响应，不向 MCP 框架裸抛
         return _error(int(ExitCode.PARAM_ERROR), f"配置装配失败: {e}")
-    ws = Path(directory).resolve()
-    images = list(iter_images(str(ws), exclude_dirs=exclusion_dirs(config, ws)))
+    # A2/A3 治理：扫描编排委托 core.pipeline.prepare（C-01 排除语义单一真源）
+    batch = prepare(directory, config)
+    images = batch.images
     if not images:
         return _error(int(ExitCode.NO_IMAGES), "目录中无支持格式的图片")
 
@@ -286,10 +324,8 @@ def score_images(
         return err
 
     try:
-        start = time.time()
-        scorer = make_scorer(config)
-        scored = scorer.score_paths(images)
-        elapsed_ms = int((time.time() - start) * 1000)
+        # A2/A3 治理：评分编排委托 core.pipeline.score_prepared（异常透传不包装）
+        scored, elapsed_ms, phase1_stats = score_prepared(batch)
     except Exception as e:  # noqa: BLE001 — 工具入口兜底：任何异常收敛为错误响应，不向 MCP 框架裸抛
         return _error(int(ExitCode.IMAGE_ERROR), f"评分过程异常: {e}")
 
@@ -297,10 +333,10 @@ def score_images(
         return _error(int(ExitCode.NO_IMAGES), "评分结果为空")
 
     # 可复现性回显：VLM 实际生效采样参数进 summary.vlm_sampling（未启用时为 None，
-    # extra 不并入，报告结构与既有契约一致）
-    sampling = sampling_params_for_config(config)
-    extra = {"vlm_sampling": sampling} if sampling is not None else None
-    return _build_report(scored, elapsed_ms, extra=extra, phase1_stats=scorer.phase1_stats)
+    # extra 不并入，报告结构与既有契约一致）——A5 治理后经 summary_extras 单一真源
+    return _build_report(
+        scored, elapsed_ms, extra=summary_extras(config), phase1_stats=phase1_stats
+    )
 
 
 @mcp.tool()
@@ -463,7 +499,7 @@ def export_selected_images(
     try:
         base_config = _config_from(
             directory,
-            ScoringOptions(
+            _full_knobs(
                 top=top,
                 threshold=threshold,
                 no_vlm=no_vlm,
@@ -485,8 +521,9 @@ def export_selected_images(
 
     # C-01：与 cleanup / score_images 对齐，扫描阶段排除导出副本目录与 EXIF 备份
     # 目录，避免把已导出的 ./精选 副本重新扫描评分、再导出带序号后缀的重复文件，
-    # 并防止备份图污染入选统计。ws 已在 M2 校验处解析（单次 resolve，复用）。
-    images = list(iter_images(str(ws), exclude_dirs=exclusion_dirs(config, ws)))
+    # 并防止备份图污染入选统计。ws 已在 M2 校验处解析（prepare 内 resolve 幂等复用）。
+    batch = prepare(directory, config)
+    images = batch.images
     if not images:
         return _error(int(ExitCode.NO_IMAGES), "目录中无支持格式的图片")
 
@@ -494,7 +531,9 @@ def export_selected_images(
         return err
 
     try:
-        scored = make_scorer(config).score_paths(images)
+        # A2/A3 治理：评分执行段委托 core.pipeline（异常透传，export 不消费
+        # phase1_stats——评分结果直接进导出链）
+        scored, _, _ = score_prepared(batch)
     except Exception as e:  # noqa: BLE001 — 工具入口兜底：任何异常收敛为错误响应，不向 MCP 框架裸抛
         return _error(int(ExitCode.IMAGE_ERROR), f"评分过程异常: {e}")
 
@@ -621,7 +660,7 @@ def score_uploaded_images(
     try:
         config = _config_from(
             directory="",
-            opts=ScoringOptions(
+            opts=_full_knobs(
                 top=top,
                 threshold=threshold,
                 no_vlm=no_vlm,
@@ -632,9 +671,9 @@ def score_uploaded_images(
                 dedup=dedup,
                 dedup_threshold=dedup_threshold,
                 workers=workers,
-                no_downscale=no_downscale,
                 vlm_provider=vlm_provider,
                 scene=scene,
+                no_downscale=no_downscale,
             ),
         )
     except Exception as e:  # noqa: BLE001 — 配置装配兜底：任何异常收敛为错误响应，不向 MCP 框架裸抛
@@ -644,24 +683,23 @@ def score_uploaded_images(
         return err
 
     try:
-        start = time.time()
-        scorer = make_scorer(config)
-        scored = scorer.score_paths(valid_images)
-        elapsed_ms = int((time.time() - start) * 1000)
+        # A2/A3 治理：评分执行段委托 core.pipeline.score_prepared（计时/phase1_stats
+        # 口径与目录模式同源）。上传模式无目录概念，workspace 为占位空 Path——
+        # score_prepared 只消费 images 与 config，占位不参与任何判定。
+        batch = PreparedBatch(workspace=Path(""), config=config, images=valid_images)
+        scored, elapsed_ms, phase1_stats = score_prepared(batch)
     except Exception as e:  # noqa: BLE001 — 工具入口兜底：任何异常收敛为错误响应，不向 MCP 框架裸抛
         return _error(int(ExitCode.IMAGE_ERROR), f"评分过程异常: {e}")
 
     if not scored:
         return _error(int(ExitCode.NO_IMAGES), "评分结果为空")
 
-    sampling = sampling_params_for_config(config)
-    extra = {"vlm_sampling": sampling} if sampling is not None else None
     return _build_report(
         scored,
         elapsed_ms,
-        extra=extra,
+        extra=summary_extras(config),
         details={"skipped": skipped},
-        phase1_stats=scorer.phase1_stats,
+        phase1_stats=phase1_stats,
     )
 
 
@@ -764,7 +802,7 @@ def cleanup_workspace_images(
     try:
         config = _config_from(
             str(ws),
-            ScoringOptions(
+            _full_knobs(
                 top=top,
                 threshold=threshold,
                 no_vlm=no_vlm,
@@ -783,7 +821,9 @@ def cleanup_workspace_images(
     except Exception as e:  # noqa: BLE001 — 配置装配兜底：任何异常收敛为错误响应，不向 MCP 框架裸抛
         return _error(int(ExitCode.PARAM_ERROR), f"配置装配失败: {e}")
 
-    images = list(iter_images(str(ws), exclude_dirs=exclusion_dirs(config, ws)))
+    # A2/A3 治理：扫描编排委托 core.pipeline.prepare（C-01 排除语义单一真源；
+    # 后续 _resolve_scored / classify_and_delete 的清理链保持原地）
+    images = prepare(str(ws), config).images
     if not images:
         return _error(int(ExitCode.NO_IMAGES), "工作空间中无支持格式的图片")
 

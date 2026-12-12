@@ -232,7 +232,11 @@ class _FakeScorer:
         self._fail = fail
         self._top = top
 
-    def score_paths(self, images: list[str]) -> list[ImageScore]:
+    def score_paths(
+        self, images: list[str], progress_callback: object = None
+    ) -> list[ImageScore]:
+        # progress_callback 形参与 HybridScorer 对外契约对齐（pipeline 薄壳化后
+        # score_prepared 显式传该 keyword，桩签名必须兼容；桩忽略进度事件）
         if self._fail is not None:
             raise self._fail
         scored: list[ImageScore] = []
@@ -271,9 +275,12 @@ def _mcp_four_states(ws: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, dic
     blocked 场景用 ``force=True + 错误 confirm_fingerprint``（两步确认护栏，
     一张不删）；partial 场景用 FakeExporter 的 last_failures（M-13）。
     """
+    import flashgaze.core.pipeline as pipeline_mod
     import flashgaze.mcp_server as mcp_mod
 
-    monkeypatch.setattr(mcp_mod, "make_scorer", lambda config: _FakeScorer(top=30))
+    # P3 薄壳化后 score_images 的评分走 core.pipeline（编排单一真源），
+    # mock 点跟随实现下沉（golden 内容不受影响——FakeScorer 输出确定性分数）
+    monkeypatch.setattr(pipeline_mod, "make_scorer", lambda config: _FakeScorer(top=30))
     responses: dict[str, dict[str, Any]] = {}
 
     # a. 成功：score_images（no_vlm 绕开 key 校验）
@@ -282,7 +289,7 @@ def _mcp_four_states(ws: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, dic
 
     # b. 失败 code=4：评分异常
     monkeypatch.setattr(
-        mcp_mod, "make_scorer", lambda config: _FakeScorer(fail=RuntimeError("boom"))
+        pipeline_mod, "make_scorer", lambda config: _FakeScorer(fail=RuntimeError("boom"))
     )
     raw = mcp_mod.score_images(str(ws), no_vlm=True)
     responses["score_images_error"] = json.loads(raw)
@@ -299,7 +306,8 @@ def _mcp_four_states(ws: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, dic
     responses["cleanup_blocked"] = json.loads(raw)
 
     # d. 部分失败 partial：导出部分失败（M-13）
-    monkeypatch.setattr(mcp_mod, "make_scorer", lambda config: _FakeScorer(top=30))
+    # （export 的评分段 P3 薄壳化后同样走 pipeline——mock 点统一为 pipeline_mod）
+    monkeypatch.setattr(pipeline_mod, "make_scorer", lambda config: _FakeScorer(top=30))
     monkeypatch.setattr(mcp_mod, "Exporter", _FakeExporter)
     raw = mcp_mod.export_selected_images(str(ws), no_vlm=True)
     responses["export_partial"] = json.loads(raw)
