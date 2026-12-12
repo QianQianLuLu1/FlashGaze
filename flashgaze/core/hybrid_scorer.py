@@ -47,6 +47,11 @@ from flashgaze.models.schemas import (
 )
 from flashgaze.utils.image_io import iter_images
 from flashgaze.utils.logging import get_logger
+from flashgaze.utils.results import (
+    cv_error_placeholder,
+    empty_portrait_result,
+    worker_error_result,
+)
 
 if TYPE_CHECKING:
     # 仅类型引用，运行时不导入。这三个宿主模块各自在**模块级**探测重可选依赖
@@ -482,12 +487,8 @@ class HybridScorer:
                 )
                 for rest in image_paths[idx:]:
                     cv_results[rest] = (
-                        CVResult(
-                            sharpness=0.0,
-                            exposure=0.0,
-                            error="阶段1超时-串行看门狗预算耗尽",
-                        ),
-                        PortraitResult(face_count=0),
+                        cv_error_placeholder("阶段1超时-串行看门狗预算耗尽"),
+                        empty_portrait_result(),
                     )
                     self.phase1_stats["timed_out"] += 1
                     if report_progress:
@@ -586,10 +587,8 @@ class HybridScorer:
             # 仅超时路径触发，正常批零开销；重建失败由下一轮 _run 兜底为 error 占位。
             _reset_cv_engine_cache()
             return (
-                CVResult(
-                    sharpness=0.0, exposure=0.0, error=f"阶段1超时(>{PER_IMAGE_TIMEOUT_SEC}s)"
-                ),
-                PortraitResult(face_count=0),
+                cv_error_placeholder(f"阶段1超时(>{PER_IMAGE_TIMEOUT_SEC}s)"),
+                empty_portrait_result(),
                 None,
                 True,
             )
@@ -598,9 +597,10 @@ class HybridScorer:
             raise err_holder["brisque"]
         if "ex" in err_holder:
             # 串行模式异常兜底：语义与多进程分支一致
+            error_cv, error_portrait = worker_error_result(str(err_holder["ex"]))
             return (
-                CVResult(sharpness=0.0, exposure=0.0, error=f"评分异常: {err_holder['ex']}"),
-                PortraitResult(face_count=0),
+                error_cv,
+                error_portrait,
                 None,
                 False,
             )
@@ -650,19 +650,16 @@ class HybridScorer:
             raise BrisqueIntegrityError(payload)
         if kind == "crashed":
             return (
-                CVResult(
-                    sharpness=0.0,
-                    exposure=0.0,
-                    error=f"串行子进程异常退出(exitcode={payload})",
-                ),
-                PortraitResult(face_count=0),
+                cv_error_placeholder(f"串行子进程异常退出(exitcode={payload})"),
+                empty_portrait_result(),
                 None,
                 False,
             )
         # kind == "error"：子进程内评分异常，语义与线程模式兜底一致
+        error_cv, error_portrait = worker_error_result(str(payload))
         return (
-            CVResult(sharpness=0.0, exposure=0.0, error=f"评分异常: {payload}"),
-            PortraitResult(face_count=0),
+            error_cv,
+            error_portrait,
             None,
             False,
         )
@@ -1354,7 +1351,7 @@ class HybridScorer:
         portrait = (
             self.portrait_engine.evaluate(img_path, preloaded_color=color)
             if not cv.error
-            else PortraitResult(face_count=0)
+            else empty_portrait_result()
         )
         vlm: VLMResult | None = None
         if self.vlm_client is not None and not cv.error:
