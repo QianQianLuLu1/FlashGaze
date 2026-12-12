@@ -241,12 +241,10 @@ def export_manifest(
 
 def build_json_text(result: ScoringResult) -> str:
     """构造 JSON 文本（与 CLI stdout 输出一致），供前端下载预览。"""
-    import json
-
     report = Exporter.build_report(
         result.scored,
         result.elapsed_ms,
         phase1_stats=result.phase1_stats,
         vlm_sampling=sampling_params_for_config(result.config),
     )
-    return json.dumps(report, ensure_ascii=False, indent=2)
+    return Exporter.dump_report_text(report)

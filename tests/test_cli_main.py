@@ -75,6 +75,13 @@ class _StubExporter:
     ) -> dict[str, Any]:
         return {"status": "success", "images": []}
 
+    @staticmethod
+    def dump_report_text(report: dict[str, Any]) -> str:
+        """镜像 Exporter.dump_report_text（A5 治理后 _emit_json 的文本出口）。"""
+        import json as _json
+
+        return _json.dumps(report, ensure_ascii=False, indent=2)
+
     def write_manifest(self, scored: list[ImageScore], fmt: str, path: str) -> None:
         Path(path).write_text("stub", encoding="utf-8")
 

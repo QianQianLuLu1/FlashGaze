@@ -159,6 +159,20 @@ class Exporter:
             raise ValueError(f"不支持的清单格式: {fmt}")
 
     @staticmethod
+    def dump_report_text(report: dict[str, Any]) -> str:
+        """报告 dict → 统一 JSON 文本形态（stdout JSON 快照的字节依据）。
+
+        A5 治理：``json.dumps(report, ensure_ascii=False, indent=2)`` 参数
+        形态冻结——六处同义调用（CLI ``_emit_json`` / ``_render_cleanup_report``、
+        MCP ``_build_report`` / ``_success``、WebUI ``build_json_text``、
+        ``_write_json``）收敛至此。**形态即契约**：golden 快照逐字节比对的
+        依据，禁止改参数（ensure_ascii / indent / 顺序）。
+        注意：MCP ``_error`` 的单行 dumps（无 indent）是**另一冻结形态**，
+        保持 mcp_server 就地（R11），不经本方法。
+        """
+        return json.dumps(report, ensure_ascii=False, indent=2)
+
+    @staticmethod
     def build_report(
         scored: list[ImageScore],
         elapsed_ms: int | None = None,
@@ -243,7 +257,7 @@ class Exporter:
 
     def _write_json(self, scored: list[ImageScore], path: str) -> None:
         data = self.build_report(scored)
-        atomic_write_text(path, json.dumps(data, ensure_ascii=False, indent=2))
+        atomic_write_text(path, self.dump_report_text(data))
 
     def _write_csv(self, scored: list[ImageScore], path: str) -> None:
         # 先在内存组装再原子落盘。用 bytes 而非 text：CSV 的 \r\n 行结束符

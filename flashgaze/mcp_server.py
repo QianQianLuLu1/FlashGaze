@@ -107,18 +107,15 @@ def _success(
     - images: 评分类工具返回数组；导出/清理返回 None
     - details: 工具特有字段（dest_dir/deleted_files 等），无则为 None
     """
-    return json.dumps(
-        {
-            "status": "success",
-            "code": 0,
-            "message": None,
-            "summary": summary,
-            "images": images,
-            "details": details,
-        },
-        ensure_ascii=False,
-        indent=2,
-    )
+    payload = {
+        "status": "success",
+        "code": 0,
+        "message": None,
+        "summary": summary,
+        "images": images,
+        "details": details,
+    }
+    return Exporter.dump_report_text(payload)
 
 
 def _validate_vlm(config: Config) -> str | None:
@@ -204,7 +201,7 @@ def _build_report(
     # 补齐六字段统一 Schema
     report["message"] = None
     report["details"] = details
-    return json.dumps(report, ensure_ascii=False, indent=2)
+    return Exporter.dump_report_text(report)
 
 
 # ── MCP 工具：目录评分模式 ────────────────────────────

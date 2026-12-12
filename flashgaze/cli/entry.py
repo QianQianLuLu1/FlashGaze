@@ -11,7 +11,6 @@ stdout 只输出 JSON 数据（--json 时），日志一律走 stderr。
 from __future__ import annotations
 
 import argparse
-import json
 import logging
 import os
 import sys
@@ -505,7 +504,7 @@ def _cmd_restore(clp: CLIParser, ns: argparse.Namespace, logger: logging.Logger)
 def _render_cleanup_report(result: dict[str, Any], ns: argparse.Namespace, dry_run: bool) -> None:
     """渲染清理报告：--json 输出结构化结果，否则输出人类可读报告。"""
     if getattr(ns, "output_json", False):
-        text = json.dumps(result, ensure_ascii=False, indent=2)
+        text = Exporter.dump_report_text(result)
         try:
             out_path = _safe_output_path(getattr(ns, "output_path", None), ns.directory)
         except UnsafeOutputPathError as e:
@@ -710,7 +709,7 @@ def _emit_json(
         phase1_stats=phase1_stats,
         vlm_sampling=vlm_sampling,
     )
-    text = json.dumps(data, ensure_ascii=False, indent=2)
+    text = exporter.dump_report_text(data)
     if config.output_path:
         try:
             out_path = _safe_output_path(config.output_path, config.directory)
