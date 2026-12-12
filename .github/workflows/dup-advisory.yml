@@ -1,0 +1,59 @@
+# 重复冗余代码治理的锚点计数 advisory（P0 基线固化交付物之一）。
+# 运行 tools/dup_report.py 输出附录 A 锚点计数（8/12 行跨文件重复组、
+# ScoringOptions( / _error( 魔数 / .resolve() / json.dumps( 等），
+# 供治理前后对比观测。advisory 定位：continue-on-error: true，
+# 数值只进日志与 Job Summary，不作为合入门禁（治理目标由
+# tests/test_governance_baseline.py 黄金快照与 tests/test_import_direction.py
+# 分层断言承担，见 tasks.md §1.5）。
+name: Dup Advisory
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  # 显式字面量前缀，不依赖 name 字段的隐性契约（与 security.yml 同款写法）
+  group: dup-advisory-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  dup-report:
+    name: dup report (ubuntu, py3.13)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # advisory：本 job 失败不阻塞合入（工具自身异常只损失观测数据）
+    continue-on-error: true
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+          cache: 'pip'
+
+      # dup_report.py 为纯标准库实现，无需安装项目依赖；但保持与其他
+      # workflow 一致的安装步骤，便于将来扩展为需要依赖的检查
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e .
+
+      - name: Run duplicate anchors report
+        run: python tools/dup_report.py
+
+      - name: Write advisory summary
+        if: always()
+        run: |
+          {
+            echo "## 重复冗余锚点计数（advisory，非门禁）"
+            echo
+            echo '```'
+            python tools/dup_report.py --json /tmp/dup_anchors_ci.json
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

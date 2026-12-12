@@ -1,0 +1,382 @@
+{
+  "cleanup_workspace_images": {
+    "confirm_fingerprint": {
+      "annotation": "str | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "dedup": {
+      "annotation": "bool | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "dedup_threshold": {
+      "annotation": "int | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "dry_run": {
+      "annotation": "bool",
+      "default": "True",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "enable_color": {
+      "annotation": "bool | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "enable_composition": {
+      "annotation": "bool | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "enable_noise": {
+      "annotation": "bool | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "enable_portrait": {
+      "annotation": "bool | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "force": {
+      "annotation": "bool",
+      "default": "False",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "no_downscale": {
+      "annotation": "bool",
+      "default": "False",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "no_vlm": {
+      "annotation": "bool | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "recycle": {
+      "annotation": "bool",
+      "default": "True",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "scene": {
+      "annotation": "str | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "scored": {
+      "annotation": "list[ImageScore] | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "threshold": {
+      "annotation": "float | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "top": {
+      "annotation": "int | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "trust_scored": {
+      "annotation": "bool",
+      "default": "False",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "vlm_provider": {
+      "annotation": "str | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "workers": {
+      "annotation": "int | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "workspace": {
+      "annotation": "str",
+      "default": "<class 'inspect._empty'>",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    }
+  },
+  "export_selected_images": {
+    "dedup": {
+      "annotation": "bool | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "dedup_threshold": {
+      "annotation": "int | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "dest_dir": {
+      "annotation": "str",
+      "default": "'./精选'",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "directory": {
+      "annotation": "str",
+      "default": "<class 'inspect._empty'>",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "enable_color": {
+      "annotation": "bool | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "enable_composition": {
+      "annotation": "bool | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "enable_noise": {
+      "annotation": "bool | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "enable_portrait": {
+      "annotation": "bool | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "move": {
+      "annotation": "bool",
+      "default": "False",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "no_downscale": {
+      "annotation": "bool",
+      "default": "False",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "no_vlm": {
+      "annotation": "bool | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "scene": {
+      "annotation": "str | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "threshold": {
+      "annotation": "float | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "top": {
+      "annotation": "int | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "vlm_provider": {
+      "annotation": "str | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "workers": {
+      "annotation": "int | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    }
+  },
+  "score_images": {
+    "dedup": {
+      "annotation": "bool | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "dedup_threshold": {
+      "annotation": "int | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "directory": {
+      "annotation": "str",
+      "default": "<class 'inspect._empty'>",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "enable_color": {
+      "annotation": "bool | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "enable_composition": {
+      "annotation": "bool | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "enable_noise": {
+      "annotation": "bool | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "enable_portrait": {
+      "annotation": "bool | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "no_downscale": {
+      "annotation": "bool",
+      "default": "False",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "no_vlm": {
+      "annotation": "bool | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "scene": {
+      "annotation": "str | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "threshold": {
+      "annotation": "float | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "top": {
+      "annotation": "int | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "vlm_provider": {
+      "annotation": "str | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "workers": {
+      "annotation": "int | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    }
+  },
+  "score_single_image": {
+    "dedup_threshold": {
+      "annotation": "int | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "enable_color": {
+      "annotation": "bool | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "enable_composition": {
+      "annotation": "bool | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "enable_noise": {
+      "annotation": "bool | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "enable_portrait": {
+      "annotation": "bool | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "image_path": {
+      "annotation": "str",
+      "default": "<class 'inspect._empty'>",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "no_downscale": {
+      "annotation": "bool | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "no_vlm": {
+      "annotation": "bool | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "scene": {
+      "annotation": "str | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "vlm_provider": {
+      "annotation": "str | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    }
+  },
+  "score_uploaded_images": {
+    "dedup": {
+      "annotation": "bool | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "dedup_threshold": {
+      "annotation": "int | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "enable_color": {
+      "annotation": "bool | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "enable_composition": {
+      "annotation": "bool | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "enable_noise": {
+      "annotation": "bool | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "enable_portrait": {
+      "annotation": "bool | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "image_paths": {
+      "annotation": "list[str]",
+      "default": "<class 'inspect._empty'>",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "no_downscale": {
+      "annotation": "bool",
+      "default": "False",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "no_vlm": {
+      "annotation": "bool | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "scene": {
+      "annotation": "str | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "threshold": {
+      "annotation": "float | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "top": {
+      "annotation": "int | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "vlm_provider": {
+      "annotation": "str | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "workers": {
+      "annotation": "int | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    }
+  }
+}

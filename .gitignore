@@ -98,6 +98,8 @@ benchmark-*.json
 /ocr_review_stderr.log
 /_tmp_*/
 /_tmp_*.log
+# tools/dup_report.py 的本地 JSON 输出（advisory 前值记录，机器相关不入库）
+/_dup_anchors.json
 
 # 打包元数据备份目录（*.egg-info/ 匹配不到 .stash 后缀）
 *.egg-info.stash/
