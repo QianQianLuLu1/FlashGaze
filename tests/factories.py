@@ -1,0 +1,81 @@
+"""测试数据工厂（B1–B4 治理）：ImageScore / Config 构造单一模板。
+
+收敛 9+ 个测试文件各自复制的 ``ImageScore(...)`` 模板构造（方案 §1.4 B1）。
+默认模板：``sharpness=80.0, exposure=1.0, composition=None,
+vlm_adjustment=0.0, score=80.0``；与各文件现状模板不一致的字段用
+**overrides 显式对齐**（不改用例语义——迁移纪律，tasks.md §2.10）。
+
+仅测试层使用，不进生产包；mypy strict 全注解（与 tests 目录口径一致）。
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from flashgaze.models.schemas import Config, ImageScore
+
+
+def make_score(
+    *,
+    file: str,
+    path: str | Path,
+    score: float = 80.0,
+    selected: bool = False,
+    **overrides: object,
+) -> ImageScore:
+    """构造单条 ImageScore（默认模板 + overrides 覆盖）。
+
+    Args:
+        file: 文件名。
+        path: 绝对路径（str | Path，统一转 str）。
+        score: 综合分（默认 80.0）。
+        selected: 是否入选（默认 False）。
+        **overrides: 其余字段覆盖（如 ``error`` / ``deduped`` /
+            ``sharpness=0.0`` 对齐旧模板）；未覆盖字段取模板默认。
+    """
+    return ImageScore(
+        file=file,
+        path=str(path),
+        sharpness=80.0,
+        exposure=1.0,
+        composition=None,
+        vlm_adjustment=0.0,
+        score=score,
+        selected=selected,
+        **overrides,  # type: ignore[arg-type]
+    )
+
+
+def make_scores(
+    n: int,
+    *,
+    base_score: float = 80.0,
+    directory: str | Path = ".",
+    **overrides: object,
+) -> list[ImageScore]:
+    """构造 n 条递减分数、路径唯一的 ImageScore（top-N/排序/去重用例）。
+
+    分数自 ``base_score`` 起每条递减 1.0；file/path 形如
+    ``img_00.jpg`` / ``<directory>/img_00.jpg``（同分排序稳定性用例可用
+    overrides 传自定义分数覆盖）。
+    """
+    return [
+        make_score(
+            file=f"img_{i:02d}.jpg",
+            path=Path(directory) / f"img_{i:02d}.jpg",
+            score=round(base_score - i, 2),
+            **overrides,
+        )
+        for i in range(n)
+    ]
+
+
+def make_config(*, directory: str | Path, **overrides: object) -> Config:
+    """构造最小可用 Config（directory 必填，其余走 build_config 默认语义）。
+
+    与各测试文件的 ``build_config(directory=...)`` 现状同语义；
+    overrides 透传 build_config 的具名参数（如 ``no_vlm=True``）。
+    """
+    from flashgaze.utils.config import build_config
+
+    return build_config(directory=str(directory), **overrides)  # type: ignore[arg-type]
