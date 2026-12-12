@@ -37,7 +37,7 @@ from queue import Empty
 from typing import TYPE_CHECKING, Any
 
 from flashgaze.core.cv_engine import BrisqueIntegrityError, CVEngine
-from flashgaze.defaults import DEFAULT_TOP
+from flashgaze.core.selection import mark_selected
 from flashgaze.models.schemas import (
     Config,
     CVResult,
@@ -1411,18 +1411,13 @@ class HybridScorer:
         return sum(val * pw for val, pw in pairs) / total_w
 
     def _mark_selected(self, results: list[ImageScore]) -> None:
-        """标记入选图。threshold 优先于 top。"""
-        valid = [r for r in results if not r.error]
-        if self.config.threshold is not None:
-            for r in valid:
-                r.selected = r.score >= self.config.threshold
-        else:
-            # top 必须 >=1，禁止 0/负数把整批标为未入选（清理模式会据此删光）
-            if self.config.top is None or self.config.top < 1:
-                top_n = max(DEFAULT_TOP, 1)  # 退回默认 30，绝不清空
-            else:
-                top_n = min(self.config.top, len(valid))
-            if top_n <= 0:
-                return
-            for r in valid[:top_n]:
-                r.selected = True
+        """标记入选图。threshold 优先于 top。
+
+        实现已收敛至 ``core.selection.mark_selected``（A1 治理，语义单一
+        真源，等价性由 test_selection_contract.py 钉住——显式置 False 与
+        deduped 末尾强制清对 scorer 路径均为 no-op：results 新构造初始
+        False、调用时点 deduped 恒 False，mark_duplicates 在 score_paths
+        中后置执行）。方法壳保留（``score_paths`` 调用点与
+        ``test_hybrid_scorer`` 引用不破碎），废弃时间表见 CHANGELOG。
+        """
+        mark_selected(results, self.config)

@@ -59,12 +59,12 @@ from typing import Any
 
 from flashgaze.core.cv_engine import BrisqueIntegrityError
 from flashgaze.core.factory import make_scorer
+from flashgaze.core.selection import mark_selected
 from flashgaze.defaults import (
     CLEANUP_GUARD_MIN_SAMPLE,
     CLEANUP_MAX_DELETE_RATIO,
     CLEANUP_RECYCLE_BATCH_PREFIX,
     CLEANUP_RECYCLE_DIR_NAME,
-    DEFAULT_TOP,
     DELETE_MANIFEST_PREFIX,
 )
 from flashgaze.models.schemas import Config, ImageScore
@@ -601,34 +601,18 @@ def _reselect(
 ) -> list[ImageScore]:
     """复用预评分时按当前 config 的 top/threshold 统一重算 selected（覆盖复用项旧标志）。
 
-    仅用于 scored 非 None 的复用路径；语义严格对齐 HybridScorer.score_paths 中
-    _mark_selected + Deduplicator.mark_duplicates 的最终态：
+    仅用于 scored 非 None 的复用路径；实现已收敛至 ``core.selection.mark_selected``
+    （A1 治理，语义单一真源，等价性由 test_selection_contract.py 钉住）：
     1. valid = 非 error 项（含 deduped，去重副本仍参与 top-N 名额计数，但最终被覆盖）；
     2. 按 (-score, path) 排序，保证 top-N 选最高分；
     3. threshold 优先于 top：逐项 selected = score >= threshold；否则取前 top_n 置 True；
     4. 末尾对所有 deduped=True 项强制 selected=False（去重优先级高于 top/threshold）。
 
     原地修改 selected，不触碰 error/deduped/score 等字段；无 scored 时不调用。
+    本名保留为别名 shim（``_resolve_scored`` 与 ``test_cleanup.py`` 引用不破碎），
+    废弃时间表见 CHANGELOG。
     """
-    valid = [r for r in scored if not r.error]
-    valid.sort(key=lambda s: (-s.score, s.path))
-    if config.threshold is not None:
-        for r in valid:
-            r.selected = r.score >= config.threshold
-    else:
-        top_n = (
-            max(DEFAULT_TOP, 1)
-            if config.top is None or config.top < 1
-            else min(config.top, len(valid))
-        )
-        for r in valid[:top_n]:
-            r.selected = True
-        for r in valid[top_n:]:
-            r.selected = False
-    for r in scored:
-        if r.deduped:
-            r.selected = False
-    return scored
+    return mark_selected(scored, config)
 
 
 def run_cleanup(
