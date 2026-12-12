@@ -218,14 +218,17 @@ def test_run_scoring_no_vlm(fixtures_dir: Path) -> None:
 
 
 def test_run_scoring_passes_exclude_dirs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """run_scoring 把 exclusion_dirs 传入 iter_images（与 CLI/cleanup/MCP 对齐，C-01）。
+    """run_scoring 的扫描链路把 exclusion_dirs 传入 iter_images（与 CLI/cleanup/MCP 对齐，C-01）。
 
     WebUI 曾漏传 exclude_dirs，导出过 ./精选 后重新评分会把导出副本重新计入
     统计，并可能二次导出生成带序号后缀的重复文件。
+    P3 薄壳化后扫描经 core.pipeline.prepare（编排单一真源）——spy 点跟随
+    下沉至 pipeline 命名空间；C-01 语义另有 tests/test_pipeline.py 的
+    test_prepare_excludes_export_and_backup_dirs 直接钉住。
     """
     calls: dict[str, Any] = {}
     monkeypatch.setattr(
-        "flashgaze.webui.runner.iter_images",
+        "flashgaze.core.pipeline.iter_images",
         # dict.update 返回 None → `or []` 恒返回空列表，避免把记录元组当图片列表下传
         lambda directory, recursive=True, exclude_dirs=(): (
             calls.update(args=(directory, exclude_dirs)) or []

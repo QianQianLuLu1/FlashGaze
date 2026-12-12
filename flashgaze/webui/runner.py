@@ -6,19 +6,16 @@
 from __future__ import annotations
 
 import tempfile
-import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
 
-from flashgaze.core.cleanup import exclusion_dirs
 from flashgaze.core.exporter import Exporter
-from flashgaze.core.factory import make_scorer
+from flashgaze.core.pipeline import prepare, score_prepared
 from flashgaze.core.vlm_client import sampling_params_for_config
 from flashgaze.models.options import ScoringOptions
 from flashgaze.models.schemas import Config, ExitCode, ImageScore
 from flashgaze.utils.config import build_config
-from flashgaze.utils.image_io import iter_images
 from flashgaze.utils.logging import get_logger
 from flashgaze.utils.paths import is_within_any, resolve_within
 
@@ -115,8 +112,9 @@ def run_scoring(
         progress(0, 1, "扫描目录...")
     # C-01：与 CLI/cleanup/MCP 对齐，扫描时排除导出副本目录与 EXIF 备份目录，
     # 避免把 ./精选 副本或 .flashgaze_backup 备份图重新评分、污染统计并生成重复导出文件。
-    ws = Path(config.directory).resolve()
-    images = list(iter_images(str(ws), exclude_dirs=exclusion_dirs(config, ws)))
+    # P3 治理：扫描编排委托 core.pipeline.prepare（C-01 排除语义单一真源）。
+    batch = prepare(config.directory, config)
+    images = batch.images
     if not images:
         return ExitCode.NO_IMAGES, "目录中无支持格式的图片", None
 
@@ -128,14 +126,13 @@ def run_scoring(
     if progress:
         progress(0, len(images), f"开始评分（共 {len(images)} 张）")
 
-    start = time.time()
+    # P3 治理：评分编排委托 core.pipeline.score_prepared（计时与 phase1_stats
+    # 口径同源；异常透传后由本入口转换为错误元组——WebUI 的元组文案语义留入口层）
     try:
-        scorer = make_scorer(config)
-        scored = scorer.score_paths(images, progress_callback=_cb)
+        scored, elapsed_ms, phase1_stats = score_prepared(batch, progress_callback=_cb)
     except Exception as e:
         logger.exception("评分过程异常")
         return ExitCode.IMAGE_ERROR, f"评分过程异常: {e}", None
-    elapsed_ms = int((time.time() - start) * 1000)
 
     if not scored:
         return ExitCode.NO_IMAGES, "评分结果为空", None
@@ -144,9 +141,8 @@ def run_scoring(
         progress(len(scored), len(scored), "完成")
 
     result = ScoringResult(scored, elapsed_ms, config)
-    # 透传阶段1看门狗统计：score_paths 成功返回后 scorer 必已创建，
-    # 且 phase1_stats 在 score_paths 入口重置，读取安全。
-    result.phase1_stats = dict(scorer.phase1_stats)
+    # 透传阶段1看门狗统计（score_prepared 返回的已是副本，持有安全）
+    result.phase1_stats = phase1_stats
     msg = f"完成: 共 {len(scored)} 张，入选 {result.summary.get('selected', 0)} 张，耗时 {elapsed_ms} ms"
     return ExitCode.SUCCESS, msg, result
 
