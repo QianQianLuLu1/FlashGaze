@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797066934796,
+  "lastUpdate": 1797068709702,
   "repoUrl": "https://github.com/QianQianLuLu1/FlashGaze",
   "entries": {
     "Benchmark": [
@@ -5543,6 +5543,86 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.000007958127921796439",
             "extra": "mean: 457.56540000070345 usec\nrounds: 10"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "283140742+QianQianLuLu1@users.noreply.github.com",
+            "name": "QianQianLuLu1",
+            "username": "QianQianLuLu1"
+          },
+          "committer": {
+            "email": "283140742+QianQianLuLu1@users.noreply.github.com",
+            "name": "QianQianLuLu1",
+            "username": "QianQianLuLu1"
+          },
+          "distinct": true,
+          "id": "081f27c0b2afe617397bc97e04426b9af76ad336",
+          "message": "docs(p4): 复用纪律固化与架构文档更新（C3 收尾）\\n\\n- AGENTS.md 新增 §6a 复用纪律十条（五步法/错误语义留调用方/冻结契约/\\n  分层序/别名 shim/spawn 红线/旋钮真源/编排真源/报告形态冻结/测试工厂）\\n- §6 关键文件路径补 6 个新模块与治理测试资产（golden/factories/\\n  selection/pipeline/dup_report/setup-flashgaze action）\\n- architecture.md 新增 §2.5：治理后公共底座模块表 + 依赖分层序 +\\n  别名 shim 清单（按其自身维护约定同步）\\n- check_agents_md 守卫 PASS（1-9 节结构未被 §6a 破坏）",
+          "timestamp": "2026-12-12T17:18:37+08:00",
+          "tree_id": "b7a6aeb7f9f588b688e8b91544b726e61b9cd011",
+          "url": "https://github.com/QianQianLuLu1/FlashGaze/commit/081f27c0b2afe617397bc97e04426b9af76ad336"
+        },
+        "date": 1797068709210,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "benchmarks/test_batch_bench.py::test_score_batch_small_20",
+            "value": 12.737253909620422,
+            "unit": "iter/sec",
+            "range": "stddev: 0.001784163356480535",
+            "extra": "mean: 78.50985833333368 msec\nrounds: 3"
+          },
+          {
+            "name": "benchmarks/test_cv_engine_bench.py::test_evaluate_2000x1500",
+            "value": 13.19447165689728,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0027080274537407537",
+            "extra": "mean: 75.78931737499772 msec\nrounds: 8"
+          },
+          {
+            "name": "benchmarks/test_cv_engine_bench.py::test_evaluate_512x384",
+            "value": 207.13757772393157,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00004423689345901744",
+            "extra": "mean: 4.82770924999798 msec\nrounds: 8"
+          },
+          {
+            "name": "benchmarks/test_cv_engine_bench.py::test_compute_sharpness_inmemory",
+            "value": 2456.5027883530074,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000017252173700857466",
+            "extra": "mean: 407.0827864479903 usec\nrounds: 1461"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_decode_bgr_jpeg_2000x1500",
+            "value": 22.362936677767014,
+            "unit": "iter/sec",
+            "range": "stddev: 0.007165538761940266",
+            "extra": "mean: 44.71684619999792 msec\nrounds: 10"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_downscale_inter_area_3840",
+            "value": 46.34083186410487,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0002225800705189387",
+            "extra": "mean: 21.579241454545183 msec\nrounds: 44"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_encode_bgr_b64_2000x1500",
+            "value": 97.03288278099541,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0003492301846487958",
+            "extra": "mean: 10.305784712766023 msec\nrounds: 94"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_iter_images_scan",
+            "value": 1544.894956417133,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00001032512733819122",
+            "extra": "mean: 647.2931999979892 usec\nrounds: 10"
           }
         ]
       }
