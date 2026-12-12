@@ -54,3 +54,28 @@
 - **路径边界**：`relative_to` 校验 + 删除前 `stat.S_ISREG` 校验（TOCTOU 防护）+ 双重解析不缓存
 - **绝不影响目录外文件**
 - **可回滚**：`flashgaze restore <manifest> [--dry-run]` 按审计清单逐项移回原位（`restore_from_manifest`）
+
+## 2.5 治理后的公共底座与依赖分层（dedup_governance P0–P4）
+
+六个新公共模块落位（全部行为零变更抽取，黄金快照逐字节一致）：
+
+| 模块 | 职责 | 治理项 |
+|---|---|---|
+| `flashgaze/utils/paths.py` | 路径包含性/越界判定纯函数（`is_within` / `resolve_within` / `is_within_any` / `is_within_resolved`） | A4：7+ 处同义实现收敛 |
+| `flashgaze/utils/results.py` | CV/人像失败占位工厂（`cv_error_placeholder` / `empty_portrait_result` / `worker_error_result`） | A7 |
+| `flashgaze/utils/optional.py` | 可选依赖惰性守卫（`lazy_import` 双兜底）+ 键控告警（`warn_once`） | A10 |
+| `flashgaze/utils/jsonl_log.py` | JSONL 追加写 / UTC 时间戳 / SHA256 / 防覆盖唯一名原语 | A8/A9 |
+| `flashgaze/core/selection.py` | 入选算法唯一实现（`mark_selected`：threshold 优先于 top + deduped 强制不入选） | A1：双实现收敛 |
+| `flashgaze/core/pipeline.py` | 评分编排单一真源（`PreparedBatch` / `prepare` / `score_prepared` / `summary_extras`） | A2/A3：三入口薄壳 |
+
+**依赖分层序**（`tests/test_import_direction.py` AST 断言 + DFS 无环自动守护）：
+
+```
+defaults(0) → models(1) → utils(2) → plugins(3) → core(4) → 入口层(5: cli/mcp_server/webui)
+```
+
+- `utils` 不得 import `core` 及更高层；`models` 仅依赖 `defaults`；`defaults` 零包内依赖
+- `core/selection` 仅依赖 models/defaults；`core/pipeline` 依赖 core 内下层与 utils，**不在 spawn worker 导入链上**
+- 委托收敛后的旧私有名保留别名 shim（`is_within_directory` / `_reselect` / `_mark_selected` / `_utc_stamp` / `_sha256_file` / `_recycle_target` 等），废弃时间表见 CHANGELOG
+
+**复用纪律十条**（抽取公共函数前必读）：见 `AGENTS.md` §6a。

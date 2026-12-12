@@ -108,25 +108,54 @@ flashgaze/                  # 源码根目录
 ├── __init__.py             # 唯一版本源（__version__）
 ├── __main__.py             # python -m flashgaze 入口
 ├── defaults.py             # 默认配置 + FLASHGAZE_CONFIG_FILE
-├── mcp_server.py           # MCP Server（5 个工具）
+├── mcp_server.py           # MCP Server（5 个工具；评分编排经 core/pipeline 薄壳化）
 ├── cli/                    # CLI 入口（parser.py 参数面 + entry.py 子命令 score/cleanup/restore + progress.py）
 ├── core/                   # 核心评分逻辑（cv_engine / vlm_client / hybrid_scorer / cleanup 等）
+│   ├── selection.py        # 入选算法唯一实现（A1：threshold/top/deduped 单一真源）
+│   └── pipeline.py         # 评分编排单一真源（A2/A3：prepare/score_prepared/summary_extras）
 ├── models/                 # 数据模型（options.py::ScoringOptions）
 ├── plugins/                # 插件发现器
 ├── utils/                  # 工具函数（atomic_write / config / image_io / logging / net_guard）
+│   ├── paths.py            # 路径包含性/越界判定纯函数（A4：resolve_within/is_within*）
+│   ├── results.py          # CV/人像失败占位工厂（A7：cv_error_placeholder 等）
+│   ├── optional.py         # 可选依赖惰性守卫 + 键控告警（A10：lazy_import/warn_once）
+│   └── jsonl_log.py        # JSONL 落盘与文件名/哈希原语（A8/A9：append_jsonl/utc_stamp 等）
 └── webui/                  # Web GUI（app.py 界面 + runner.py 执行层 + gallery.py；Gradio 4.21–6.x，完整实测钉 6.24.0）
 
 tests/                      # 单元测试 + fixtures（e2e 默认排除）
 ├── test_coverage_gate_contract.py   # 门禁契约守卫（20 条，纯 stdlib，不 import yaml）
 ├── test_portrait_import_guard.py    # 可选依赖 import 期 quit() 的子进程回归用例（见 §3.11）
 ├── test_worker_import_budget.py     # spawn worker 冷启动不得加载重可选依赖（假包+落盘哨兵，见 §3.13）
-└── test_extras_health_rules.py      # R1-R5 判定契约，子进程真实调用 tools/extras_health.py 并断言退出码（见 §3.12）
+├── test_extras_health_rules.py      # R1-R5 判定契约，子进程真实调用 tools/extras_health.py 并断言退出码（见 §3.12）
+├── test_governance_baseline.py     # 治理黄金快照（CLI JSON/CSV/XLSX + cleanup dry-run + MCP 六字段/Schema，见 §10）
+├── test_import_direction.py        # AST 依赖方向断言（分层序 + DFS 无环，见 §10）
+├── golden/                          # 黄金快照基线文件（6 份，治理行为裁判）
+├── factories.py                    # 测试数据工厂（ImageScore/Config 模板单一真源）
+├── test_selection.py / test_selection_contract.py   # 入选算法全分支 + 三层等价契约（A1）
+└── test_pipeline.py                # 评分编排单一真源单测（A2/A3）
 benchmarks/                 # 性能基准（pytest-benchmark，默认排除）
 pyproject.toml              # 单一配置源（PEP 621）
 .coveragerc / .coveragerc-extras  # 覆盖率门禁
+.github/actions/setup-flashgaze/  # CI 装配 composite action（C1 单一真源）
 .github/workflows/          # CI/CD（ci / security / release / extras-health / benchmark）
+tools/dup_report.py         # 重复冗余锚点计数（advisory，治理前后对比）
 docs/agent-context/         # 作用域文档（architecture / pitfalls / fixes / release）
 ```
+
+## 6a. 复用纪律（dedup_governance 治理成果固化）
+
+> 抽取公共函数/消除重复前必读；违反任何一条都曾在本仓造成真实事故或被治理收敛。
+
+1. **先锁行为再抽取**：公共函数抽取遵循「锁行为（黄金快照 + characterization）→ 抽实现 → 委托 → 留别名 shim → 删旧码」五步法；委托前先交付等价性契约测试（同输入同输出断言）。
+2. **错误语义留调用方**：公共模块只返回事实（bool/Path/None/异常透传），不抛业务异常、不写日志、不 sys.exit、不映射退出码——「异常→码」「拒绝文案」「告警抑制口径」全部留入口层。
+3. **冻结契约零触碰**：CLI 子命令语义 / MCP 5 工具签名与六字段 Schema / ExitCode 数值 / MANIFEST_COLUMNS / stdout-stderr 分工是字节级冻结契约，改动须同步 CHANGELOG 与黄金快照。
+4. **utils 不得 import core**：分层序 defaults(0)→models(1)→utils(2)→plugins(3)→core(4)→入口层(5)，`tests/test_import_direction.py` AST 断言 + DFS 无环自动守护。
+5. **别名 shim 保留一个发版周期**：委托收敛后的旧私有名（`is_within_directory` / `_reselect` 等）保留别名，删除前置条件为相关契约测试先解除引用。
+6. **spawn worker 导入链红线**：`hybrid_scorer` 的模块顶层不得新增重可选依赖导入；新公共模块若被入口层导入则安全，被 worker 链引用必须按需导入（§3.13）。
+7. **入口旋钮单一真源**：三入口评分旋钮经 `knobs_for(entry)` 声明，`tests/test_entry_contract.py` 双向差集断言（漏接与多接均判红）。
+8. **评分编排单一真源**：目录评分的「扫描→评分」编排走 `core/pipeline.py`（prepare/score_prepared）；入口只保留参数守卫与错误语义映射。
+9. **报告文本形态冻结**：stdout JSON 报告统一经 `Exporter.dump_report_text`（indent=2 形态是黄金快照的字节依据）；`_error` 单行 dumps 是另一冻结形态，不得互相混用。
+10. **测试数据走工厂**：`tests/factories.py` 的 `make_score`/`make_config_direct` 是 ImageScore/Config 测试构造模板；新测试不再手写逐字段构造（schema 映射契约测试例外）。
 
 ---
 
