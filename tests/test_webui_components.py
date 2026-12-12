@@ -40,17 +40,11 @@ from flashgaze.models.options import ScoringOptions
 from flashgaze.models.schemas import ExitCode
 from flashgaze.webui.app import TABLE_HEADERS, _weights_from_sliders, build_app
 from flashgaze.webui.runner import ScoringResult, build_run_config
-from tests.webui_helpers import make_result, make_score
+from tests.webui_helpers import PREFILL_ENV_VARS, make_result, make_score
 
 # build_app 会在装配时读取这些环境变量预填默认值，测试前统一清空保证确定性
-_PREFILL_ENV_VARS = [
-    "FLASHGAZE_API_KEY",
-    "FLASHGAZE_API_BASE",
-    "FLASHGAZE_MODEL",
-    "FLASHGAZE_VLM_PROVIDER",
-    "FLASHGAZE_SCENE",
-    "FLASHGAZE_WORKERS",
-]
+# （清单单一来源：tests/webui_helpers.py，与 e2e conftest 共享——B4 治理）
+_PREFILL_ENV_VARS = PREFILL_ENV_VARS
 
 # run_btn.click 的 22 个输入组件，顺序必须与 _on_score 形参一致
 _SCORE_INPUT_IDS = [

@@ -19,20 +19,15 @@ pytest.importorskip("gradio")
 pytest.importorskip("pytest_playwright")  # 提供 page / browser 夹具
 
 from flashgaze.webui.app import build_app
+from tests.webui_helpers import PREFILL_ENV_VARS
 
 if TYPE_CHECKING:
     # 仅类型检查期导入：运行时由上方 importorskip 守卫优雅跳过
     from playwright.sync_api import Page
 
 # build_app 装配时会读取这些环境变量预填默认值，E2E 需要确定性的初始表单
-_PREFILL_ENV_VARS = [
-    "FLASHGAZE_API_KEY",
-    "FLASHGAZE_API_BASE",
-    "FLASHGAZE_MODEL",
-    "FLASHGAZE_VLM_PROVIDER",
-    "FLASHGAZE_SCENE",
-    "FLASHGAZE_WORKERS",
-]
+# （清单单一来源：tests/webui_helpers.py，与 test_webui_components 共享——B4 治理）
+_PREFILL_ENV_VARS = PREFILL_ENV_VARS
 
 # 评分目标：3 张有效图 + 1 张损坏图（总分 4、入选 3、画廊 3）
 _E2E_PHOTOS = ("sharp.jpg", "blurry.jpg", "dark.jpg", "corrupted.jpg")

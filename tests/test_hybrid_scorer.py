@@ -34,6 +34,7 @@ from flashgaze.core.vlm_client import VLMClient
 from flashgaze.models.schemas import Config, CVResult, ImageScore, PortraitResult, VLMResult
 from flashgaze.utils.config import build_config
 from flashgaze.utils.image_io import encode_image_b64
+from tests.factories import make_config_direct
 
 # BRISQUE 依赖或模型缺失时，噪点相关用例无意义（noise 恒为 None、构造成本恒为 0），
 # 与 test_noise.py 采用同一判定条件。
@@ -46,15 +47,12 @@ _HAS_BRISQUE = (
 
 
 def _config(**overrides: Any) -> Config:
-    """构造测试用 Config，默认 no_vlm=True（纯 CV，可复现）。"""
-    base: dict[str, Any] = {
-        "directory": ".",
-        "top": 30,
-        "no_vlm": True,
-        "weights": {"sharpness": 0.5, "exposure": 0.5},
-    }
-    base.update(overrides)
-    return Config(**base)
+    """构造测试用 Config，默认 no_vlm=True（纯 CV，可复现）。
+
+    B4 治理：模板与 ``tests.factories.make_config_direct`` 逐字一致（与
+    test_plugins 的同名 helper 同源收敛），委托保留本名 shim。
+    """
+    return make_config_direct(**overrides)
 
 
 @pytest.fixture

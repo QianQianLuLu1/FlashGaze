@@ -10,6 +10,17 @@ from flashgaze.models.options import ScoringOptions
 from flashgaze.models.schemas import Config, ImageScore
 from flashgaze.webui.runner import ScoringResult, build_run_config
 
+# build_app 装配时会读取这些环境变量预填默认值；测试（e2e conftest 与
+# test_webui_components）共享同一清单保证确定性（B4 治理：单一来源）。
+PREFILL_ENV_VARS = [
+    "FLASHGAZE_API_KEY",
+    "FLASHGAZE_API_BASE",
+    "FLASHGAZE_MODEL",
+    "FLASHGAZE_VLM_PROVIDER",
+    "FLASHGAZE_SCENE",
+    "FLASHGAZE_WORKERS",
+]
+
 
 def make_score(
     file: str,

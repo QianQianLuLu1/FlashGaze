@@ -23,18 +23,16 @@ from flashgaze.models.schemas import Config, ImageScore
 from flashgaze.plugins import discover_plugins
 from flashgaze.plugins.base import PluginScore, ScoringPlugin
 from flashgaze.plugins.builtin.example_aesthetics import AestheticsPlugin
+from tests.factories import make_config_direct
 
 
 def _config(**overrides: Any) -> Config:
-    """构造测试用 Config，默认纯 CV（no_vlm=True），可复现。"""
-    base: dict[str, Any] = {
-        "directory": ".",
-        "top": 30,
-        "no_vlm": True,
-        "weights": {"sharpness": 0.5, "exposure": 0.5},
-    }
-    base.update(overrides)
-    return Config(**base)
+    """构造测试用 Config，默认纯 CV（no_vlm=True），可复现。
+
+    B4 治理：模板与 ``tests.factories.make_config_direct`` 逐字一致（与
+    test_hybrid_scorer 的同名 helper 同源收敛），委托保留本名 shim。
+    """
+    return make_config_direct(**overrides)
 
 
 def _make_fake_run_plugins(

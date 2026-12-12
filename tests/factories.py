@@ -11,6 +11,7 @@ vlm_adjustment=0.0, score=80.0``；与各文件现状模板不一致的字段用
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 from flashgaze.models.schemas import Config, ImageScore
 
@@ -82,3 +83,21 @@ def make_config(*, directory: str | Path, **overrides: object) -> Config:
     from flashgaze.utils.config import build_config
 
     return build_config(directory=str(directory), **overrides)  # type: ignore[arg-type]
+
+
+def make_config_direct(**overrides: Any) -> Config:
+    """纯 dataclass 直构 Config（不经 build_config 的环境变量/配置文件层级）。
+
+    默认模板：``directory="." / top=30 / no_vlm=True / weights=均分``——
+    收敛 test_hybrid_scorer 与 test_plugins 的同名 ``_config`` 逐字重复
+    （B4 治理）；需要**最小模板**（仅 directory）的调用方继续就地构造
+    ``Config(directory=...)``（语义不同，不强行合并）。
+    """
+    base: dict[str, Any] = {
+        "directory": ".",
+        "top": 30,
+        "no_vlm": True,
+        "weights": {"sharpness": 0.5, "exposure": 0.5},
+    }
+    base.update(overrides)
+    return Config(**base)
