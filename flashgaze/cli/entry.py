@@ -22,18 +22,17 @@ from flashgaze.cli.parser import CLIParser
 from flashgaze.cli.progress import make_progress_reporter
 from flashgaze.core.cleanup import (
     CleanupError,
-    exclusion_dirs,
     restore_from_manifest,
     run_cleanup,
 )
 from flashgaze.core.cv_engine import BrisqueIntegrityError
 from flashgaze.core.exporter import Exporter, ExportOutcome
 from flashgaze.core.factory import make_scorer
+from flashgaze.core.pipeline import prepare
 from flashgaze.core.vlm_client import sampling_params_for_config
 from flashgaze.defaults import DEFAULT_CSV_OUTPUT, DEFAULT_XLSX_OUTPUT
 from flashgaze.models.schemas import Config, ExitCode, ImageScore
 from flashgaze.utils.atomic_write import atomic_write_text, cleanup_stale_tmp
-from flashgaze.utils.image_io import iter_images
 from flashgaze.utils.jsonl_log import utc_stamp
 from flashgaze.utils.logging import get_logger, set_verbose
 from flashgaze.utils.paths import is_within_resolved, resolve_within
@@ -146,8 +145,11 @@ def _cmd_score(clp: CLIParser, ns: argparse.Namespace, logger: logging.Logger) -
     # 一次性遍历目录图片列表（缓存复用，避免 entry 预检查 + score_batch 双重遍历）
     # C-01：与 cleanup 对齐，扫描时排除导出副本目录与 EXIF 备份目录，避免重复运行
     # 时把 ./精选 副本或 .flashgaze_backup 备份图重新评分并污染统计。
-    ws = Path(config.directory).resolve()
-    images = list(iter_images(str(ws), exclude_dirs=exclusion_dirs(config, ws)))
+    # P3 治理：扫描编排委托 core.pipeline.prepare（C-01 排除语义单一真源）。
+    # batch 具名保留（ws 供 EXIF 撤销日志落点消费同一工作目录）。
+    batch = prepare(config.directory, config)
+    ws = batch.workspace
+    images = batch.images
     if not images:
         logger.error("目录无效或无支持图片: %s", config.directory)
         return ExitCode.NO_IMAGES
