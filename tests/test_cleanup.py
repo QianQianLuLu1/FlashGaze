@@ -34,6 +34,7 @@ from flashgaze.core.cleanup import (
 )
 from flashgaze.models.schemas import Config, ImageScore
 from flashgaze.utils.image_io import iter_images
+from tests.factories import make_score
 
 
 def _fake_factory(scored: list[ImageScore]) -> Callable[[Config], Any]:
@@ -60,17 +61,19 @@ def _copy_images(ws: Path, names: list[str], fixtures_dir: Path) -> list[Path]:
 def _mk_scores(
     paths: list[Path], selected_flags: list[bool], scores: list[float]
 ) -> list[ImageScore]:
-    """按路径列表构造 ImageScore（selected/score 由对应列表给出）。"""
+    """按路径列表构造 ImageScore（selected/score 由对应列表给出）。
+
+    工厂模板经 ``tests.factories.make_score``（B1 治理），overrides 对齐本文件
+    旧模板 ``sharpness=0.0 / exposure=0.0``。
+    """
     return [
-        ImageScore(
+        make_score(
             file=p.name,
-            path=str(p),
-            sharpness=0.0,
-            exposure=0.0,
-            composition=None,
-            vlm_adjustment=0.0,
+            path=p,
             score=sc,
             selected=sel,
+            sharpness=0.0,
+            exposure=0.0,
         )
         for p, sel, sc in zip(paths, selected_flags, scores)
     ]
@@ -190,15 +193,13 @@ def test_classify_and_delete_blocks_outside_path(
     outside = tmp_path / "outside.jpg"
     outside.write_text("x")
     scored = [
-        ImageScore(
+        make_score(
             file="outside.jpg",
-            path=str(outside),
-            sharpness=0.0,
-            exposure=0.0,
-            composition=None,
-            vlm_adjustment=0.0,
+            path=outside,
             score=0.0,
             selected=False,
+            sharpness=0.0,
+            exposure=0.0,
         )
     ]
     result = classify_and_delete(ws, scored, dry_run=False)
@@ -253,15 +254,13 @@ def test_classify_and_delete_rejects_non_regular_file(
     subdir.mkdir()
 
     scored = [
-        ImageScore(
+        make_score(
             file="notanimage",
-            path=str(subdir),
-            sharpness=0.0,
-            exposure=0.0,
-            composition=None,
-            vlm_adjustment=0.0,
+            path=subdir,
             score=0.0,
             selected=False,
+            sharpness=0.0,
+            exposure=0.0,
         )
     ]
     result = classify_and_delete(ws, scored, dry_run=False)
@@ -286,25 +285,21 @@ def test_classify_and_delete_unevaluated_not_deleted(
     bad.write_text("x")
 
     scored = [
-        ImageScore(
+        make_score(
             file="good.jpg",
-            path=str(good),
-            sharpness=0.0,
-            exposure=0.0,
-            composition=None,
-            vlm_adjustment=0.0,
+            path=good,
             score=90.0,
             selected=True,
-        ),
-        ImageScore(
-            file="bad.jpg",
-            path=str(bad),
             sharpness=0.0,
             exposure=0.0,
-            composition=None,
-            vlm_adjustment=0.0,
+        ),
+        make_score(
+            file="bad.jpg",
+            path=bad,
             score=0.0,
             selected=False,
+            sharpness=0.0,
+            exposure=0.0,
             error="解码失败",
         ),
     ]
@@ -437,15 +432,13 @@ def _recording_factory(seen: list[str]) -> Callable[[Config], Any]:
         ) -> list[ImageScore]:
             seen.extend(images)
             return [
-                ImageScore(
+                make_score(
                     file=Path(p).name,
                     path=p,
-                    sharpness=0.0,
-                    exposure=0.0,
-                    composition=None,
-                    vlm_adjustment=0.0,
                     score=10.0,
                     selected=False,
+                    sharpness=0.0,
+                    exposure=0.0,
                 )
                 for p in images
             ]
@@ -671,15 +664,13 @@ def _call_tracking_factory(calls: list[list[str]]) -> Callable[[Config], Any]:
         ) -> list[ImageScore]:
             calls.append(list(images))
             return [
-                ImageScore(
+                make_score(
                     file=Path(p).name,
                     path=p,
-                    sharpness=0.0,
-                    exposure=0.0,
-                    composition=None,
-                    vlm_adjustment=0.0,
                     score=10.0,
                     selected=False,
+                    sharpness=0.0,
+                    exposure=0.0,
                 )
                 for p in images
             ]
@@ -815,25 +806,21 @@ def test_run_cleanup_corrupt_scored_reused_not_redecoded(
     ws.mkdir()
     good, bad = _copy_images(ws, ["good.jpg", "bad.jpg"], fixtures_dir)
     scored = [
-        ImageScore(
+        make_score(
             file="good.jpg",
-            path=str(good),
-            sharpness=0.0,
-            exposure=0.0,
-            composition=None,
-            vlm_adjustment=0.0,
+            path=good,
             score=90.0,
             selected=True,
-        ),
-        ImageScore(
-            file="bad.jpg",
-            path=str(bad),
             sharpness=0.0,
             exposure=0.0,
-            composition=None,
-            vlm_adjustment=0.0,
+        ),
+        make_score(
+            file="bad.jpg",
+            path=bad,
             score=0.0,
             selected=False,
+            sharpness=0.0,
+            exposure=0.0,
             error="解码失败",
         ),
     ]
@@ -978,25 +965,21 @@ def test_resolve_scored_untrusted_reuses_error_only_not_redecoded(
     ws.mkdir()
     good, bad = _copy_images(ws, ["good.jpg", "bad.jpg"], fixtures_dir)
     scored = [
-        ImageScore(
+        make_score(
             file="good.jpg",
-            path=str(good),
-            sharpness=0.0,
-            exposure=0.0,
-            composition=None,
-            vlm_adjustment=0.0,
-            score=99.0,  # 伪造高分
+            path=good,
+            score=90.0,
             selected=True,
-        ),
-        ImageScore(
-            file="bad.jpg",
-            path=str(bad),
             sharpness=0.0,
             exposure=0.0,
-            composition=None,
-            vlm_adjustment=0.0,
+        ),
+        make_score(
+            file="bad.jpg",
+            path=bad,
             score=0.0,
             selected=False,
+            sharpness=0.0,
+            exposure=0.0,
             error="解码失败",
         ),
     ]
@@ -2045,36 +2028,30 @@ def test_kept_unevaluated_schema_unchanged(tmp_path: Path) -> None:
     keep.write_text("x")
 
     scored = [
-        ImageScore(
+        make_score(
             file="keep.jpg",
-            path=str(keep),
-            sharpness=0.0,
-            exposure=0.0,
-            composition=None,
-            vlm_adjustment=0.0,
+            path=keep,
             score=90.0,
             selected=True,
-        ),
-        ImageScore(
-            file="broken.jpg",
-            path=str(ws / "broken.jpg"),
             sharpness=0.0,
             exposure=0.0,
-            composition=None,
-            vlm_adjustment=0.0,
+        ),
+        make_score(
+            file="broken.jpg",
+            path=ws / "broken.jpg",
             score=0.0,
             selected=False,
+            sharpness=0.0,
+            exposure=0.0,
             error="decode failed",
         ),
-        ImageScore(
+        make_score(
             file="outside.jpg",
-            path=str(ws / ".." / "outside.jpg"),
-            sharpness=0.0,
-            exposure=0.0,
-            composition=None,
-            vlm_adjustment=0.0,
+            path=ws / ".." / "outside.jpg",
             score=0.0,
             selected=False,
+            sharpness=0.0,
+            exposure=0.0,
         ),
     ]
     result = classify_and_delete(ws, scored, dry_run=False)

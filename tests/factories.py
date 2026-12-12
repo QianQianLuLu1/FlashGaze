@@ -31,18 +31,21 @@ def make_score(
         score: 综合分（默认 80.0）。
         selected: 是否入选（默认 False）。
         **overrides: 其余字段覆盖（如 ``error`` / ``deduped`` /
-            ``sharpness=0.0`` 对齐旧模板）；未覆盖字段取模板默认。
+            ``sharpness=0.0`` 对齐旧模板；同名字段覆盖模板默认值）。
     """
+    template: dict[str, object] = {
+        "sharpness": 80.0,
+        "exposure": 1.0,
+        "composition": None,
+        "vlm_adjustment": 0.0,
+    }
+    template.update(overrides)
     return ImageScore(
         file=file,
         path=str(path),
-        sharpness=80.0,
-        exposure=1.0,
-        composition=None,
-        vlm_adjustment=0.0,
         score=score,
         selected=selected,
-        **overrides,  # type: ignore[arg-type]
+        **template,  # type: ignore[arg-type]
     )
 
 
