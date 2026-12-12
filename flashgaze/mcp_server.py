@@ -342,7 +342,7 @@ def score_single_image(
     if not is_within_any(p, roots):
         get_logger().warning("MCP: 拒绝允许扫描根之外的路径: %s", image_path)
         return _error(
-            1,
+            int(ExitCode.PARAM_ERROR),
             f"image_path {image_path} 位于允许扫描根之外，已拒绝。"
             f"当前允许扫描根: {', '.join(str(r) for r in roots)}"
             f"（可用环境变量 {ENV_MCP_ALLOWED_ROOTS} 配置）",
@@ -455,7 +455,7 @@ def export_selected_images(
     dest_dir = str(resolve_within(dest_dir, ws))
     if not is_within(Path(dest_dir), ws):
         return _error(
-            1,
+            int(ExitCode.PARAM_ERROR),
             f"dest_dir {dest_dir} 位于工作目录 {ws} 之外（路径穿越风险，已拒绝）",
         )
 
