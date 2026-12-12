@@ -33,6 +33,7 @@ from flashgaze.mcp_server import (
 )
 from flashgaze.models.options import ENTRY_MCP, ScoringOptions, knobs_for
 from flashgaze.models.schemas import Config
+from tests.factories import make_score
 
 # ── H-12：允许扫描根（allowed roots）路径边界 ──────────
 
@@ -618,16 +619,12 @@ class TestCleanupWorkspace:
         f = tmp_path / "sharp.jpg"
         shutil.copy(sharp_img, f)
         # mock score_paths 返回一个 path 指向工作空间外的结果
-        from flashgaze.models.schemas import ImageScore
-
-        outside_score = ImageScore(
+        outside_score = make_score(
             file="outside.jpg",
-            path=str(tmp_path.parent / "outside.jpg"),
+            path=tmp_path.parent / "outside.jpg",
+            score=0.0,
             sharpness=0.0,
             exposure=0.0,
-            composition=None,
-            vlm_adjustment=0.0,
-            score=0.0,
         )
         with mock.patch("flashgaze.core.cleanup.make_scorer") as ms:
             scorer = ms.return_value
@@ -646,33 +643,27 @@ class TestCleanupWorkspace:
         """
         import shutil
 
-        from flashgaze.models.schemas import ImageScore
-
         dup_file = tmp_path / "dup.jpg"
         low_file = tmp_path / "low.jpg"
         shutil.copy(sharp_img, dup_file)
         shutil.copy(sharp_img, low_file)
 
-        deduped_score = ImageScore(
+        deduped_score = make_score(
             file="dup.jpg",
-            path=str(dup_file),
-            sharpness=0.0,
-            exposure=0.0,
-            composition=None,
-            vlm_adjustment=0.0,
+            path=dup_file,
             score=10.0,
             selected=False,
-            deduped=True,  # 去重低分副本，现一并删除
-        )
-        normal_score = ImageScore(
-            file="low.jpg",
-            path=str(low_file),
             sharpness=0.0,
             exposure=0.0,
-            composition=None,
-            vlm_adjustment=0.0,
+            deduped=True,  # 去重低分副本，现一并删除
+        )
+        normal_score = make_score(
+            file="low.jpg",
+            path=low_file,
             score=5.0,
             selected=False,
+            sharpness=0.0,
+            exposure=0.0,
             deduped=False,  # 普通落选图，删除
         )
 
@@ -698,33 +689,27 @@ class TestCleanupWorkspace:
         """
         import shutil
 
-        from flashgaze.models.schemas import ImageScore
-
         dup_file = tmp_path / "dup.jpg"
         low_file = tmp_path / "low.jpg"
         shutil.copy(sharp_img, dup_file)
         shutil.copy(sharp_img, low_file)
 
-        deduped_score = ImageScore(
+        deduped_score = make_score(
             file="dup.jpg",
-            path=str(dup_file),
-            sharpness=0.0,
-            exposure=0.0,
-            composition=None,
-            vlm_adjustment=0.0,
+            path=dup_file,
             score=10.0,
             selected=False,
-            deduped=True,  # 去重低分副本，现一并物理删除
-        )
-        normal_score = ImageScore(
-            file="low.jpg",
-            path=str(low_file),
             sharpness=0.0,
             exposure=0.0,
-            composition=None,
-            vlm_adjustment=0.0,
+            deduped=True,  # 去重低分副本，现一并物理删除
+        )
+        normal_score = make_score(
+            file="low.jpg",
+            path=low_file,
             score=5.0,
             selected=False,
+            sharpness=0.0,
+            exposure=0.0,
             deduped=False,  # 普通落选图，删除
         )
 
@@ -752,33 +737,27 @@ class TestCleanupWorkspace:
         """
         import shutil
 
-        from flashgaze.models.schemas import ImageScore
-
         best_file = tmp_path / "best.jpg"
         dup_file = tmp_path / "dup.jpg"
         shutil.copy(sharp_img, best_file)
         shutil.copy(sharp_img, dup_file)
 
-        best_score = ImageScore(
+        best_score = make_score(
             file="best.jpg",
-            path=str(best_file),
-            sharpness=0.0,
-            exposure=0.0,
-            composition=None,
-            vlm_adjustment=0.0,
+            path=best_file,
             score=90.0,
             selected=True,
-            deduped=False,  # 组内最高分，且入选
-        )
-        dup_score = ImageScore(
-            file="dup.jpg",
-            path=str(dup_file),
             sharpness=0.0,
             exposure=0.0,
-            composition=None,
-            vlm_adjustment=0.0,
+            deduped=False,  # 组内最高分，且入选
+        )
+        dup_score = make_score(
+            file="dup.jpg",
+            path=dup_file,
             score=10.0,
             selected=False,
+            sharpness=0.0,
+            exposure=0.0,
             deduped=True,  # 低分副本
         )
 
@@ -984,14 +963,12 @@ def test_cleanup_workspace_threshold_over_100_clamped_and_guard_blocks(
 
     def _scores() -> list[ImageScore]:
         return [
-            ImageScore(
+            make_score(
                 file=p.name,
-                path=str(p),
+                path=p,
+                score=1.0,  # 远低于钳制后的阈值 100
                 sharpness=1.0,
                 exposure=1.0,
-                composition=None,
-                vlm_adjustment=0.0,
-                score=1.0,  # 远低于钳制后的阈值 100
             )
             for p in paths
         ]
@@ -1064,7 +1041,6 @@ def test_cleanup_workspace_recycle_default_true() -> None:
 
 def _low_score_batch(ws: Path, n: int = 25) -> list[Any]:
     """构造 n 个占位图片 + 全部低分（score=1.0）的 ImageScore 列表（评分被 mock）。"""
-    from flashgaze.models.schemas import ImageScore
 
     paths: list[Path] = []
     for i in range(n):
@@ -1072,14 +1048,12 @@ def _low_score_batch(ws: Path, n: int = 25) -> list[Any]:
         f.write_bytes(b"fake")
         paths.append(f)
     return [
-        ImageScore(
+        make_score(
             file=p.name,
-            path=str(p),
+            path=p,
+            score=1.0,
             sharpness=1.0,
             exposure=1.0,
-            composition=None,
-            vlm_adjustment=0.0,
-            score=1.0,
         )
         for p in paths
     ]
@@ -1207,18 +1181,14 @@ def _scores_for(paths: list[Path], scores: list[float], keep: int = 1) -> list[A
     为桩）决定，而 ImageScore.selected 默认 False——不显式标注会让 top 参数失效、
     全批落选（三张全进待删）。
     """
-    from flashgaze.models.schemas import ImageScore
-
     return [
-        ImageScore(
+        make_score(
             file=p.name,
-            path=str(p),
-            sharpness=1.0,
-            exposure=1.0,
-            composition=None,
-            vlm_adjustment=0.0,
+            path=p,
             score=s,
             selected=i < keep,
+            sharpness=1.0,
+            exposure=1.0,
         )
         for i, (p, s) in enumerate(zip(paths, scores))
     ]
