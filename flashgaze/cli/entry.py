@@ -16,7 +16,6 @@ import logging
 import os
 import sys
 import time
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -36,6 +35,7 @@ from flashgaze.defaults import DEFAULT_CSV_OUTPUT, DEFAULT_XLSX_OUTPUT
 from flashgaze.models.schemas import Config, ExitCode, ImageScore
 from flashgaze.utils.atomic_write import atomic_write_text, cleanup_stale_tmp
 from flashgaze.utils.image_io import iter_images
+from flashgaze.utils.jsonl_log import utc_stamp
 from flashgaze.utils.logging import get_logger, set_verbose
 from flashgaze.utils.paths import is_within_resolved, resolve_within
 
@@ -645,9 +645,9 @@ def _exif_undo_log_path(ws: Path) -> Path:
     放隐藏目录 .flashgaze_undo/：iter_images 整体跳过以 . 开头的目录，不会污染
     下次扫描/清理；.jsonl 非图片后缀，cleanup 亦不触碰。文件名带 UTC 时间戳与
     pid，同工作空间多次运行互不覆盖，历史记录可留档审计。
+    （A8/A9 治理：时间戳格式经 utils.jsonl_log.utc_stamp 单一真源，格式逐字一致。）
     """
-    ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    return ws / ".flashgaze_undo" / f"exif_undo_{ts}_{os.getpid()}.jsonl"
+    return ws / ".flashgaze_undo" / f"exif_undo_{utc_stamp()}_{os.getpid()}.jsonl"
 
 
 class UnsafeOutputPathError(Exception):

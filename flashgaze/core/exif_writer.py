@@ -42,7 +42,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import os
 import shutil
 import struct
@@ -58,6 +57,7 @@ import piexif.helper  # UserComment 编解码；需显式导入子模块
 from flashgaze.defaults import VLM_REASON_MAX_CHARS
 from flashgaze.models.schemas import ImageScore
 from flashgaze.utils.atomic_write import atomic_write_bytes
+from flashgaze.utils.jsonl_log import append_jsonl
 from flashgaze.utils.logging import get_logger
 
 logger = get_logger()
@@ -485,17 +485,15 @@ class ExifWriter:
         """把一条前态记录追加到撤销日志（JSONL，追加写非原子但单条极小）。
 
         首次成功落盘时 INFO 打印路径供用户查找；落盘失败走 _undo_warning（只告警
-        一次）并继续，不影响本次 EXIF 写入结论。
+        一次）并继续，不影响本次 EXIF 写入结论。A8 治理：追加写委托
+        ``utils.jsonl_log.append_jsonl``（落盘形态逐字一致；OSError 详情按原语
+        契约不再进告警文案，stderr 日志详情级最小差异，见 P1 报告）。
         """
         if self.undo_log is None:
             return
-        try:
-            self.undo_log.parent.mkdir(parents=True, exist_ok=True)
-            with self.undo_log.open("a", encoding="utf-8") as f:
-                f.write(json.dumps(record, ensure_ascii=False) + "\n")
-        except OSError as e:
+        if not append_jsonl(self.undo_log, record):
             self._undo_warning(
-                "撤销日志写入失败（继续写入 EXIF，本次无回滚点补偿）: %s: %s", self.undo_log, e
+                "撤销日志写入失败（继续写入 EXIF，本次无回滚点补偿）: %s", self.undo_log
             )
             return
         if not self._undo_log_announced:

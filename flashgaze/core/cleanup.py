@@ -69,6 +69,7 @@ from flashgaze.defaults import (
 )
 from flashgaze.models.schemas import Config, ImageScore
 from flashgaze.utils.image_io import iter_images
+from flashgaze.utils.jsonl_log import append_jsonl, sha256_file, unique_path, utc_stamp
 from flashgaze.utils.logging import get_logger
 from flashgaze.utils.paths import is_within
 
@@ -124,33 +125,33 @@ def pending_fingerprint(paths: Iterable[str | Path]) -> str:
 
 
 def _utc_stamp() -> str:
-    """UTC 时间戳（文件名安全：Windows 路径不允许 ':'，故不用 isoformat）。"""
-    return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    """UTC 时间戳（文件名安全：Windows 路径不允许 ':'，故不用 isoformat）。
+
+    实现已收敛至 ``utils.jsonl_log.utc_stamp``（A8/A9 治理，格式逐字一致）；
+    本名保留为别名 shim（``_exif_undo_log_path`` 等既有引用与单测不破碎），
+    废弃时间表见 CHANGELOG。
+    """
+    return utc_stamp()
 
 
 def _sha256_file(path: Path, chunk: int = 1 << 20) -> str | None:
-    """计算文件 SHA256；读取失败返回 None（best-effort，告警由调用方负责）。"""
-    digest = hashlib.sha256()
-    try:
-        with path.open("rb") as f:
-            for block in iter(lambda: f.read(chunk), b""):
-                digest.update(block)
-    except OSError:
-        return None
-    return digest.hexdigest()
+    """计算文件 SHA256；读取失败返回 None（best-effort，告警由调用方负责）。
+
+    实现已收敛至 ``utils.jsonl_log.sha256_file``（1MB 分块、失败 None，
+    语义逐字一致）；本名保留为别名 shim（``_DeleteAudit.hash_of`` 与
+    ``test_cleanup.py`` 指纹用例引用不破碎），废弃时间表见 CHANGELOG。
+    """
+    return sha256_file(path, chunk)
 
 
 def _recycle_target(batch_dir: Path, rel: Path) -> Path:
-    """回收站落点：保留原相对目录结构；同名冲突追加 .1/.2…，绝不覆盖既有副本。"""
-    target = batch_dir / rel
-    if not target.exists():
-        return target
-    i = 1
-    while True:
-        candidate = target.with_name(f"{target.name}.{i}")
-        if not candidate.exists():
-            return candidate
-        i += 1
+    """回收站落点：保留原相对目录结构；同名冲突追加 .1/.2…，绝不覆盖既有副本。
+
+    实现已收敛至 ``utils.jsonl_log.unique_path``（防覆盖语义一致）；
+    本名保留为别名 shim（``classify_and_delete`` 与 ``test_cleanup.py``
+    回收站用例引用不破碎），废弃时间表见 CHANGELOG。
+    """
+    return unique_path(batch_dir / rel)
 
 
 class _DeleteAudit:
@@ -204,16 +205,17 @@ class _DeleteAudit:
         return record
 
     def _append(self, record: dict[str, Any]) -> None:
-        try:
-            self.manifest.parent.mkdir(parents=True, exist_ok=True)
-            with self.manifest.open("a", encoding="utf-8") as f:
-                f.write(json.dumps(record, ensure_ascii=False) + "\n")
-        except OSError as e:
+        # A8 治理：追加写委托 utils.jsonl_log.append_jsonl（落盘形态逐字一致）；
+        # failed 标志、每批次一次告警（_write_warned）、首次成功 INFO（_announced）
+        # 全部留在本实例——抑制口径属调用方行为，不随原语下沉。
+        # 注：append_jsonl 按契约吞掉 OSError 只返回 False，本告警不再携带
+        # 原始 errno 详情（stderr 日志详情级最小差异，非冻结契约，见 P1 报告）。
+        if not append_jsonl(self.manifest, record):
             self.failed = True
             if not self._write_warned:
                 self._write_warned = True
                 get_logger().warning(
-                    "删除审计清单写入失败（继续删除，本次无追溯记录）: %s: %s", self.manifest, e
+                    "删除审计清单写入失败（继续删除，本次无追溯记录）: %s", self.manifest
                 )
             return
         if not self._announced:
