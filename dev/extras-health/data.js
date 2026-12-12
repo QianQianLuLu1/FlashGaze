@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796982929570,
+  "lastUpdate": 1797070764765,
   "repoUrl": "https://github.com/QianQianLuLu1/FlashGaze",
   "entries": {
     "FlashGaze Extras Coverage": [
@@ -2915,6 +2915,63 @@ window.BENCHMARK_DATA = {
             "range": "RANGE",
             "unit": "%",
             "extra": "2026-12-11T09:55:19.353941+00:00"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "QianQianLuLu1",
+            "username": "QianQianLuLu1",
+            "email": "283140742+QianQianLuLu1@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "QianQianLuLu1",
+            "username": "QianQianLuLu1",
+            "email": "283140742+QianQianLuLu1@users.noreply.github.com"
+          },
+          "id": "081f27c0b2afe617397bc97e04426b9af76ad336",
+          "message": "docs(p4): 复用纪律固化与架构文档更新（C3 收尾）\\n\\n- AGENTS.md 新增 §6a 复用纪律十条（五步法/错误语义留调用方/冻结契约/\\n  分层序/别名 shim/spawn 红线/旋钮真源/编排真源/报告形态冻结/测试工厂）\\n- §6 关键文件路径补 6 个新模块与治理测试资产（golden/factories/\\n  selection/pipeline/dup_report/setup-flashgaze action）\\n- architecture.md 新增 §2.5：治理后公共底座模块表 + 依赖分层序 +\\n  别名 shim 清单（按其自身维护约定同步）\\n- check_agents_md 守卫 PASS（1-9 节结构未被 §6a 破坏）",
+          "timestamp": "2026-12-12T09:18:37Z",
+          "url": "https://github.com/QianQianLuLu1/FlashGaze/commit/081f27c0b2afe617397bc97e04426b9af76ad336"
+        },
+        "date": 1797070764010,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "flashgaze.mcp_server",
+            "value": 87.39,
+            "range": "RANGE",
+            "unit": "%",
+            "extra": "2026-12-12T10:19:13.327184+00:00"
+          },
+          {
+            "name": "flashgaze.webui.app",
+            "value": 85.77,
+            "range": "RANGE",
+            "unit": "%",
+            "extra": "2026-12-12T10:19:13.327184+00:00"
+          },
+          {
+            "name": "flashgaze.core.xlsx_exporter",
+            "value": 100,
+            "range": "RANGE",
+            "unit": "%",
+            "extra": "2026-12-12T10:19:13.327184+00:00"
+          },
+          {
+            "name": "flashgaze.core.deduplicator",
+            "value": 83.72,
+            "range": "RANGE",
+            "unit": "%",
+            "extra": "2026-12-12T10:19:13.327184+00:00"
+          },
+          {
+            "name": "flashgaze.core.portrait_engine",
+            "value": 51.11,
+            "range": "RANGE",
+            "unit": "%",
+            "extra": "2026-12-12T10:19:13.327184+00:00"
           }
         ]
       }
