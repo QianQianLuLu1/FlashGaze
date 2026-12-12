@@ -1,0 +1,173 @@
+"""core/pipeline.py 编排单一真源单测（P3-4.1，三类场景）。
+
+mock ``make_scorer``（pipeline 命名空间注入）隔离真实评分引擎；
+异常透传契约（不包装）、frozen 契约、空图合法值契约逐项钉住。
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import shutil
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from flashgaze.core.pipeline import (
+    PreparedBatch,
+    prepare,
+    score_prepared,
+    summary_extras,
+)
+from flashgaze.utils.config import build_config
+from tests.factories import make_score
+
+
+@pytest.fixture()
+def config(tmp_path: Path) -> Any:
+    """纯 CV 配置（可复现）。"""
+    return build_config(str(tmp_path), no_vlm=True)
+
+
+class _FakeScorer:
+    """评分桩：返回固定 scored 与 phase1_stats，可选抛异常。"""
+
+    def __init__(self, scored: list[Any] | None = None, exc: Exception | None = None) -> None:
+        self.phase1_stats: dict[str, int] = {"timed_out": 1}
+        self._scored = scored if scored is not None else []
+        self._exc = exc
+
+    def score_paths(self, images: list[str], progress_callback: Any = None) -> list[Any]:
+        if self._exc is not None:
+            raise self._exc
+        if progress_callback is not None:
+            progress_callback(len(images), len(images))
+        return self._scored
+
+
+# ── 正常场景 ───────────────────────────────────────────
+
+
+def test_prepare_three_fields(tmp_path: Path, config: Any, fixtures_dir: Path) -> None:
+    """prepare 三字段：workspace 已 resolve、images 为扫描绝对路径、config 透传。"""
+    for name in ("sharp.jpg", "blurry.jpg"):
+        shutil.copy(fixtures_dir / name, tmp_path / name)
+    batch = prepare(str(tmp_path), config)
+    assert batch.workspace == tmp_path.resolve()
+    assert sorted(Path(p).name for p in batch.images) == ["blurry.jpg", "sharp.jpg"]
+    assert batch.config is config
+
+
+def test_prepare_excludes_export_and_backup_dirs(
+    tmp_path: Path, config: Any, fixtures_dir: Path
+) -> None:
+    """C-01：./精选 与 .flashgaze_backup 内的图不进 images。"""
+    shutil.copy(fixtures_dir / "sharp.jpg", tmp_path / "keep.jpg")
+    export_dir = tmp_path / "精选"
+    export_dir.mkdir()
+    shutil.copy(fixtures_dir / "sharp.jpg", export_dir / "copy.jpg")
+    backup_dir = tmp_path / ".flashgaze_backup"
+    backup_dir.mkdir()
+    shutil.copy(fixtures_dir / "sharp.jpg", backup_dir / "bak.jpg")
+    batch = prepare(str(tmp_path), config)
+    assert [Path(p).name for p in batch.images] == ["keep.jpg"]
+
+
+def test_score_prepared_returns_triple(
+    tmp_path: Path, config: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """score_prepared 三元组：scored/elapsed_ms/phase1_stats 副本。"""
+    scored = [make_score(file="a.jpg", path="/ws/a.jpg", score=90.0)]
+    monkeypatch.setattr(
+        "flashgaze.core.pipeline.make_scorer", lambda cfg: _FakeScorer(scored=scored)
+    )
+    batch = PreparedBatch(workspace=tmp_path, images=["/ws/a.jpg"], config=config)
+    result, elapsed_ms, stats = score_prepared(batch)
+    assert result == scored
+    assert elapsed_ms >= 0
+    assert stats == {"timed_out": 1}
+
+
+def test_score_preured_stats_is_copy(
+    tmp_path: Path, config: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """phase1_stats 返回副本：调用方改写不影响（scorer 用后即弃的持有语义）。"""
+    fake = _FakeScorer(scored=[])
+    monkeypatch.setattr("flashgaze.core.pipeline.make_scorer", lambda cfg: fake)
+    batch = PreparedBatch(workspace=tmp_path, images=[], config=config)
+    _, _, stats = score_prepared(batch)
+    stats["timed_out"] = 99
+    assert fake.phase1_stats == {"timed_out": 1}
+
+
+def test_score_prepared_progress_callback_passthrough(
+    tmp_path: Path, config: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """progress_callback 透传给 score_paths（WebUI 桥接凭证）。"""
+    seen: list[tuple[int, int]] = []
+    monkeypatch.setattr("flashgaze.core.pipeline.make_scorer", lambda cfg: _FakeScorer(scored=[]))
+    batch = PreparedBatch(workspace=tmp_path, images=["/ws/a.jpg"], config=config)
+    score_prepared(batch, progress_callback=lambda d, t: seen.append((d, t)))
+    assert seen == [(1, 1)]
+
+
+def test_summary_extras_with_vlm_enabled() -> None:
+    """VLM 启用时返回 {"vlm_sampling": {...}}（键集合冻结）。"""
+    config = build_config(".", no_vlm=False, api_key="k")
+    extras = summary_extras(config)
+    assert extras is not None
+    assert set(extras) == {"vlm_sampling"}
+
+
+def test_summary_extras_without_vlm(config: Any) -> None:
+    """VLM 未启用时返回 None（extra 不并入报告，契约一致）。"""
+    assert summary_extras(config) is None
+
+
+# ── 边界场景 ───────────────────────────────────────────
+
+
+def test_prepare_empty_dir_is_legal(config: Any, tmp_path: Path) -> None:
+    """空目录：images==[] 不抛错（业务拒绝留调用方）。"""
+    batch = prepare(str(tmp_path), config)
+    assert batch.images == []
+
+
+def test_prepare_nonexistent_dir_no_error(config: Any) -> None:
+    """目录不存在：不校验存在性（iter_images 空迭代器语义）。"""
+    batch = prepare("/nonexistent/path/zzz", config)
+    assert batch.images == []
+
+
+# ── 失败/降级场景 ──────────────────────────────────────
+
+
+def test_score_preured_exception_propagates_unwrapped(
+    tmp_path: Path, config: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """评分异常透传不包装：类型与消息逐字保留（「异常→码」留入口层）。"""
+    boom = RuntimeError("评分过程异常: boom")
+    monkeypatch.setattr("flashgaze.core.pipeline.make_scorer", lambda cfg: _FakeScorer(exc=boom))
+    batch = PreparedBatch(workspace=tmp_path, images=["/ws/a.jpg"], config=config)
+    with pytest.raises(RuntimeError, match="评分过程异常: boom"):
+        score_prepared(batch)
+
+
+def test_score_preured_integrity_error_propagates(
+    tmp_path: Path, config: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """供应链信号（BrisqueIntegrityError）透传：入口层专属映射的前置条件。"""
+    from flashgaze.core.cv_engine import BrisqueIntegrityError
+
+    err = BrisqueIntegrityError("模型哈希不符")
+    monkeypatch.setattr("flashgaze.core.pipeline.make_scorer", lambda cfg: _FakeScorer(exc=err))
+    batch = PreparedBatch(workspace=tmp_path, images=[], config=config)
+    with pytest.raises(BrisqueIntegrityError, match="模型哈希不符"):
+        score_prepared(batch)
+
+
+def test_prepared_batch_frozen(tmp_path: Path, config: Any) -> None:
+    """frozen 契约：字段不可赋值（防调用方中途改写口径）。"""
+    batch = PreparedBatch(workspace=tmp_path, images=[], config=config)
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        batch.images = ["x"]  # type: ignore[misc]
