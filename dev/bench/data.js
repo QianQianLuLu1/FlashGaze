@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797094931805,
+  "lastUpdate": 1797097119471,
   "repoUrl": "https://github.com/QianQianLuLu1/FlashGaze",
   "entries": {
     "Benchmark": [
@@ -5703,6 +5703,86 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.00001581427678985435",
             "extra": "mean: 310.2052999963689 usec\nrounds: 10"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "283140742+QianQianLuLu1@users.noreply.github.com",
+            "name": "QianQianLuLu1",
+            "username": "QianQianLuLu1"
+          },
+          "committer": {
+            "email": "283140742+QianQianLuLu1@users.noreply.github.com",
+            "name": "QianQianLuLu1",
+            "username": "QianQianLuLu1"
+          },
+          "distinct": true,
+          "id": "6992e69b8982177da084b89135861612d51608b2",
+          "message": "docs(p4): 记录 CI #43 三红根因（§4.15）与「平台可变字节」新坑（§3.16）\n\n- fixes.md §4.15：run 48959328497 的 11 红逐条归因（golden 分隔符 / ruff format /\n  mypy 10–11 条），含「windows py3.12 未复现、不声称已修」的边界声明；\n  CI 终验写入 run 49001145267（= #44，21 job = 20 success + 1 skipped，0 失败）。\n- pitfalls.md §3.16：快照由单一平台生成时，比对入口必须对**两侧**归一\n  「平台可变字节」（临时目录前缀 + 路径分隔符），且归一必须带反向对照，\n  否则退化为吞差异；顺带记「新增测试也要过 ruff/mypy」与 os.name vs sys.platform。\n\n仅文档，代码零改动。",
+          "timestamp": "2026-12-13T01:30:32+08:00",
+          "tree_id": "4469dc5ad067fcb8d4c0751bf4f3d7d9ac8b57e4",
+          "url": "https://github.com/QianQianLuLu1/FlashGaze/commit/6992e69b8982177da084b89135861612d51608b2"
+        },
+        "date": 1797097119248,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "benchmarks/test_batch_bench.py::test_score_batch_small_20",
+            "value": 13.082681654070731,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0017747942987219358",
+            "extra": "mean: 76.43692833333186 msec\nrounds: 3"
+          },
+          {
+            "name": "benchmarks/test_cv_engine_bench.py::test_evaluate_2000x1500",
+            "value": 12.97383475117983,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0018471584488207698",
+            "extra": "mean: 77.07821312500229 msec\nrounds: 8"
+          },
+          {
+            "name": "benchmarks/test_cv_engine_bench.py::test_evaluate_512x384",
+            "value": 209.70959075089388,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00002348868661392839",
+            "extra": "mean: 4.768499125001213 msec\nrounds: 8"
+          },
+          {
+            "name": "benchmarks/test_cv_engine_bench.py::test_compute_sharpness_inmemory",
+            "value": 2445.3304098594676,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000014972129792779211",
+            "extra": "mean: 408.94269173934237 usec\nrounds: 1489"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_decode_bgr_jpeg_2000x1500",
+            "value": 21.868011127151764,
+            "unit": "iter/sec",
+            "range": "stddev: 0.007228342192682953",
+            "extra": "mean: 45.728895700001715 msec\nrounds: 10"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_downscale_inter_area_3840",
+            "value": 46.18907873511722,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00040152065597710493",
+            "extra": "mean: 21.65013954347843 msec\nrounds: 46"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_encode_bgr_b64_2000x1500",
+            "value": 96.9123380221616,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00020117004170975948",
+            "extra": "mean: 10.318603600001097 msec\nrounds: 75"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_iter_images_scan",
+            "value": 1532.227259341162,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000015688707092035886",
+            "extra": "mean: 652.6446999970403 usec\nrounds: 10"
           }
         ]
       }
