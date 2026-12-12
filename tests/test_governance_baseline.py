@@ -28,7 +28,9 @@ from __future__ import annotations
 import inspect
 import json
 import os
+import re
 import shutil
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -90,15 +92,40 @@ def _normalize(obj: Any, ws: str) -> Any:
     return obj
 
 
+_SEP_RUN = re.compile(r"\\+")
+
+
+def _canon_separators(text: str) -> str:
+    """把路径分隔符归一为 ``/``：golden 在 Windows 生成（``\\``），POSIX 腿输出 ``/``。
+
+    只抹平分隔符**形态**（1–2 个反斜杠 vs 1 个斜杠），不动数值、字段名、键序、行数
+    与行尾——「冻结契约」的裁定对象（分数/入选/字段集合/文案）逐字不变。
+
+    与 `_normalize` 的路径前缀归一互补：后者消掉机器相关的临时目录（``<WS>``），
+    本函数消掉 OS 分隔符。二者缺一，POSIX 腿必红：golden 由 Windows 生成，CI run
+    48959328497 里 8 条 ubuntu/macOS 腿（py3.10–3.13 × 2 OS）全部报 ``score_json.txt``
+    / ``score_manifest.csv`` / ``cleanup_dry_run.json`` / ``mcp_responses.json``
+    四份快照不一致，而唯一不含路径字段的 ``mcp_schema.json`` 在全部 12 腿皆绿。
+
+    """
+    return _SEP_RUN.sub("/", text)
+
+
 def _golden_compare(name: str, content: str) -> None:
-    """与 golden 文件逐字节比对（REGEN_GOLDEN=1 时写盘而非比对）。"""
+    """与 golden 文件逐字节比对（REGEN_GOLDEN=1 时写盘而非比对）。
+
+    比对两侧都过分隔符归一：golden 存的是生成机的形态（反斜杠），被测输出跟随
+    运行平台（POSIX 为斜杠）。归一在比对入口做、不入 golden 文件，因此 golden
+    字节不变，也不需要 ``REGEN_GOLDEN``（P0 之后禁止重生成）。
+    """
     golden = GOLDEN_DIR / name
     if _regen_enabled():
         GOLDEN_DIR.mkdir(parents=True, exist_ok=True)
         golden.write_text(content, encoding="utf-8", newline="\n")
         return
     assert golden.exists(), f"golden 文件缺失: {golden}（先以 REGEN_GOLDEN=1 生成）"
-    expected = golden.read_text(encoding="utf-8")
+    expected = _canon_separators(golden.read_text(encoding="utf-8"))
+    content = _canon_separators(content)
     if content != expected:
         import difflib
 
@@ -232,9 +259,7 @@ class _FakeScorer:
         self._fail = fail
         self._top = top
 
-    def score_paths(
-        self, images: list[str], progress_callback: object = None
-    ) -> list[ImageScore]:
+    def score_paths(self, images: list[str], progress_callback: object = None) -> list[ImageScore]:
         # progress_callback 形参与 HybridScorer 对外契约对齐（pipeline 薄壳化后
         # score_prepared 显式传该 keyword，桩签名必须兼容；桩忽略进度事件）
         if self._fail is not None:
@@ -377,3 +402,23 @@ def test_mcp_schema_snapshot() -> None:
         schema[tool] = params
     content = json.dumps(schema, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
     _golden_compare("mcp_schema.json", content)
+
+
+# ── ⑦ 比对入口的分隔符归一（守卫非恒绿）────────────────
+
+
+def test_golden_compare_is_separator_agnostic(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """golden（Windows 反斜杠）与 POSIX 输出（斜杠）等价；值不同仍必须判红。
+
+    反向对照是这条用例的另一半：若归一化顺带吞掉了「值」的差异，第二条断言就会绿，
+    那时快照不再具备裁判能力——所以 ``/b.jpg`` 对 ``/a.jpg`` 必须响亮失败。
+    """
+    monkeypatch.setattr(sys.modules[__name__], "GOLDEN_DIR", tmp_path)
+    (tmp_path / "sep.txt").write_text('{"path": "<WS>\\\\a.jpg"}\n', encoding="utf-8")
+    # POSIX 腿形态：同一路径、斜杠分隔 → 等价
+    _golden_compare("sep.txt", '{"path": "<WS>/a.jpg"}\n')
+    # 值不同 → 必须判红（守卫非恒绿）
+    with pytest.raises(pytest.fail.Exception):
+        _golden_compare("sep.txt", '{"path": "<WS>/b.jpg"}\n')

@@ -160,6 +160,6 @@ def test_append_jsonl_bytes_shape_matches_cleanup_append(tmp_path: Path) -> None
     theirs_dir = tmp_path / "theirs"
     theirs_dir.mkdir()
     audit = _DeleteAudit(theirs_dir / "m.jsonl", theirs_dir)
-    audit._append(record)  # type: ignore[private-usage]  # 现状实现即等价性基准
+    audit._append(record)  # 现状实现即等价性基准
 
     assert (mine_dir / "m.jsonl").read_bytes() == (theirs_dir / "m.jsonl").read_bytes()

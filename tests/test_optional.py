@@ -8,6 +8,7 @@ import 期 ``quit()``（SystemExit，pitfalls §3.11）与 import 期 ``print()`
 from __future__ import annotations
 
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 from types import ModuleType
 
@@ -22,7 +23,7 @@ from flashgaze.utils.optional import (
 
 
 @pytest.fixture(autouse=True)
-def _clean_warned_keys() -> None:
+def _clean_warned_keys() -> Iterator[None]:
     """每用例前后清空键控集合（warn_once 的去重状态隔离）。"""
     reset_warned_keys_for_tests()
     yield
@@ -30,7 +31,7 @@ def _clean_warned_keys() -> None:
 
 
 @pytest.fixture()
-def fake_pkg(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+def fake_pkg(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     """构造可注入 fake 模块的临时包目录并加入 sys.path（用后即除）。"""
     monkeypatch.syspath_prepend(str(tmp_path))
     yield tmp_path
@@ -93,7 +94,9 @@ def test_systemexit_during_import_is_caught(fake_pkg: Path) -> None:
     assert result == "degraded"
 
 
-def test_print_during_import_is_swallowed(fake_pkg: Path, capsys: pytest.CaptureFixture) -> None:
+def test_print_during_import_is_swallowed(
+    fake_pkg: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     """上游 import 期 print() 被 redirect 吞掉：stdout 零污染（CLI JSON 头部契约）。"""
     (fake_pkg / "_fake_optional_mod_print.py").write_text(
         'print("POLLUTION-HEAD")\nX = 1\n', encoding="utf-8"

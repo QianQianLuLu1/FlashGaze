@@ -11,7 +11,7 @@ Windows 盘符大小写行为仅做当前平台事实断言，不做跨平台假
 
 from __future__ import annotations
 
-import sys
+import os
 from pathlib import Path
 
 import pytest
@@ -56,7 +56,7 @@ def test_is_within_root_equals_path(base: Path) -> None:
 def test_is_within_any_short_circuit(base: Path, tmp_path_factory: pytest.TempPathFactory) -> None:
     """多 root 命中任一即 True（含 str / Path 混合入参）。"""
     other = tmp_path_factory.mktemp("other_root")
-    roots = [other, str(base)]
+    roots: list[str | Path] = [other, str(base)]
     assert is_within_any(base / "sub" / "img.jpg", roots) is True
     assert is_within_any(other, roots) is True
 
@@ -116,7 +116,10 @@ def test_is_within_symlink_escape(base: Path) -> None:
 
 def test_is_within_windows_drive_letter_case(base: Path) -> None:
     """盘符大小写（c: vs C:）不影响判定——resolve 规范化后比较。"""
-    if sys.platform != "win32" or str(base)[1:2] != ":":
+    # 用 os.name 而非 sys.platform：mypy 不对 os.name 做死分支分析，而
+    # `sys.platform != "win32"` 在 `--platform linux` 下被判为恒真，
+    # 其后的语句会触发 warn_unreachable（CHANGELOG「静态 job 平台盲区」同源）。
+    if os.name != "nt" or str(base)[1:2] != ":":
         pytest.skip("仅在 Windows 盘符路径上验证")
     lower = str(base).replace(str(base)[0], str(base)[0].lower(), 1)
     assert is_within(Path(lower) / "sub" / "img.jpg", base) is True

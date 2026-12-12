@@ -19,7 +19,7 @@ from tests.factories import make_config_direct, make_score
 
 def _cfg(**overrides: object) -> Config:
     """测试 Config（默认模板 no_vlm=True/top=30，top/threshold 经 overrides）。"""
-    return make_config_direct(**overrides)  # type: ignore[arg-type]
+    return make_config_direct(**overrides)
 
 
 def _batch(entries: list[tuple[str, float]]) -> list[ImageScore]:

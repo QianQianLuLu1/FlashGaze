@@ -22,7 +22,7 @@ def make_score(
     path: str | Path,
     score: float = 80.0,
     selected: bool = False,
-    **overrides: object,
+    **overrides: Any,
 ) -> ImageScore:
     """构造单条 ImageScore（默认模板 + overrides 覆盖）。
 
@@ -55,7 +55,7 @@ def make_scores(
     *,
     base_score: float = 80.0,
     directory: str | Path = ".",
-    **overrides: object,
+    **overrides: Any,
 ) -> list[ImageScore]:
     """构造 n 条递减分数、路径唯一的 ImageScore（top-N/排序/去重用例）。
 

@@ -29,7 +29,7 @@ from tests.factories import make_config_direct, make_score
 
 
 def _cfg(**overrides: object) -> Config:
-    return make_config_direct(**overrides)  # type: ignore[arg-type]
+    return make_config_direct(**overrides)
 
 
 def _clean_batch() -> list[ImageScore]:
@@ -90,7 +90,7 @@ def _scorer_mark(batch: list[ImageScore], config: Config) -> list[ImageScore]:
     results.sort(key=lambda s: (-s.score, s.path))
     scorer = HybridScorer.__new__(HybridScorer)  # 仅借用方法，不触发 __init__ 装配
     scorer.config = config
-    scorer._mark_selected(results)  # type: ignore[attr-defined]
+    scorer._mark_selected(results)
     return results
 
 
