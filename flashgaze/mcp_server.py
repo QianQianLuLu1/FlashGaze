@@ -121,7 +121,7 @@ def _success(
 def _validate_vlm(config: Config) -> str | None:
     """检查 VLM 模式的前置条件。返回错误 JSON 或 None。"""
     if not config.no_vlm and not config.api_key:
-        return _error(6, "未配置 FLASHGAZE_API_KEY 环境变量")
+        return _error(int(ExitCode.CONFIG_ERROR), "未配置 FLASHGAZE_API_KEY 环境变量")
     return None
 
 
@@ -246,10 +246,10 @@ def score_images(
         JSON 字符串，包含 summary 和 images 数组。
     """
     if top is not None and top < 1:
-        return _error(1, "top 必须 >= 1，禁止传 0（会清空整个工作空间）")
+        return _error(int(ExitCode.PARAM_ERROR), "top 必须 >= 1，禁止传 0（会清空整个工作空间）")
 
     if not Path(directory).is_dir():
-        return _error(3, f"目录不存在: {directory}")
+        return _error(int(ExitCode.NO_IMAGES), f"目录不存在: {directory}")
 
     # 先构建 config 以解析导出副本目录（C-01），扫描阶段排除导出目录与 EXIF
     # 备份目录，避免把 ./精选 副本或 .flashgaze_backup 备份图重新评分、污染统计
@@ -276,11 +276,11 @@ def score_images(
             ),
         )
     except Exception as e:  # noqa: BLE001 — 配置装配兜底：任何异常收敛为错误响应，不向 MCP 框架裸抛
-        return _error(1, f"配置装配失败: {e}")
+        return _error(int(ExitCode.PARAM_ERROR), f"配置装配失败: {e}")
     ws = Path(directory).resolve()
     images = list(iter_images(str(ws), exclude_dirs=exclusion_dirs(config, ws)))
     if not images:
-        return _error(3, "目录中无支持格式的图片")
+        return _error(int(ExitCode.NO_IMAGES), "目录中无支持格式的图片")
 
     if err := _validate_vlm(config):
         return err
@@ -291,10 +291,10 @@ def score_images(
         scored = scorer.score_paths(images)
         elapsed_ms = int((time.time() - start) * 1000)
     except Exception as e:  # noqa: BLE001 — 工具入口兜底：任何异常收敛为错误响应，不向 MCP 框架裸抛
-        return _error(4, f"评分过程异常: {e}")
+        return _error(int(ExitCode.IMAGE_ERROR), f"评分过程异常: {e}")
 
     if not scored:
-        return _error(3, "评分结果为空")
+        return _error(int(ExitCode.NO_IMAGES), "评分结果为空")
 
     # 可复现性回显：VLM 实际生效采样参数进 summary.vlm_sampling（未启用时为 None，
     # extra 不并入，报告结构与既有契约一致）
@@ -349,10 +349,10 @@ def score_single_image(
         )
 
     if not p.is_file():
-        return _error(3, f"文件不存在: {image_path}")
+        return _error(int(ExitCode.NO_IMAGES), f"文件不存在: {image_path}")
 
     if p.suffix.lower() not in SUPPORTED_EXTENSIONS:
-        return _error(3, f"不支持的图片格式: {p.suffix}")
+        return _error(int(ExitCode.NO_IMAGES), f"不支持的图片格式: {p.suffix}")
 
     # 单图模式无 top / threshold / workers / dedup，对应旋钮留空即可
     try:
@@ -371,7 +371,7 @@ def score_single_image(
             ),
         )
     except Exception as e:  # noqa: BLE001 — 配置装配兜底：任何异常收敛为错误响应，不向 MCP 框架裸抛
-        return _error(1, f"配置装配失败: {e}")
+        return _error(int(ExitCode.PARAM_ERROR), f"配置装配失败: {e}")
 
     if err := _validate_vlm(config):
         return err
@@ -382,7 +382,7 @@ def score_single_image(
         # 不能直接用参数本身（可能是 None）
         result = make_scorer(config).score_one(image_path)
     except Exception as e:  # noqa: BLE001 — 工具入口兜底：任何异常收敛为错误响应，不向 MCP 框架裸抛
-        return _error(4, f"评分过程异常: {e}")
+        return _error(int(ExitCode.IMAGE_ERROR), f"评分过程异常: {e}")
 
     # 单图模式：返回 images:[result] 单元素数组，summary.selected 恒为 0
     # （单图不判断入选，selected 字段无意义，调用方应依据 score 自行决策）
@@ -441,10 +441,10 @@ def export_selected_images(
         details.failures 给出逐项 {file, path, error} 明细。
     """
     if not Path(directory).is_dir():
-        return _error(3, f"目录不存在: {directory}")
+        return _error(int(ExitCode.NO_IMAGES), f"目录不存在: {directory}")
 
     if not dest_dir or not dest_dir.strip():
-        return _error(1, "dest_dir 不能为空")
+        return _error(int(ExitCode.PARAM_ERROR), "dest_dir 不能为空")
 
     # M2 路径穿越防护：dest_dir 来自不可信 Agent，必须落在 workspace 内。
     # 越界即硬拒绝（与 "dest_dir 不能为空" 同为参数错误 code=1），杜绝把选中图
@@ -480,7 +480,7 @@ def export_selected_images(
             ),
         )
     except Exception as e:  # noqa: BLE001 — 配置装配兜底：任何异常收敛为错误响应，不向 MCP 框架裸抛
-        return _error(1, f"配置装配失败: {e}")
+        return _error(int(ExitCode.PARAM_ERROR), f"配置装配失败: {e}")
     config = replace(base_config, export=True, move=move)
 
     # C-01：与 cleanup / score_images 对齐，扫描阶段排除导出副本目录与 EXIF 备份
@@ -488,7 +488,7 @@ def export_selected_images(
     # 并防止备份图污染入选统计。ws 已在 M2 校验处解析（单次 resolve，复用）。
     images = list(iter_images(str(ws), exclude_dirs=exclusion_dirs(config, ws)))
     if not images:
-        return _error(3, "目录中无支持格式的图片")
+        return _error(int(ExitCode.NO_IMAGES), "目录中无支持格式的图片")
 
     if err := _validate_vlm(config):
         return err
@@ -496,19 +496,19 @@ def export_selected_images(
     try:
         scored = make_scorer(config).score_paths(images)
     except Exception as e:  # noqa: BLE001 — 工具入口兜底：任何异常收敛为错误响应，不向 MCP 框架裸抛
-        return _error(4, f"评分过程异常: {e}")
+        return _error(int(ExitCode.IMAGE_ERROR), f"评分过程异常: {e}")
 
     if not scored:
-        return _error(3, "评分结果为空")
+        return _error(int(ExitCode.NO_IMAGES), "评分结果为空")
 
     try:
         exporter = Exporter(config)
         exported_count = exporter.export_images(scored, dest_dir)
     except OSError as e:
-        return _error(5, f"导出失败: {e}")
+        return _error(int(ExitCode.EXPORT_ERROR), f"导出失败: {e}")
     except Exception as e:  # noqa: BLE001 — 非 OSError 异常同样收敛为六字段错误响应（MED-2）：
         # 与其余 4 个工具的统一响应契约对齐，绝不向 MCP 框架裸抛非六字段结构。
-        return _error(5, f"导出过程异常: {e}")
+        return _error(int(ExitCode.EXPORT_ERROR), f"导出过程异常: {e}")
 
     selected = [s for s in scored if s.selected]
     # H-9/M-13：返回值只给成功数——「声称入选 30 张、实际导出 12 张」此前仍以
@@ -597,7 +597,7 @@ def score_uploaded_images(
         skipped 字段列出允许扫描根之外的路径、不存在的路径或不支持的格式。
     """
     if not image_paths:
-        return _error(1, "image_paths 为空，请提供至少一个图片路径")
+        return _error(int(ExitCode.PARAM_ERROR), "image_paths 为空，请提供至少一个图片路径")
 
     # H-12：先做允许根包含性过滤，再走格式过滤；越界路径在 stat 前即被拒
     roots = _allowed_scan_roots()
@@ -612,7 +612,7 @@ def score_uploaded_images(
                 f"。允许扫描根: {', '.join(str(r) for r in roots)}"
                 f"（可用环境变量 {ENV_MCP_ALLOWED_ROOTS} 配置）"
             )
-        return _error(3, message)
+        return _error(int(ExitCode.NO_IMAGES), message)
 
     # 上传模式按显式路径评分（见下方 score_paths），不依赖任何目录扫描，
     # 故 directory 留空。绝不能填首图父目录：那会让人误以为它决定评分范围，
@@ -638,7 +638,7 @@ def score_uploaded_images(
             ),
         )
     except Exception as e:  # noqa: BLE001 — 配置装配兜底：任何异常收敛为错误响应，不向 MCP 框架裸抛
-        return _error(1, f"配置装配失败: {e}")
+        return _error(int(ExitCode.PARAM_ERROR), f"配置装配失败: {e}")
 
     if err := _validate_vlm(config):
         return err
@@ -649,10 +649,10 @@ def score_uploaded_images(
         scored = scorer.score_paths(valid_images)
         elapsed_ms = int((time.time() - start) * 1000)
     except Exception as e:  # noqa: BLE001 — 工具入口兜底：任何异常收敛为错误响应，不向 MCP 框架裸抛
-        return _error(4, f"评分过程异常: {e}")
+        return _error(int(ExitCode.IMAGE_ERROR), f"评分过程异常: {e}")
 
     if not scored:
-        return _error(3, "评分结果为空")
+        return _error(int(ExitCode.NO_IMAGES), "评分结果为空")
 
     sampling = sampling_params_for_config(config)
     extra = {"vlm_sampling": sampling} if sampling is not None else None
@@ -749,12 +749,12 @@ def cleanup_workspace_images(
         `code=0`，且 `summary.delete_failures` 显式为 0。
     """
     if top is not None and top < 1:
-        return _error(1, "top 必须 >= 1，禁止传 0（会清空整个工作空间）")
+        return _error(int(ExitCode.PARAM_ERROR), "top 必须 >= 1，禁止传 0（会清空整个工作空间）")
 
     ws = Path(workspace).resolve()
 
     if not ws.is_dir():
-        return _error(3, f"工作空间目录不存在: {workspace}")
+        return _error(int(ExitCode.NO_IMAGES), f"工作空间目录不存在: {workspace}")
 
     # FIX(#14-1): 与 CLI run_cleanup 对齐——先构建 config 以解析导出副本目录，
     # 并在扫描阶段排除导出副本目录与 EXIF 备份目录，避免把精选副本/备份图重新扫描、
@@ -781,11 +781,11 @@ def cleanup_workspace_images(
             ),
         )
     except Exception as e:  # noqa: BLE001 — 配置装配兜底：任何异常收敛为错误响应，不向 MCP 框架裸抛
-        return _error(1, f"配置装配失败: {e}")
+        return _error(int(ExitCode.PARAM_ERROR), f"配置装配失败: {e}")
 
     images = list(iter_images(str(ws), exclude_dirs=exclusion_dirs(config, ws)))
     if not images:
-        return _error(3, "工作空间中无支持格式的图片")
+        return _error(int(ExitCode.NO_IMAGES), "工作空间中无支持格式的图片")
 
     if err := _validate_vlm(config):
         return err
@@ -796,10 +796,10 @@ def cleanup_workspace_images(
     try:
         scored, scored_source = _resolve_scored(images, scored, config, trust_scored=trust_scored)
     except Exception as e:  # noqa: BLE001 — 工具入口兜底：任何异常收敛为错误响应，不向 MCP 框架裸抛
-        return _error(4, f"评分过程异常: {e}")
+        return _error(int(ExitCode.IMAGE_ERROR), f"评分过程异常: {e}")
 
     if not scored:
-        return _error(3, "评分结果为空")
+        return _error(int(ExitCode.NO_IMAGES), "评分结果为空")
 
     # 删除与安全校验逻辑委托给 core/cleanup（与 CLI 共用，护栏逐字保留）
     try:
