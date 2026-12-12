@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797068709702,
+  "lastUpdate": 1797094931805,
   "repoUrl": "https://github.com/QianQianLuLu1/FlashGaze",
   "entries": {
     "Benchmark": [
@@ -5623,6 +5623,86 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.00001032512733819122",
             "extra": "mean: 647.2931999979892 usec\nrounds: 10"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "283140742+QianQianLuLu1@users.noreply.github.com",
+            "name": "QianQianLuLu1",
+            "username": "QianQianLuLu1"
+          },
+          "committer": {
+            "email": "283140742+QianQianLuLu1@users.noreply.github.com",
+            "name": "QianQianLuLu1",
+            "username": "QianQianLuLu1"
+          },
+          "distinct": true,
+          "id": "1f556406da2318a765f5635d8ad322b2dac8ac18",
+          "message": "fix(ci): golden 快照补分隔符归一 + 新测试静态检查收口（CI #43 三红）\n\n现象（run 48959328497 / CI #43，main@081f27c）：P0–P4 治理批次首次进入 CI，\n19 个 job 里 ruff、typecheck 与 12 条 test 腿中的 9 条判红。\n\n根因与改动：\n\n1) 8 条 ubuntu/macOS 腿同报四份快照不一致（score_json / score_manifest /\n   cleanup_dry_run / mcp_responses），而不含路径字段的 mcp_schema 在 12 腿全绿。\n   golden 由 Windows 生成，path 形如 `<WS>\\\\x.jpg`；POSIX 腿输出 `<WS>/x.jpg`。\n   `_normalize` 只归一临时目录前缀（<WS>），未归一 OS 分隔符 → 逐条路径必 diff。\n   改：`_golden_compare` 入口对「两侧」做分隔符归一（`\\\\+` → `/`），golden 字节\n   不动（P0 后禁止重生成），并补反向对照用例：同路径不分隔符形态必须等价、\n   值不同（/b.jpg vs /a.jpg）必须判红，证明守卫仍非恒绿。\n\n2) ruff job 的 `ruff format --check .` 红在 tests/test_governance_baseline.py:235\n   ——`_FakeScorer.score_paths` 签名可单行（≤100 列）却被折成三行。改：按\n   ruff 0.16.10 重排该签名（零逻辑改动）。\n\n3) typecheck job 10 条（--platform linux 11 条）全落在本批次新测试文件：\n   - factories.make_score/make_scores 的 `**overrides` 由 object 改 Any（透传语义，\n     否则 dict[str, object] 落到 bool 形参被 strict 判 arg-type）；\n   - 删 4 处已失效的 `# type: ignore`（arg-type×2 / attr-defined / private-usage）；\n   - test_optional 两个 yield fixture 返回类型改 Iterator[None]/Iterator[Path]，\n     capsys 补 pytest.CaptureFixture[str]；\n   - test_paths 的 roots 显式 list[str | Path]；win32 守卫由 sys.platform 改\n     os.name（mypy 不对 os.name 做死分支分析，否则 --platform linux 报 unreachable）。\n\n只动测试层，不碰生产代码、不跳用例、不放宽 fail_under=80、不改 golden。\n\n本地验证（Windows py3.12 / venv 全量安装 [mcp,gui,exif,heic]+requirements-dev）：\n  ruff check .                     All checks passed!\n  ruff format --check .            119 files already formatted\n  mypy                             Success: no issues found in 98 source files\n  mypy --platform linux            Success: no issues found in 98 source files\n  pytest tests/ --cov=flashgaze    1186 passed, 34 skipped, 28 deselected\n                                   coverage 90.52%（fail_under=80 达标）",
+          "timestamp": "2026-12-13T00:57:42+08:00",
+          "tree_id": "a1fc6e4aaba43c4efc92ab2c28a5a2d27f2f5542",
+          "url": "https://github.com/QianQianLuLu1/FlashGaze/commit/1f556406da2318a765f5635d8ad322b2dac8ac18"
+        },
+        "date": 1797094931611,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "benchmarks/test_batch_bench.py::test_score_batch_small_20",
+            "value": 19.950085418284786,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0034393876958496933",
+            "extra": "mean: 50.12509866666903 msec\nrounds: 3"
+          },
+          {
+            "name": "benchmarks/test_cv_engine_bench.py::test_evaluate_2000x1500",
+            "value": 17.97854414024075,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0007501073301995612",
+            "extra": "mean: 55.62185637499617 msec\nrounds: 8"
+          },
+          {
+            "name": "benchmarks/test_cv_engine_bench.py::test_evaluate_512x384",
+            "value": 278.5530450652064,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00008210155626631012",
+            "extra": "mean: 3.589980500001033 msec\nrounds: 8"
+          },
+          {
+            "name": "benchmarks/test_cv_engine_bench.py::test_compute_sharpness_inmemory",
+            "value": 2508.618791990138,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000018140827147115625",
+            "extra": "mean: 398.6257310967043 usec\nrounds: 1997"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_decode_bgr_jpeg_2000x1500",
+            "value": 29.946021726863925,
+            "unit": "iter/sec",
+            "range": "stddev: 0.003935596174947019",
+            "extra": "mean: 33.39341729999887 msec\nrounds: 10"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_downscale_inter_area_3840",
+            "value": 66.09721579128535,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00017099474693389304",
+            "extra": "mean: 15.129230301586258 msec\nrounds: 63"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_encode_bgr_b64_2000x1500",
+            "value": 131.0882019480261,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00021925304979452585",
+            "extra": "mean: 7.628451570313555 msec\nrounds: 128"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_iter_images_scan",
+            "value": 3223.6715491698737,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00001581427678985435",
+            "extra": "mean: 310.2052999963689 usec\nrounds: 10"
           }
         ]
       }
