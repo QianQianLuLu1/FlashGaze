@@ -70,6 +70,7 @@ from flashgaze.defaults import (
 from flashgaze.models.schemas import Config, ImageScore
 from flashgaze.utils.image_io import iter_images
 from flashgaze.utils.logging import get_logger
+from flashgaze.utils.paths import is_within
 
 
 class CleanupError(ValueError):
@@ -79,12 +80,14 @@ class CleanupError(ValueError):
 
 
 def is_within_directory(file_path: Path, root: Path) -> bool:
-    """安全检查：file_path 是否严格在 root 目录内（防止路径穿越）。"""
-    try:
-        file_path.resolve().relative_to(root.resolve())
-        return True
-    except ValueError:
-        return False
+    """安全检查：file_path 是否严格在 root 目录内（防止路径穿越）。
+
+    实现已收敛至 ``flashgaze.utils.paths.is_within``（A4 治理，语义单一真源，
+    行为逐字等价：resolve + relative_to，ValueError → False，OSError 向上传播）。
+    本名保留为别名 shim：mcp_server / webui.runner 的既有 import 与
+    ``test_cleanup.py`` 等直接引用不破碎，废弃时间表见 CHANGELOG。
+    """
+    return is_within(file_path, root)
 
 
 def exclusion_dirs(config: Config, ws: Path) -> set[Path]:

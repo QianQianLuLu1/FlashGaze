@@ -11,7 +11,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
 
-from flashgaze.core.cleanup import exclusion_dirs, is_within_directory
+from flashgaze.core.cleanup import exclusion_dirs
 from flashgaze.core.exporter import Exporter
 from flashgaze.core.factory import make_scorer
 from flashgaze.core.vlm_client import sampling_params_for_config
@@ -20,6 +20,7 @@ from flashgaze.models.schemas import Config, ExitCode, ImageScore
 from flashgaze.utils.config import build_config
 from flashgaze.utils.image_io import iter_images
 from flashgaze.utils.logging import get_logger
+from flashgaze.utils.paths import is_within_any, resolve_within
 
 logger = get_logger()
 
@@ -91,7 +92,7 @@ def run_scoring(
     # 不传则保持本地无限制（向后兼容）。
     if allowed_roots:
         resolved_dir = Path(directory).resolve()
-        if not any(is_within_directory(resolved_dir, Path(r).resolve()) for r in allowed_roots):
+        if not is_within_any(resolved_dir, allowed_roots):
             return (
                 ExitCode.PARAM_ERROR,
                 f"图片目录不在允许的访问范围内: {directory}",
@@ -172,9 +173,8 @@ def export_to_dir(
     # N-1 契约对齐：相对 dest_dir 以评分目录为基准解析（与 CLI _safe_output_path
     # 同源），Gradio 进程 CWD ≠ 评分目录时默认 ./精选 也能正确落盘。
     ws = Path(result.config.directory).resolve()
-    dest = Path(dest_dir)
-    dest = (ws / dest).resolve() if not dest.is_absolute() else dest.resolve()
-    if not is_within_directory(dest, ws):
+    dest = resolve_within(dest_dir, ws)
+    if not is_within_any(dest, [ws]):
         return (
             0,
             f"导出目录 {dest_dir} 位于评分目录 {result.config.directory} 之外（路径穿越风险，已拒绝）",
@@ -226,11 +226,8 @@ def export_manifest(
     # 任意目录」。拒绝文案不含「导出失败」字样（安全拦截语义，与 export_to_dir
     # 的「已拒绝」同族）。
     ws = Path(result.config.directory).resolve()
-    dest = Path(path)
-    dest = (ws / dest).resolve() if not dest.is_absolute() else dest.resolve()
-    if not (
-        is_within_directory(dest, ws) or is_within_directory(dest, Path(tempfile.gettempdir()))
-    ):
+    dest = resolve_within(path, ws)
+    if not is_within_any(dest, [ws, Path(tempfile.gettempdir())]):
         return (
             False,
             f"清单路径 {path} 位于评分目录 {result.config.directory} 或系统临时目录之外（路径穿越风险，已拒绝）",

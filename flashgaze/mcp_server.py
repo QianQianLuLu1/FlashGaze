@@ -39,6 +39,7 @@ from flashgaze.models.schemas import Config, ExitCode, ImageScore
 from flashgaze.utils.config import build_config
 from flashgaze.utils.image_io import iter_images
 from flashgaze.utils.logging import get_logger
+from flashgaze.utils.paths import is_within, is_within_any, resolve_within
 
 mcp = FastMCP("flashgaze")
 
@@ -170,13 +171,14 @@ def _allowed_scan_roots() -> list[Path]:
 def _reject_outside_roots(paths: list[str], roots: list[Path]) -> tuple[list[str], list[str]]:
     """H-12：路径包含性过滤。返回 (允许根内的原始路径, 被拒描述列表)。
 
-    复用 is_within_directory（resolve + relative_to，防 ../ 与符号链接逃逸）；
-    拒绝发生在任何文件系统访问之前，越界路径不会被 stat、解码或送 VLM。
+    复用 utils.paths.is_within_any（resolve + relative_to，防 ../ 与符号链接
+    逃逸，命中即短路）；拒绝发生在任何文件系统访问之前，越界路径不会被
+    stat、解码或送 VLM。
     """
     accepted: list[str] = []
     skipped: list[str] = []
     for p in paths:
-        if any(is_within_directory(Path(p), root) for root in roots):
+        if is_within_any(Path(p), roots):
             accepted.append(p)
         else:
             skipped.append(f"{p} (位于允许扫描根之外)")
@@ -340,7 +342,7 @@ def score_single_image(
     # H-12：边界校验先于存在性检查，越界路径不做任何文件系统访问
     p = Path(image_path)
     roots = _allowed_scan_roots()
-    if not any(is_within_directory(p, root) for root in roots):
+    if not is_within_any(p, roots):
         get_logger().warning("MCP: 拒绝允许扫描根之外的路径: %s", image_path)
         return _error(
             1,
@@ -453,12 +455,8 @@ def export_selected_images(
     # 基准解析（与 CLI _safe_output_path 同源），服务进程 CWD ≠ workspace 时
     # 默认 ./精选 也解析到 ws 内并放行。
     ws = Path(directory).resolve()
-    dest_dir = (
-        str((ws / dest_dir).resolve())
-        if not Path(dest_dir).is_absolute()
-        else str(Path(dest_dir).resolve())
-    )
-    if not is_within_directory(Path(dest_dir), ws):
+    dest_dir = str(resolve_within(dest_dir, ws))
+    if not is_within(Path(dest_dir), ws):
         return _error(
             1,
             f"dest_dir {dest_dir} 位于工作目录 {ws} 之外（路径穿越风险，已拒绝）",
