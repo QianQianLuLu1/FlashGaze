@@ -22,6 +22,7 @@ from flashgaze.utils.atomic_write import (
     _STALE_TMP_RE,
     cleanup_stale_tmp,
 )
+from tests.factories import make_score
 
 if TYPE_CHECKING:
     # 仅类型检查期导入：ExifWriteResult 所在模块依赖可选 piexif，运行时不得引入
@@ -35,16 +36,9 @@ def _score(
     selected: bool = False,
     error: str | None = None,
 ) -> ImageScore:
-    return ImageScore(
-        file=file,
-        path=path,
-        sharpness=80.0,
-        exposure=70.0,
-        composition=None,
-        vlm_adjustment=0.0,
-        score=score,
-        selected=selected,
-        error=error,
+    """本地模板（exposure=70.0）经工厂构造（B 组迁移，语义不变）。"""
+    return make_score(
+        file=file, path=path, score=score, selected=selected, error=error, exposure=70.0
     )
 
 
@@ -58,15 +52,13 @@ def _score_with_vlm(
     selected: bool = False,
 ) -> ImageScore:
     """构造带 VLM 字段的 ImageScore（用于 VLM 扩展测试）。"""
-    return ImageScore(
+    return make_score(
         file=file,
         path=path,
-        sharpness=80.0,
-        exposure=70.0,
-        composition=None,
-        vlm_adjustment=vlm_adjustment,
         score=score,
         selected=selected,
+        exposure=70.0,
+        vlm_adjustment=vlm_adjustment,
         vlm_reason=vlm_reason,
         vlm_provider=vlm_provider,
     )

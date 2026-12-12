@@ -12,20 +12,24 @@ from typing import Any
 
 from flashgaze.core.exporter import Exporter
 from flashgaze.models.schemas import MANIFEST_COLUMNS, Config, ImageScore
+from tests.factories import make_score
 
 
 def _score(**kw: Any) -> ImageScore:
+    """本地模板（file=a.jpg / path=/a/a.jpg / score=92.0 / exposure=70.0）经工厂构造。
+
+    B 组迁移：模板字段与 ``tests.factories.make_score`` 默认不一致的部分
+    （exposure=70.0）显式对齐；sharpness/composition/vlm_adjustment 与工厂
+    默认一致直接复用。
+    """
     base: dict[str, Any] = {
         "file": "a.jpg",
         "path": "/a/a.jpg",
-        "sharpness": 80.0,
-        "exposure": 70.0,
-        "composition": None,
-        "vlm_adjustment": 0.0,
         "score": 92.0,
+        "exposure": 70.0,
     }
     base.update(kw)
-    return ImageScore(**base)
+    return make_score(**base)
 
 
 def _sample() -> list[ImageScore]:
@@ -100,15 +104,12 @@ def test_to_row_neutralizes_formula_prefixes() -> None:
 
     攻击载体：恶意文件名或 VLM 返回的 reason；数值/布尔列不受影响，
     非 prefix 开头的普通字符串（含中文）原样保留。"""
-    s = ImageScore(
+    s = make_score(
         file='=HYPERLINK("http://evil","x").jpg',
         path=str(Path("D:/pics") / "=cmd.jpg"),
-        sharpness=80.0,
-        exposure=70.0,
-        composition=None,
-        vlm_adjustment=-1.5,
         score=78.5,
-        selected=False,
+        exposure=70.0,
+        vlm_adjustment=-1.5,
         vlm_reason="+1 暗调氛围",  # VLM 输出以 "+" 开头的真实场景
         vlm_provider="qwen",
     )
@@ -127,15 +128,12 @@ def test_to_row_neutralizes_formula_prefixes() -> None:
 
 def test_to_row_ordinary_strings_untouched() -> None:
     """非公式前缀的普通文件名/理由不加前缀，输出与旧格式逐字节一致。"""
-    s = ImageScore(
+    s = make_score(
         file="IMG_0001.jpg",
         path="/data/IMG_0001.jpg",
-        sharpness=80.0,
-        exposure=70.0,
-        composition=None,
-        vlm_adjustment=0.0,
         score=75.0,
         selected=True,
+        exposure=70.0,
         vlm_reason="背景虚化为艺术手法",
     )
     row = s.to_row()

@@ -37,6 +37,7 @@ from flashgaze.cli.parser import CLIParser
 from flashgaze.core.cleanup import CleanupError, pending_fingerprint
 from flashgaze.core.cv_engine import BrisqueIntegrityError
 from flashgaze.models.schemas import Config, ExitCode, ImageScore
+from tests.factories import make_score
 
 
 @pytest.fixture
@@ -1396,14 +1397,12 @@ def _all_low_score_factory(paths: list[Path]) -> Any:
             self, images: list[str], progress_callback: Callable[[int, int], None] | None = None
         ) -> list[ImageScore]:
             return [
-                ImageScore(
+                make_score(
                     file=p.name,
-                    path=str(p),
+                    path=p,
+                    score=1.0,
                     sharpness=1.0,
                     exposure=1.0,
-                    composition=None,
-                    vlm_adjustment=0.0,
-                    score=1.0,
                 )
                 for p in paths
             ]

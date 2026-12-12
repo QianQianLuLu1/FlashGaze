@@ -18,6 +18,7 @@ import pytest
 
 from flashgaze.core.deduplicator import _IMAGEDEDUP_AVAILABLE, Deduplicator
 from flashgaze.models.schemas import CVResult, ImageScore, PortraitResult
+from tests.factories import make_score as _make_score_impl
 
 # 具名 mark 而非模块级 pytestmark：模块级会连带跳过末尾的 stub 契约测试，
 # 而那些用例的全部意义就在于"没装依赖也要能拦住形状被改错"。
@@ -28,17 +29,9 @@ requires_imagededup = pytest.mark.skipif(
 
 
 def _make_score(file: str, path: str, score: float, selected: bool = True) -> ImageScore:
-    """构造测试用 ImageScore。"""
-    return ImageScore(
-        file=file,
-        path=path,
-        sharpness=80.0,
-        exposure=70.0,
-        composition=None,
-        vlm_adjustment=0.0,
-        score=score,
-        selected=selected,
-    )
+    """构造测试用 ImageScore（本地模板 exposure=70.0 / selected 默认 True，
+    经 ``tests.factories.make_score`` 委托构造——B 组迁移，语义不变）。"""
+    return _make_score_impl(file=file, path=path, score=score, selected=selected, exposure=70.0)
 
 
 # ---------- 基础行为 ----------

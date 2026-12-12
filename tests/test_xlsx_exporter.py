@@ -22,21 +22,14 @@ from flashgaze.core.xlsx_exporter import (
     XlsxExporter,
 )
 from flashgaze.models.schemas import MANIFEST_COLUMNS, ImageScore
+from tests.factories import make_score
 
 pytest.importorskip("openpyxl")
 
 
 def _score(file: str, path: str, score: float, **kw: Any) -> ImageScore:
-    return ImageScore(
-        file=file,
-        path=path,
-        sharpness=80.0,
-        exposure=70.0,
-        composition=None,
-        vlm_adjustment=0.0,
-        score=score,
-        **kw,
-    )
+    """本地模板（exposure=70.0）经工厂构造（B 组迁移，语义不变）。"""
+    return make_score(file=file, path=path, score=score, exposure=70.0, **kw)
 
 
 def _sample() -> list[ImageScore]:
