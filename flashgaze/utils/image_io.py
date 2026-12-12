@@ -26,6 +26,7 @@ import numpy.typing as npt
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 from flashgaze.defaults import ENV_MAX_IMAGE_PIXELS, MAX_IMAGE_PIXELS, SUPPORTED_EXTENSIONS
+from flashgaze.utils.paths import is_within_resolved
 
 logger = logging.getLogger(__name__)
 
@@ -191,19 +192,17 @@ def iter_images(
     exclude = [Path(d).resolve() for d in exclude_dirs]
 
     def _is_excluded(p: Path) -> bool:
+        # 扫描热路径（每候选图 × 每排除目录一次判定）：p.resolve() 只做一次，
+        # 循环内走 is_within_resolved 零额外 resolve。OSError（resolve 失败）
+        # → False（不排除）的降级语义留在本调用方，与 utils.paths 纯判定
+        # 原语的「OSError 向上传播」契约互不越界（错误语义留调用方）。
         if not exclude:
             return False
         try:
             rp = p.resolve()
         except OSError:
             return False
-        for d in exclude:
-            try:
-                rp.relative_to(d)
-                return True
-            except ValueError:
-                continue
-        return False
+        return any(is_within_resolved(rp, d) for d in exclude)
 
     def _gen() -> Iterator[Path]:
         if recursive:

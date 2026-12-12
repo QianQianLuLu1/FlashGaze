@@ -37,6 +37,7 @@ from flashgaze.models.schemas import Config, ExitCode, ImageScore
 from flashgaze.utils.atomic_write import atomic_write_text, cleanup_stale_tmp
 from flashgaze.utils.image_io import iter_images
 from flashgaze.utils.logging import get_logger, set_verbose
+from flashgaze.utils.paths import is_within_resolved, resolve_within
 
 if TYPE_CHECKING:
     # 仅类型检查期导入：piexif 属可选依赖，exif_writer 运行时须 lazy import（见 _cmd_score）
@@ -668,10 +669,11 @@ def _safe_output_path(raw: str | None, workspace: str | Path) -> Path | None:
     base = Path(workspace).resolve()
     # 相对路径以 workspace 为基准解析（默认输出文件名随之落在被操作目录内）；
     # 绝对路径直接规范化。两者最终都须落在 base 之内，否则视为路径穿越。
-    p = (base / raw).resolve() if not Path(raw).is_absolute() else Path(raw).resolve()
-    try:
-        p.relative_to(base)
-    except ValueError:
+    # 解析与包含性判定已下沉 utils.paths 原语；UnsafeOutputPathError 的抛出
+    # 语义（入口层错误契约，sys.exit(2) → PARAM_ERROR）保留在本函数（design
+    # §2.2.3：本函数不是纯别名，不废弃）。
+    p = resolve_within(raw, base)
+    if not is_within_resolved(p, base):
         # FIX(#12-4): 原仅 warning 后返回原路径，防护形同空操作；CLI 的
         # --output/--csv/--json/--xlsx 可越出工作区写任意可写路径（尤其路径来自
         # 不可信的配置文件/上游 agent 脚本时）。现改为越界即拒绝，杜绝越界覆盖。
