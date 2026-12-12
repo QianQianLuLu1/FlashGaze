@@ -26,6 +26,7 @@ import numpy.typing as npt
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 from flashgaze.defaults import ENV_MAX_IMAGE_PIXELS, MAX_IMAGE_PIXELS, SUPPORTED_EXTENSIONS
+from flashgaze.utils.optional import warn_once
 from flashgaze.utils.paths import is_within_resolved
 
 logger = logging.getLogger(__name__)
@@ -85,9 +86,8 @@ if max_image_pixels() > 0:
 
 
 # HEIC 解码器惰性注册状态（进程级幂等，仅在实际解码 HEIC 时触发）
+# 缺依赖时的一次性提示已收敛至 utils.optional.warn_once（键控每进程一次）
 _heif_registered = False
-# 缺依赖时的一次性提示标记，避免批量评分时逐图刷屏
-_heif_warned = False
 
 
 def _ensure_heif_support() -> None:
@@ -95,9 +95,11 @@ def _ensure_heif_support() -> None:
 
     register_heif_opener() 是进程级全局注册，会影响整个 Python 进程的 Pillow
     行为。作为库被其他代码导入时，应在实际需要时才注册，避免副作用。
-    pillow-heif 未安装时记录一次提示，由 decode_bgr 抛出 ImageReadError。
+    pillow-heif 未安装时记录一次提示（utils.optional.warn_once 键控去重，
+    替代原模块级 _heif_warned 标志——A10 治理，语义不变），由 decode_bgr
+    抛出 ImageReadError。
     """
-    global _heif_registered, _heif_warned
+    global _heif_registered
     if _heif_registered:
         return
     try:
@@ -107,13 +109,12 @@ def _ensure_heif_support() -> None:
         _heif_registered = True
     except ImportError:
         # pillow-heif 未安装，HEIC 解码会失败并由 decode_bgr 报错；
-        # 仅提示一次，避免批量评分时每张 HEIC 都刷屏。
-        if not _heif_warned:
-            _heif_warned = True
-            logger.warning(
-                "检测到 HEIC/HEIF 文件但缺少 pillow-heif，已降级跳过该格式。"
-                '如需支持 HEIC/HEIF，请运行：pip install -e ".[heic]"'
-            )
+        # 仅提示一次（warn_once 键控每进程一次），避免批量评分时每张 HEIC 都刷屏。
+        warn_once(
+            "optional:pillow_heif",
+            "检测到 HEIC/HEIF 文件但缺少 pillow-heif，已降级跳过该格式。"
+            '如需支持 HEIC/HEIF，请运行：pip install -e ".[heic]"',
+        )
 
 
 def _maybe_register_heif(path: str) -> None:
