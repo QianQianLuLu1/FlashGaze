@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797163358963,
+  "lastUpdate": 1797164198277,
   "repoUrl": "https://github.com/QianQianLuLu1/FlashGaze",
   "entries": {
     "Benchmark": [
@@ -5948,6 +5948,86 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.000010704131446119815",
             "extra": "mean: 489.28829999965734 usec\nrounds: 10"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "283140742+QianQianLuLu1@users.noreply.github.com",
+            "name": "QianQianLuLu1",
+            "username": "QianQianLuLu1"
+          },
+          "committer": {
+            "email": "283140742+QianQianLuLu1@users.noreply.github.com",
+            "name": "QianQianLuLu1",
+            "username": "QianQianLuLu1"
+          },
+          "distinct": true,
+          "id": "9933428c8016ac8ce1f9463e768896936a1dd4ba",
+          "message": "test(governance): 收紧平台差异断言并统一跨平台验证入口\n\n实图快照在三个系统的 Python 3.12 阻塞执行两轮，其他环境保留轻量反例和签名检查。只在指定字段处理路径、计时与指纹，按 JUnit 实际结果验收。修复摘要编码、依赖图与锚点漏检，归并 CI 历史取证。",
+          "timestamp": "2026-12-13T20:15:23+08:00",
+          "tree_id": "f724715fefc41b9eeec580e65b091000ccec90fb",
+          "url": "https://github.com/QianQianLuLu1/FlashGaze/commit/9933428c8016ac8ce1f9463e768896936a1dd4ba"
+        },
+        "date": 1797164197873,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "benchmarks/test_batch_bench.py::test_score_batch_small_20",
+            "value": 16.255456977226316,
+            "unit": "iter/sec",
+            "range": "stddev: 0.004148432587651289",
+            "extra": "mean: 61.51780300000098 msec\nrounds: 3"
+          },
+          {
+            "name": "benchmarks/test_cv_engine_bench.py::test_evaluate_2000x1500",
+            "value": 16.570136267684216,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000990440670293725",
+            "extra": "mean: 60.349533875001526 msec\nrounds: 8"
+          },
+          {
+            "name": "benchmarks/test_cv_engine_bench.py::test_evaluate_512x384",
+            "value": 241.95864067879518,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00007433632257999315",
+            "extra": "mean: 4.132937749999677 msec\nrounds: 8"
+          },
+          {
+            "name": "benchmarks/test_cv_engine_bench.py::test_compute_sharpness_inmemory",
+            "value": 2234.9243847413363,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000024221251435015824",
+            "extra": "mean: 447.4424310850844 usec\nrounds: 1705"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_decode_bgr_jpeg_2000x1500",
+            "value": 26.831590363955815,
+            "unit": "iter/sec",
+            "range": "stddev: 0.005165398524675962",
+            "extra": "mean: 37.269501600000154 msec\nrounds: 10"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_downscale_inter_area_3840",
+            "value": 62.20351149811719,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0003521328469255152",
+            "extra": "mean: 16.076262833333267 msec\nrounds: 60"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_encode_bgr_b64_2000x1500",
+            "value": 125.15444803252682,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000265825555208795",
+            "extra": "mean: 7.990127524193999 msec\nrounds: 124"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_iter_images_scan",
+            "value": 2882.1924030558857,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000007570056073817286",
+            "extra": "mean: 346.9581000004496 usec\nrounds: 10"
           }
         ]
       }
