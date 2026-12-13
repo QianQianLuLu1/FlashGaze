@@ -21,16 +21,27 @@ from flashgaze.defaults import DEFAULT_EXPORT_DIR, ENV_MCP_ALLOWED_ROOTS
 from flashgaze.models.schemas import ExitCode
 from flashgaze.utils.jsonl_log import sha256_file
 
+# CI #47 两个平台都在本会话前的最后一条用例后沉默了 30 分钟。
+# 先在服务进程输出线程栈，再由客户端取消整个会话，给 stdio_client 留出回收时间。
+_SESSION_TIMEOUT = 90
+
 
 def test_mcp_stdio_roundtrip(photo_dir: str) -> None:
     """服务端只允许临时目录。真实回收、恢复均限定在测试照片副本内。"""
-    asyncio.run(_roundtrip(Path(photo_dir).resolve()))
+    asyncio.run(asyncio.wait_for(_roundtrip(Path(photo_dir).resolve()), timeout=_SESSION_TIMEOUT))
 
 
 async def _roundtrip(workspace: Path) -> None:
+    script = f"""
+import faulthandler
+import runpy
+
+faulthandler.dump_traceback_later({_SESSION_TIMEOUT - 10})
+runpy.run_module("flashgaze.mcp_server", run_name="__main__", alter_sys=True)
+"""
     server = StdioServerParameters(
         command=sys.executable,
-        args=["-m", "flashgaze.mcp_server"],
+        args=["-c", script],
         env={ENV_MCP_ALLOWED_ROOTS: str(workspace), "PYTHONUTF8": "1"},
     )
     async with stdio_client(server) as streams, ClientSession(*streams) as session:
