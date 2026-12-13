@@ -48,43 +48,13 @@ from flashgaze.utils.logging import get_logger
 
 logger = get_logger()
 
-# ── LiteLLM 可选依赖探测 ───────────────────────────────
-# litellm 为可选依赖：默认路径（pin-IP 直连）不依赖 litellm，任何 provider 均可用；
-# 仅 use_litellm=True 的 opt-in 后端需要 litellm（未安装时 _call_litellm 返回 None，降级 retry_exhausted）
-try:
-    import litellm
-
-    _LITELLM_AVAILABLE = True
-except ImportError:
-    # cast(Any)：装/不装 litellm 两种环境下 mypy 都通过（见 pyproject 的 mypy overrides）
-    litellm = cast(Any, None)
-    _LITELLM_AVAILABLE = False
-
-# 仅对瞬时异常重试（#5-4）：超时/连接错误值得重试；鉴权/参数/内容过滤等
-# 非瞬时错误应立即降级，不应消耗重试预算拉长延迟。
-try:
-    from litellm.exceptions import (
-        APIConnectionError as _LitellmConn,
-    )
-    from litellm.exceptions import (
-        Timeout as _LitellmTimeout,
-    )
-
-    _TRANSIENT_EXC: tuple[type[BaseException], ...] = (
-        _LitellmTimeout,
-        _LitellmConn,
-        requests.Timeout,
-        requests.ConnectionError,
-        ConnectionError,
-        TimeoutError,
-    )
-except Exception:  # noqa: BLE001 — litellm 未安装时仅用标准库瞬时异常
-    _TRANSIENT_EXC = (
-        requests.Timeout,
-        requests.ConnectionError,
-        ConnectionError,
-        TimeoutError,
-    )
+# 瞬时异常才允许重试。可选后端的专有异常在实际调用时补齐。
+_TRANSIENT_EXC: tuple[type[BaseException], ...] = (
+    requests.Timeout,
+    requests.ConnectionError,
+    ConnectionError,
+    TimeoutError,
+)
 
 # ── json5 容错解析 ────────────────────────────────────
 # json5 已列入 install_requires；保留 ImportError 回退，是因为 vlm_client 处于
@@ -947,8 +917,18 @@ class VLMClient:
 
         任何异常（含依赖缺失、网络错误、解析失败）统一返回 None 触发降级。
         """
-        if not _LITELLM_AVAILABLE:
+        # LiteLLM 的导入期初始化可能访问网络，预检和默认评分路径都不加载它。
+        try:
+            import litellm
+        except ImportError:
             return None
+        transient = _TRANSIENT_EXC
+        try:
+            from litellm.exceptions import APIConnectionError, Timeout
+
+            transient = (*transient, Timeout, APIConnectionError)
+        except ImportError:
+            pass
         litellm_model = _to_litellm_model(self.provider, payload.get("model", self.model))
         # LiteLLM 的 messages 结构与 OpenAI 兼容，原样透传
         messages = payload.get("messages", [])
@@ -988,7 +968,7 @@ class VLMClient:
                     return cast(dict[str, Any], resp.to_dict())
                 # 兜底：尝试 json.loads(json.dumps(...)) 强制序列化
                 return cast(dict[str, Any], json.loads(json.dumps(resp, default=str)))
-            except _TRANSIENT_EXC:
+            except transient:
                 # FIX(#5-4): 仅对瞬时异常（超时/连接错误）重试；非瞬时（鉴权/参数/
                 # 内容过滤）重试无用且浪费预算，直接降级。
                 if attempt == self.max_retries - 1:

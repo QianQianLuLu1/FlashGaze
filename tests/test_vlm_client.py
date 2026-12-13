@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import socket
+import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -553,6 +554,21 @@ def _fake_getaddrinfo(ips: list[str]) -> Any:
     return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, 0)) for ip in ips]
 
 
+@pytest.fixture(autouse=True)
+def _offline_test_endpoints(monkeypatch: pytest.MonkeyPatch) -> None:
+    """构造客户端也会解析域名，避免测试占位符及模拟供应商请求依赖本机 DNS。"""
+    resolve = socket.getaddrinfo
+
+    def lookup(host: str, *args: Any, **kwargs: Any) -> Any:
+        if host == "x":
+            raise socket.gaierror
+        if host in {"api.openai.com", "api.anthropic.com"}:
+            return _fake_getaddrinfo(["1.1.1.1"])
+        return resolve(host, *args, **kwargs)
+
+    monkeypatch.setattr(socket, "getaddrinfo", lookup)
+
+
 def test_resolve_returns_all_public_candidates(monkeypatch: pytest.MonkeyPatch) -> None:
     """多 A 记录：返回全部公网候选 IP，而非只取一个。"""
     monkeypatch.setattr(
@@ -940,15 +956,13 @@ def test_qwen_provider_uses_requests_not_litellm(
     monkeypatch.setattr("flashgaze.core.vlm_client.requests.Session.post", fake_post)
 
     # 即使 litellm 可用，qwen 仍走 requests 路径
-    monkeypatch.setattr("flashgaze.core.vlm_client._LITELLM_AVAILABLE", True, raising=False)
-
     def fake_litellm_completion(**kw: Any) -> Any:
         called["litellm"] = True
         return {"choices": [{"message": {"content": '{"adjustment": 1.0}'}}]}
 
     fake_litellm = MagicMock()
     fake_litellm.completion = fake_litellm_completion
-    monkeypatch.setattr("flashgaze.core.vlm_client.litellm", fake_litellm, raising=False)
+    monkeypatch.setitem(sys.modules, "litellm", fake_litellm)
 
     client = VLMClient(api_key="k", api_base="http://x", model="m", provider="qwen")
     client.judge(sharp_img, _make_cv())
@@ -960,7 +974,7 @@ def test_non_qwen_provider_without_litellm_uses_pinned_path(
     sharp_img: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """provider=openai 且未安装 litellm 时，默认走自建 pin-IP 直连层（不再硬依赖 litellm）。"""
-    monkeypatch.setattr("flashgaze.core.vlm_client._LITELLM_AVAILABLE", False, raising=False)
+    monkeypatch.setitem(sys.modules, "litellm", None)
     monkeypatch.setattr(
         "flashgaze.core.vlm_client.requests.Session.post",
         lambda *a, **kw: _ok_response(2.0, "曝光准确"),
@@ -981,7 +995,6 @@ def test_non_qwen_provider_without_litellm_uses_pinned_path(
 
 def test_unsupported_provider_falls_back(sharp_img: str, monkeypatch: pytest.MonkeyPatch) -> None:
     """不支持的 provider 直接返回 ok=False，不调用任何 API。"""
-    monkeypatch.setattr("flashgaze.core.vlm_client._LITELLM_AVAILABLE", True, raising=False)
     monkeypatch.setattr(
         "flashgaze.core.vlm_client.requests.Session.post",
         lambda *a, **kw: pytest.fail("requests.post 不应被调用"),
@@ -1174,8 +1187,7 @@ def test_litellm_openai_provider_calls_litellm_completion(
 
     fake_litellm = MagicMock()
     fake_litellm.completion = fake_litellm_completion
-    monkeypatch.setattr("flashgaze.core.vlm_client.litellm", fake_litellm, raising=False)
-    monkeypatch.setattr("flashgaze.core.vlm_client._LITELLM_AVAILABLE", True, raising=False)
+    monkeypatch.setitem(sys.modules, "litellm", fake_litellm)
     monkeypatch.setattr(
         "flashgaze.core.vlm_client.requests.Session.post",
         lambda *a, **kw: pytest.fail("requests.post 不应被调用"),
@@ -1209,8 +1221,7 @@ def test_litellm_anthropic_provider_route(sharp_img: str, monkeypatch: pytest.Mo
 
     fake_litellm = MagicMock()
     fake_litellm.completion = fake_litellm_completion
-    monkeypatch.setattr("flashgaze.core.vlm_client.litellm", fake_litellm, raising=False)
-    monkeypatch.setattr("flashgaze.core.vlm_client._LITELLM_AVAILABLE", True, raising=False)
+    monkeypatch.setitem(sys.modules, "litellm", fake_litellm)
 
     client = VLMClient(
         api_key="sk-ant-xxx",
@@ -1238,8 +1249,7 @@ def test_litellm_ollama_provider_route(sharp_img: str, monkeypatch: pytest.Monke
 
     fake_litellm = MagicMock()
     fake_litellm.completion = fake_litellm_completion
-    monkeypatch.setattr("flashgaze.core.vlm_client.litellm", fake_litellm, raising=False)
-    monkeypatch.setattr("flashgaze.core.vlm_client._LITELLM_AVAILABLE", True, raising=False)
+    monkeypatch.setitem(sys.modules, "litellm", fake_litellm)
 
     client = VLMClient(
         api_key="ollama",
@@ -1259,8 +1269,7 @@ def test_litellm_exception_falls_back(sharp_img: str, monkeypatch: pytest.Monkey
     """LiteLLM 抛任意异常时返回 ok=False，不向上传播。"""
     fake_litellm = MagicMock()
     fake_litellm.completion.side_effect = RuntimeError("network error")
-    monkeypatch.setattr("flashgaze.core.vlm_client.litellm", fake_litellm, raising=False)
-    monkeypatch.setattr("flashgaze.core.vlm_client._LITELLM_AVAILABLE", True, raising=False)
+    monkeypatch.setitem(sys.modules, "litellm", fake_litellm)
     monkeypatch.setattr("flashgaze.core.vlm_client.time.sleep", lambda s: None)
 
     client = VLMClient(
@@ -1289,8 +1298,7 @@ def test_litellm_timeout_then_success(sharp_img: str, monkeypatch: pytest.Monkey
 
     fake_litellm = MagicMock()
     fake_litellm.completion = fake_litellm_completion
-    monkeypatch.setattr("flashgaze.core.vlm_client.litellm", fake_litellm, raising=False)
-    monkeypatch.setattr("flashgaze.core.vlm_client._LITELLM_AVAILABLE", True, raising=False)
+    monkeypatch.setitem(sys.modules, "litellm", fake_litellm)
     monkeypatch.setattr("flashgaze.core.vlm_client.time.sleep", lambda s: None)
 
     client = VLMClient(
@@ -2369,8 +2377,7 @@ def test_litellm_kwargs_carry_sampling(sharp_img: str, monkeypatch: pytest.Monke
 
     fake_litellm = MagicMock()
     fake_litellm.completion = fake_litellm_completion
-    monkeypatch.setattr("flashgaze.core.vlm_client.litellm", fake_litellm, raising=False)
-    monkeypatch.setattr("flashgaze.core.vlm_client._LITELLM_AVAILABLE", True, raising=False)
+    monkeypatch.setitem(sys.modules, "litellm", fake_litellm)
 
     client = VLMClient(api_key="k", api_base="http://x", model="m", use_litellm=True)
     result = client.judge(sharp_img, _make_cv())
