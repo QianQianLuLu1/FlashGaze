@@ -552,6 +552,9 @@
           "vlm_reason": ""
         }
       ],
+      "kind": "confirm_required",
+      "next_action": "review_dry_run_and_confirm_fingerprint",
+      "retryable": false,
       "unevaluated_files": [
         {
           "color": null,

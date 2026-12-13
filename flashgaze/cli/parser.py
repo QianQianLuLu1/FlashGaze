@@ -1,8 +1,9 @@
 """CLIParser：命令行参数解析与校验。
 
-支持两种子命令（兼容垫片保证旧用法 `flashgaze <目录>` 等价于 `flashgaze score <目录>`）：
+支持三种子命令（旧用法 `flashgaze <目录>` 等价于 `flashgaze score <目录>`）：
 - score   ：目录评分（原默认行为，承载全部既有参数）
 - cleanup ：工作空间清理（评分后原地删除低分图，默认 --dry-run）
+- restore ：按审计清单恢复回收站文件
 
 纯函数式，parse() 返回 Config dataclass（评分/导出域）。配置优先级：CLI > env > file > default。
 cleanup 子命令特有的 dry_run/apply 等开关不进入 Config，由 entry 直接从命名空间读取。
@@ -13,6 +14,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import math
 import sys
 from dataclasses import fields as _dc_fields
 from dataclasses import replace as _dc_replace
@@ -39,6 +41,25 @@ _OPTION_DESTS = tuple(f.name for f in _dc_fields(ScoringOptions) if f.name != "w
 
 # 子命令集合；兼容垫片据此判断 argv[0] 是否已是子命令。
 _SUBCOMMANDS = ("score", "cleanup", "restore")
+
+# 任务只交付 stdout JSON。显式开关和装配后配置都须检查，避免配置文件绕过限制。
+_TASK_OUTPUT_FLAGS = ("output_csv", "output_xlsx", "export", "move", "exif")
+_TASK_OUTPUT_PATHS = ("output_path", "csv_output_path", "xlsx_output_path")
+_TASK_FORBIDDEN = (
+    *_TASK_OUTPUT_FLAGS,
+    *_TASK_OUTPUT_PATHS,
+    "export_dir",
+    "no_exif_backup",
+    "force",
+)
+_TASK_QUERY_ALLOWED = {
+    "command",
+    "directory",
+    "task_status",
+    "task_result",
+    "output_json",
+    "verbose",
+}
 
 
 def _read_api_key_file(spec: str, logger: logging.Logger) -> str:
@@ -67,7 +88,7 @@ def _read_api_key_file(spec: str, logger: logging.Logger) -> str:
 def _resolve_command(argv: list[str]) -> tuple[list[str], str]:
     """兼容垫片：旧用法 `flashgaze <目录> [flags]` 等价于 `flashgaze score <目录> [flags]`。
 
-    若 argv[0] 已是子命令（score/cleanup）则原样返回；否则在头部插入 "score"。
+    若 argv[0] 已是子命令则原样返回；否则在头部插入 "score"。
     首元素为路径或 --flag 时一律按 score 处理，确保既有调用方零改动。
     """
     if argv and argv[0] in _SUBCOMMANDS:
@@ -88,7 +109,11 @@ class CLIParser:
         )
         sub = p.add_subparsers(dest="command", required=False)
 
-        score_sp = sub.add_parser("score", help="目录评分（默认模式）")
+        score_sp = sub.add_parser(
+            "score",
+            help="目录评分（默认模式）",
+            epilog="首参数用 --contract 获取 JSON 调用契约，或用 --check [原命令参数] 只读预检。",
+        )
         self._add_score_args(score_sp)
 
         cleanup_sp = sub.add_parser("cleanup", help="工作空间清理：评分后原地删除低分图")
@@ -209,9 +234,25 @@ class CLIParser:
         p.add_argument("--model", default=None, help="模型名称")
 
     def _add_score_args(self, p: argparse.ArgumentParser) -> None:
-        """score 子解析器：目录位置参数 + 评分旋钮 + 全部输出/导出开关（行为 100% 不变）。"""
+        """score 子解析器：目录位置参数、评分旋钮、任务控制与输出/导出开关。"""
         p.add_argument("directory", help="待评分图片目录")
         self._add_scoring_args(p)
+        task = p.add_argument_group("可恢复评分（始终向 stdout 输出 JSON）")
+        action = task.add_mutually_exclusive_group()
+        action.add_argument(
+            "--task", metavar="ID", help="新建或续跑任务，逐图提交，仅支持 --workers 1"
+        )
+        action.add_argument("--task-status", metavar="ID", help="只读查询任务进度")
+        action.add_argument("--task-result", metavar="ID", help="读取已完成图片或最终报告")
+        task.add_argument(
+            "--task-budget", type=float, metavar="秒", help="本次运行软时限，到期后收完当前图片"
+        )
+        task.add_argument(
+            "--task-retry-uncertain",
+            type=int,
+            metavar="序号",
+            help="确认重试该序号的未决 VLM 请求，可能重复计费",
+        )
         p.add_argument(
             "--export",
             action="store_true",
@@ -346,7 +387,7 @@ class CLIParser:
         p.add_argument("--version", action="version", version=f"flashgaze {__version__}")
 
     def _add_restore_args(self, p: argparse.ArgumentParser) -> None:
-        """restore 子解析器：审计清单位置参数 + --dry-run。"""
+        """restore 子解析器：审计清单位置参数与恢复选项。"""
         p.add_argument(
             "manifest",
             help="删除审计清单路径（cleanup --apply 生成的 .flashgaze_deleted_*.jsonl）",
@@ -358,13 +399,52 @@ class CLIParser:
             default=False,
             help="试运行：只报告将恢复哪些文件，不实际移动",
         )
+        p.add_argument(
+            "--json",
+            dest="output_json",
+            action="store_true",
+            default=None,
+            help="输出 JSON 恢复报告",
+        )
         p.add_argument("--verbose", action="store_true", default=None, help="详细日志（stderr）")
         p.add_argument("--version", action="version", version=f"flashgaze {__version__}")
 
     def parse_namespace(self, argv: list[str]) -> argparse.Namespace:
         """解析参数（应用兼容垫片），返回原始命名空间，供 entry 按 command 分发。"""
         shimmed, _ = _resolve_command(argv)
-        return self.parser.parse_args(shimmed)
+        args = self.parser.parse_args(shimmed)
+        if args.command == "score":
+            self._validate_task_args(args)
+        return args
+
+    def _validate_task_args(self, args: argparse.Namespace) -> None:
+        """在读配置和密钥前拒绝无效组合。只读查询仅接受展示选项。"""
+        if args.task_status is not None or args.task_result is not None:
+            if any(
+                name not in _TASK_QUERY_ALLOWED and value is not None and value is not False
+                for name, value in vars(args).items()
+            ):
+                self.parser.error("任务查询只能附加 --json 或 --verbose")
+            return
+        if args.task is None:
+            if args.task_budget is not None or args.task_retry_uncertain is not None:
+                self.parser.error("--task-budget 和 --task-retry-uncertain 仅可搭配 --task")
+            return
+        if args.task_budget is not None and (
+            not math.isfinite(args.task_budget) or args.task_budget <= 0
+        ):
+            self.parser.error("--task-budget 必须为有限正数")
+        if args.task_retry_uncertain is not None and args.task_retry_uncertain < 1:
+            self.parser.error("--task-retry-uncertain 必须为正整数")
+        if args.workers not in (None, 1):
+            self.parser.error("--task 仅支持 --workers 1")
+        args.workers = 1
+        if any(
+            value is not None and value is not False
+            for key, value in vars(args).items()
+            if key in _TASK_FORBIDDEN
+        ):
+            self.parser.error("--task 不支持输出文件、导出、EXIF 或 --force")
 
     def parse(self, argv: list[str]) -> Config:
         """解析参数并装配 Config。优先级：CLI > env > file > default。
@@ -373,7 +453,7 @@ class CLIParser:
         """
         return self._config_from_ns(self.parse_namespace(argv))
 
-    def _config_from_ns(self, args: argparse.Namespace) -> Config:
+    def _config_from_ns(self, args: argparse.Namespace, *, read_stdin: bool = True) -> Config:
         """从命名空间装配 Config（评分核心 + CLI 输出域 + 导出域）。"""
         # 参数范围校验：与 argparse 错误处理一致，校验失败 sys.exit(2)
         logger = get_logger()
@@ -421,13 +501,13 @@ class CLIParser:
         if api_key_file and raw_api_key:
             logger.error("--api-key 与 --api-key-file 只能二选一（密钥来源不可二义）")
             sys.exit(2)
-        if api_key_file:
+        if api_key_file and (read_stdin or api_key_file != "-"):
             opts = _dc_replace(opts, api_key=_read_api_key_file(api_key_file, logger))
 
         # 统一调用 build_config 装配（CLI args 作为 overrides 覆盖 env/file/default）
         # 仅评分旋钮以外的字段用 getattr 兜底，cleanup 等子命令缺省字段回落默认。
         # exif/output_xlsx/no_exif_backup 的兜底同为 None（未传 = 不覆盖下层配置）。
-        return build_config(
+        config = build_config(
             directory=args.directory,
             file_cfg=file_cfg,
             **opts.to_config_kwargs(),
@@ -447,3 +527,11 @@ class CLIParser:
             xlsx_output_path=getattr(args, "xlsx_output_path", None),
             verbose=getattr(args, "verbose", False),
         )
+        if getattr(args, "task", None) is not None and (
+            any(getattr(config, key) for key in _TASK_OUTPUT_FLAGS)
+            or any(getattr(config, key) is not None for key in _TASK_OUTPUT_PATHS)
+            or config.export_dir != DEFAULT_EXPORT_DIR
+            or not config.exif_backup
+        ):
+            self.parser.error("--task 不支持配置中的输出文件、导出或 EXIF 设置")
+        return config

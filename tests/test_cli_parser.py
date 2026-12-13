@@ -12,6 +12,7 @@ import logging
 import os
 from dataclasses import fields as dc_fields
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -21,6 +22,7 @@ from flashgaze.cli.entry import (
     _safe_output_path,
 )
 from flashgaze.cli.parser import CLIParser
+from flashgaze.defaults import DEFAULT_EXPORT_DIR, ENV_WORKERS
 from flashgaze.models.schemas import Config, ExitCode
 from flashgaze.utils.logging import get_logger
 
@@ -94,6 +96,152 @@ def test_parse_workers(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(os, "cpu_count", lambda: 16)
     cfg = _parse(["./photos", "--workers", "8"])
     assert cfg.workers == 8
+
+
+def test_task_arguments_are_cli_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(os, "cpu_count", lambda: 8)
+    monkeypatch.setenv(ENV_WORKERS, "4")
+    parser = CLIParser()
+    ns = parser.parse_namespace(
+        [
+            "score",
+            "./photos",
+            "--task",
+            "batch-1",
+            "--task-budget",
+            "0.5",
+            "--task-retry-uncertain",
+            "2",
+            "--threshold",
+            "0",
+            "--json",
+        ]
+    )
+    assert (ns.task, ns.task_budget, ns.task_retry_uncertain) == ("batch-1", 0.5, 2)
+    config = parser._config_from_ns(ns)
+    assert config.workers == 1 and config.threshold == 0 and config.output_json
+    assert not hasattr(config, "task")
+    assert _parse(["./photos", "--task", "batch-1", "--workers", "1"]).workers == 1
+    assert _parse(["./photos"]).workers == 4
+
+
+@pytest.mark.parametrize("query", ["--task-status", "--task-result"])
+def test_task_query_is_exclusive(query: str) -> None:
+    parser = CLIParser()
+    ns = parser.parse_namespace(["score", ".", query, "run", "--json", "--verbose"])
+    assert (ns.task_status, ns.task_result) == (
+        ("run", None) if query == "--task-status" else (None, "run")
+    )
+    for flags in (
+        ["--task", "run"],
+        ["--task-budget", "1"],
+        ["--task-retry-uncertain", "1"],
+        ["--config-file", "config.json"],
+        ["--api-key-file", "-"],
+        ["--threshold", "0"],
+        ["--workers", "1"],
+        ["--no-vlm"],
+        ["--enable-plugins"],
+        ["--csv"],
+        ["--force"],
+    ):
+        with pytest.raises(SystemExit) as exc:
+            parser.parse_namespace(["score", ".", query, "run", *flags])
+        assert exc.value.code == 2
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--task-status", "a", "--task-result", "b"],
+        ["--task-budget", "1"],
+        ["--task-retry-uncertain", "1"],
+        *[["--task", "a", "--task-budget", n] for n in ("0", "-1", "nan", "inf", "1e400")],
+        *[["--task", "a", "--task-retry-uncertain", n] for n in ("0", "-1", "1.2")],
+        *[["--task", "a", "--workers", n] for n in ("0", "2")],
+    ],
+)
+def test_invalid_task_flags_are_parameter_errors(args: list[str]) -> None:
+    with pytest.raises(SystemExit) as exc:
+        CLIParser().parse_namespace(["score", ".", *args])
+    assert exc.value.code == 2
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [
+        ["--output", ""],
+        ["--csv"],
+        ["--csv-output", "images.csv"],
+        ["--xlsx"],
+        ["--xlsx-output", "images.xlsx"],
+        ["--export"],
+        ["--export-dir", DEFAULT_EXPORT_DIR],
+        ["--move"],
+        ["--exif"],
+        ["--no-exif-backup"],
+        ["--force"],
+    ],
+)
+def test_task_rejects_side_effect_flags(flags: list[str]) -> None:
+    with pytest.raises(SystemExit) as exc:
+        CLIParser().parse_namespace(["score", ".", "--task", "a", *flags])
+    assert exc.value.code == 2
+
+
+@pytest.mark.parametrize(
+    "option",
+    [
+        {"output_path": "images.json"},
+        {"output_csv": True},
+        {"csv_output_path": "images.csv"},
+        {"output_xlsx": True},
+        {"xlsx_output_path": "images.xlsx"},
+        {"export": True},
+        {"export_dir": "my-picks"},
+        {"move": True},
+        {"exif": True},
+        {"exif_backup": False},
+    ],
+)
+def test_task_rejects_effective_side_effects(tmp_path: Path, option: dict[str, object]) -> None:
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps(option), encoding="utf-8")
+    with pytest.raises(SystemExit) as exc:
+        _parse(["score", ".", "--task", "a", "--config-file", str(path)])
+    assert exc.value.code == 2
+
+
+@pytest.mark.parametrize("command", ["cleanup", "restore"])
+def test_task_flags_only_belong_to_score(command: str) -> None:
+    with pytest.raises(SystemExit) as exc:
+        CLIParser().parse_namespace([command, ".", "--task", "a"])
+    assert exc.value.code == 2
+
+
+def test_task_errors_close_progress_and_preserve_integrity_signal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from flashgaze.core.cv_engine import BrisqueIntegrityError
+    from flashgaze.core.score_task import TaskConfigError, TaskScoringError
+
+    parser = CLIParser()
+    ns = parser.parse_namespace(["score", ".", "--task", "a", "--no-vlm"])
+    for error, code in (
+        (TaskConfigError("配置失败"), ExitCode.CONFIG_ERROR),
+        (TaskScoringError("评分失败"), ExitCode.IMAGE_ERROR),
+        (BrisqueIntegrityError("hash mismatch"), ExitCode.IMAGE_ERROR),
+    ):
+        logger = Mock(spec=logging.Logger)
+        reporter = Mock()
+        monkeypatch.setattr(
+            "flashgaze.cli.entry.make_progress_reporter", Mock(return_value=reporter)
+        )
+        monkeypatch.setattr("flashgaze.core.score_task.run_task", Mock(side_effect=error))
+        assert _cmd_score(parser, ns, logger) == code
+        reporter.close.assert_called_once_with()
+        if isinstance(error, BrisqueIntegrityError):
+            logger.error.assert_called_once_with("模型完整性校验失败: %s", error)
 
 
 # ---------- VLM 扩展：--vlm-provider / --scene 参数（M3/M7）----------

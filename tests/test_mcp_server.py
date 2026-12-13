@@ -1,7 +1,7 @@
 """MCP Server 工具函数单元测试。
 
 覆盖 _config_from / _filter_image_files / _is_within_directory / _error / _success
-以及 5 个 MCP 工具的成功路径与错误码（3/4/6）。
+以及 MCP 工具的成功路径、参数校验、路径边界与错误码。
 验证 A-01/A-02（_config_from 委托 + env 覆盖）、U-01（六字段统一 Schema）、
 C-12（cleanup TOCTOU 防护）等重构落地。
 """
@@ -268,6 +268,75 @@ class TestScoreSingleImage:
 
 
 class TestExportSelectedImages:
+    def test_trusted_export_uses_scanned_paths_and_current_top(self, tmp_path: Path) -> None:
+        """只复用分数。输入的文件名、selected 和本次扫描之外的路径不能决定导出。"""
+        ws = tmp_path / "ws"
+        dest = ws / "picks"
+        dest.mkdir(parents=True)
+        (ws / "精选").mkdir()
+        files = [
+            ws / "a.jpg",
+            ws / "b.jpg",
+            dest / "old.jpg",
+            ws / "精选" / "old.jpg",
+            tmp_path / "outside.jpg",
+        ]
+        for p in files:
+            p.write_bytes(p.name.encode())
+        scores = [
+            make_score(file="../forged.jpg", path=p, score=n, selected=n == 10)
+            for p, n in zip(files, [10, 80, 90, 95, 100], strict=True)
+        ]
+        from flashgaze.mcp_server import check_invocation
+
+        check = check_invocation(
+            "export_selected_images", {"directory": str(ws), "dest_dir": "picks", "no_vlm": True}
+        )
+        assert json.loads(check)["summary"]["total"] == 2
+        with mock.patch("flashgaze.core.cleanup.make_scorer") as factory:
+            raw = export_selected_images(
+                str(ws), dest_dir="picks", top=1, no_vlm=True, scored=scores, trust_scored=True
+            )
+        factory.assert_not_called()
+        data = json.loads(raw)
+        assert data["code"] == 0
+        assert data["summary"]["scored_source"] == "caller"
+        assert data["summary"]["total"] == 2
+        assert data["summary"]["exported"] == 1
+        assert (dest / "b.jpg").read_bytes() == b"b.jpg"
+        assert not (ws / "forged.jpg").exists()
+        assert not (dest / "a.jpg").exists()
+
+    def test_untrusted_export_rescores_except_errors(self, tmp_path: Path) -> None:
+        a, b = tmp_path / "a.jpg", tmp_path / "b.jpg"
+        a.touch()
+        b.touch()
+        scores = [
+            make_score(file=a.name, path=a, score=0),
+            make_score(file=b.name, path=b, selected=True, error="broken"),
+        ]
+        with mock.patch("flashgaze.core.cleanup.make_scorer") as factory:
+            factory.return_value.score_paths.return_value = [
+                make_score(file=a.name, path=a, selected=True)
+            ]
+            data = json.loads(export_selected_images(str(tmp_path), no_vlm=True, scored=scores))
+        factory.return_value.score_paths.assert_called_once_with([str(a.resolve())])
+        assert data["summary"]["scored_source"] == "engine_with_caller_errors"
+        assert (tmp_path / "精选" / a.name).exists()
+        assert not (tmp_path / "精选" / b.name).exists()
+
+    def test_invalid_trusted_scores_do_not_export(self, tmp_path: Path) -> None:
+        p = tmp_path / "a.jpg"
+        p.touch()
+        raw = export_selected_images(
+            str(tmp_path),
+            no_vlm=True,
+            scored=[make_score(file=p.name, path=p, score=float("nan"))],
+            trust_scored=True,
+        )
+        assert json.loads(raw)["code"] == 4
+        assert not (tmp_path / "精选").exists()
+
     def test_directory_not_exist(self) -> None:
         raw = export_selected_images("/nonexistent/xyz")
         data = json.loads(raw)
@@ -415,6 +484,8 @@ class TestScoreUploadedImages:
         raw = score_uploaded_images(["/nonexistent.jpg"])
         data = json.loads(raw)
         assert data["code"] == 3
+        assert len(data["details"]["skipped"]) == 1
+        assert "/nonexistent.jpg" in data["details"]["skipped"][0]
 
     def test_success_with_skipped(self, sharp_img: str, tmp_path: Path) -> None:
         txt = tmp_path / "x.txt"
@@ -482,6 +553,7 @@ class TestUploadPathBoundary:
             assert data["status"] == "error"
             assert data["code"] == 3
             assert "位于允许扫描根之外" in data["message"]
+            assert "位于允许扫描根之外" in data["details"]["skipped"][0]
             assert "FLASHGAZE_MCP_ALLOWED_ROOTS" in data["message"]
         finally:
             if outside.exists():
@@ -793,6 +865,266 @@ class TestCleanupWorkspace:
         assert "corrupted.jpg" not in deleted_names
 
 
+class TestRestoreWorkspaceImages:
+    def test_manifest_from_cleanup_preview_and_restore(self, tmp_path: Path) -> None:
+        from flashgaze.mcp_server import restore_workspace_images
+
+        a, b = tmp_path / "a.jpg", tmp_path / "b.jpg"
+        a.write_bytes(b"high")
+        b.write_bytes(b"low")
+        cleanup = json.loads(
+            cleanup_workspace_images(
+                str(tmp_path),
+                top=1,
+                scored=[make_score(file=p.name, path=p, score=s) for p, s in [(a, 90), (b, 10)]],
+                trust_scored=True,
+                no_vlm=True,
+                dry_run=False,
+            )
+        )
+        manifest = cleanup["summary"]["delete_manifest"]
+        preview = json.loads(restore_workspace_images(manifest))
+        assert preview["code"] == 0 and preview["summary"]["pending"] == 1
+        assert not b.exists()
+        restored = json.loads(restore_workspace_images(manifest, dry_run=False))
+        assert restored["status"] == "success" and restored["code"] == 0
+        assert restored["summary"]["restored"] == 1
+        assert restored["details"]["restored"][0]["original_path"] == str(b.resolve())
+        assert restored["images"] is None and restored["details"]["failed"] == []
+        assert b.read_bytes() == b"low"
+        again = json.loads(restore_workspace_images(manifest, dry_run=False))
+        assert again["status"] == "partial" and again["code"] == 5
+        assert again["details"]["failed"][0]["kind"] == "target_exists"
+        assert again["details"]["retryable"] is False
+
+    def test_invalid_manifest_rejected_before_read(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from flashgaze.mcp_server import restore_workspace_images
+
+        root = tmp_path / "root"
+        root.mkdir()
+        monkeypatch.setenv("FLASHGAZE_MCP_ALLOWED_ROOTS", str(root))
+        outside = tmp_path / ".flashgaze_deleted_x.jsonl"
+        wrong = root / "other.jsonl"
+        outside.touch()
+        wrong.touch()
+        with mock.patch("flashgaze.mcp_server.restore_from_manifest") as restore:
+            for p in [outside, wrong, root / ".flashgaze_deleted_missing.jsonl"]:
+                assert json.loads(restore_workspace_images(str(p)))["code"] == 1
+            restore.assert_not_called()
+
+    def test_partial_manifest_protects_other_workspaces(self, tmp_path: Path) -> None:
+        from flashgaze.mcp_server import restore_workspace_images
+
+        ws = tmp_path.resolve()
+        other = ws / "other"
+        records = []
+        for root in [other, ws]:
+            trash = root / ".flashgaze_deleted" / "batch" / "a.jpg"
+            trash.parent.mkdir(parents=True)
+            trash.write_bytes(b"test")
+            records.append(
+                {
+                    "workspace": str(root),
+                    "original_path": str(root / "a.jpg"),
+                    "trash_path": str(trash),
+                }
+            )
+        manifest = ws / ".flashgaze_deleted_test.jsonl"
+        invalid = [
+            [],
+            {"original_path": 123, "workspace": str(ws)},
+            dict(records[1], trash_path=[]),
+        ]
+        manifest.write_text("\n".join(map(json.dumps, [*invalid, *records])), encoding="utf-8")
+        result = json.loads(restore_workspace_images(str(manifest), dry_run=False))
+        assert result["status"] == "partial" and result["code"] == 5
+        assert result["summary"]["failed"] == 4 and result["summary"]["restored"] == 1
+        assert [f["kind"] for f in result["details"]["failed"]] == [
+            "malformed_record",
+            "malformed_record",
+            "malformed_record",
+            "outside_workspace",
+        ]
+        assert (ws / "a.jpg").read_bytes() == b"test"
+        assert not (other / "a.jpg").exists()
+
+    def test_rejects_symlink_manifest_and_recycle(self, tmp_path: Path) -> None:
+        from flashgaze.mcp_server import restore_workspace_images
+
+        ws = tmp_path.resolve()
+        manifest = ws / ".flashgaze_deleted_actual.jsonl"
+        alias = ws / ".flashgaze_deleted_alias.jsonl"
+        recycle = ws / ".flashgaze_deleted"
+        real = ws / "real"
+        real.mkdir()
+        (real / "a.jpg").write_bytes(b"original")
+        try:
+            alias.symlink_to(manifest)
+            recycle.symlink_to(real, target_is_directory=True)
+        except OSError as e:
+            pytest.skip(f"当前系统不允许创建符号链接: {e}")
+        record = {
+            "workspace": str(ws),
+            "original_path": str(ws / "a.jpg"),
+            "trash_path": str(recycle / "a.jpg"),
+        }
+        manifest.write_text(json.dumps(record), encoding="utf-8")
+        assert json.loads(restore_workspace_images(str(alias), dry_run=False))["code"] == 1
+        result = json.loads(restore_workspace_images(str(manifest), dry_run=False))
+        assert result["code"] == 5
+        assert (real / "a.jpg").read_bytes() == b"original"
+        assert not (ws / "a.jpg").exists()
+
+
+class TestCheckInvocation:
+    @pytest.mark.parametrize(
+        ("tool", "arguments"),
+        [
+            ("unknown", {}),
+            ("check_invocation", {}),
+            ("score_images", {}),
+            ("score_images", {"directory": "x", "top": "secret"}),
+            ("score_images", {"directory": "x", "api_key": "secret"}),
+            ("score_uploaded_images", {"image_paths": []}),
+            ("score_single_image", {"image_path": "../secret"}),
+            ("cleanup_workspace_images", {"workspace": "x", "top": 0}),
+            ("export_selected_images", {"directory": ".", "dest_dir": "../secret"}),
+            ("restore_workspace_images", {"manifest": "secret"}),
+        ],
+    )
+    def test_invalid_arguments(self, tool: str, arguments: dict[str, Any]) -> None:
+        from flashgaze.mcp_server import check_invocation
+
+        raw = check_invocation(tool, arguments)
+        result = json.loads(raw)
+        assert result["code"] == 1 and result["status"] == "error"
+        assert len(raw.splitlines()) == 1
+        assert result["details"]["retryable"] is False and result["details"]["next_action"]
+        assert "secret" not in raw
+
+    def test_preflight_never_scores_or_writes(self, tmp_path: Path) -> None:
+        from flashgaze.mcp_server import check_invocation
+
+        image = tmp_path / "a.jpg"
+        image.write_bytes(b"NOT AN IMAGE")
+        manifest = tmp_path / ".flashgaze_deleted_x.jsonl"
+        manifest.touch()
+        with (
+            mock.patch("flashgaze.mcp_server.make_scorer") as make,
+            mock.patch("flashgaze.mcp_server.score_prepared") as score,
+            mock.patch("flashgaze.mcp_server._resolve_scored") as resolve,
+            mock.patch("flashgaze.mcp_server.restore_from_manifest") as restore,
+        ):
+            calls: list[tuple[str, dict[str, Any]]] = [
+                ("score_images", {"directory": str(tmp_path)}),
+                ("score_single_image", {"image_path": str(image)}),
+                ("score_uploaded_images", {"image_paths": [str(image)]}),
+                ("export_selected_images", {"directory": str(tmp_path), "move": True}),
+            ]
+            for name, args in calls:
+                report = json.loads(check_invocation(name, {**args, "no_vlm": True}))
+                assert report["code"] == 0 and report["summary"]["total"] == 1
+                assert report["details"]["effective"]["no_vlm"] is True
+            response = check_invocation(
+                "restore_workspace_images", {"manifest": str(manifest), "dry_run": False}
+            )
+            assert "restore_records" in json.loads(response)["details"]["deferred"]
+            for operation in [make, score, resolve, restore]:
+                operation.assert_not_called()
+        assert set(tmp_path.iterdir()) == {image, manifest}
+
+    def test_missing_key_matches_runtime(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from flashgaze.mcp_server import check_invocation
+
+        monkeypatch.delenv("FLASHGAZE_API_KEY", raising=False)
+        monkeypatch.delenv("FLASHGAZE_CONFIG_FILE", raising=False)
+        (tmp_path / "a.jpg").touch()
+        args = {"directory": str(tmp_path), "no_vlm": False}
+        preflight = json.loads(check_invocation("score_images", args))
+        actual = json.loads(score_images(str(tmp_path), no_vlm=False))
+        assert preflight["code"] == actual["code"] == 6
+        assert actual["details"]["kind"] == "missing_api_key"
+        assert actual["details"]["retryable"] is False
+        for key, value in actual["details"].items():
+            assert preflight["details"][key] == value
+
+    def test_cleanup_warns_when_restore_is_out_of_scope(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from flashgaze.defaults import ENV_MCP_ALLOWED_ROOTS
+        from flashgaze.mcp_server import check_invocation
+
+        (tmp_path / "a.jpg").touch()
+        monkeypatch.setenv(ENV_MCP_ALLOWED_ROOTS, str(tmp_path / "other"))
+        args = {"workspace": str(tmp_path), "no_vlm": True}
+        result = json.loads(check_invocation("cleanup_workspace_images", args))
+        assert result["code"] == 0
+        assert ENV_MCP_ALLOWED_ROOTS in result["details"]["warnings"]
+
+    def test_cleanup_preconditions(self, tmp_path: Path) -> None:
+        from flashgaze.mcp_server import check_invocation
+
+        image = tmp_path / "a.jpg"
+        image.touch()
+        name = "cleanup_workspace_images"
+        args = {"workspace": str(tmp_path), "dry_run": False, "no_vlm": True, "recycle": False}
+        report = json.loads(check_invocation(name, args))
+        assert report["code"] == 0
+        assert "no_recycle" in report["details"]["warnings"]
+        assert "force_required" in report["details"]["deferred"]
+        args["force"] = True
+        raw = check_invocation(name, args)
+        missing = json.loads(raw)
+        assert len(raw.splitlines()) == 1 and missing["status"] == "blocked"
+        assert missing["code"] == 1 and missing["details"]["kind"] == "confirm_required"
+        args["confirm_fingerprint"] = "deadbeef0000"
+        present = json.loads(check_invocation(name, args))
+        assert present["code"] == 0 and "fingerprint" in present["details"]["deferred"]
+        assert image.exists()
+
+    def test_trust_scored_does_not_bypass_key_check(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from dataclasses import asdict
+
+        from flashgaze.mcp_server import check_invocation
+
+        monkeypatch.delenv("FLASHGAZE_API_KEY", raising=False)
+        monkeypatch.delenv("FLASHGAZE_CONFIG_FILE", raising=False)
+        image = tmp_path / "a.jpg"
+        image.touch()
+        score = make_score(file=image.name, path=image)
+        args = {"no_vlm": False, "scored": [asdict(score)], "trust_scored": True}
+        for key, fn in [
+            ("directory", export_selected_images),
+            ("workspace", cleanup_workspace_images),
+        ]:
+            check = json.loads(check_invocation(fn.__name__, {key: str(tmp_path), **args}))
+            actual = json.loads(fn(str(tmp_path), no_vlm=False, scored=[score], trust_scored=True))
+            assert check["code"] == actual["code"] == 6
+            assert check["details"]["kind"] == actual["details"]["kind"] == "missing_api_key"
+
+    def test_preflight_validates_trusted_score_range(self, tmp_path: Path) -> None:
+        from dataclasses import asdict
+
+        from flashgaze.mcp_server import check_invocation
+
+        image = tmp_path / "a.jpg"
+        image.touch()
+        score = asdict(make_score(file=image.name, path=image, score=101))
+        args = {"no_vlm": True, "scored": [score], "trust_scored": True}
+        for name, key in [
+            ("cleanup_workspace_images", "workspace"),
+            ("export_selected_images", "directory"),
+        ]:
+            report = json.loads(check_invocation(name, {key: str(tmp_path), **args}))
+            assert report["code"] == 4 and report["details"]["kind"] == "invalid_arguments"
+
+
 # ── score_images / score_uploaded_images 的 no_downscale 透传（P1-no_downscale-mcp）──
 
 
@@ -907,33 +1239,16 @@ class TestAllMcpToolsExposeMcpKnobs:
             "score_uploaded_images": MCP_KNOBS,
             "export_selected_images": MCP_KNOBS,
             "cleanup_workspace_images": MCP_KNOBS,
+            "restore_workspace_images": frozenset(),
+            "check_invocation": frozenset(),
         }
 
         # 优先从 MCP 注册表取工具，保证「新增 @mcp.tool 自动进入契约校验」；
-        # 注册表 API 异常时退化为显式 import 的五个工具函数。
-        try:
-            tools = {t.name: t.fn for t in mcp._tool_manager.list_tools()}
-        except Exception:  # noqa: BLE001 — 新版模块缺失时回退旧版导入的兜底
-            from flashgaze.mcp_server import (
-                cleanup_workspace_images,
-                export_selected_images,
-                score_images,
-                score_single_image,
-                score_uploaded_images,
-            )
-
-            tools = {
-                "score_images": score_images,
-                "score_single_image": score_single_image,
-                "score_uploaded_images": score_uploaded_images,
-                "export_selected_images": export_selected_images,
-                "cleanup_workspace_images": cleanup_workspace_images,
-            }
-
-        assert tools, "未能从注册表或导入获取任何 MCP 工具"
+        tools = {t.name: t.fn for t in mcp._tool_manager.list_tools()}
+        assert tools.keys() == EXPECTED_PER_TOOL.keys()
 
         for name, fn in tools.items():
-            expected = EXPECTED_PER_TOOL.get(name, MCP_KNOBS)
+            expected = EXPECTED_PER_TOOL[name]
             params = set(inspect.signature(fn).parameters)
             missing = expected - params
             assert not missing, f"工具 {name} 的签名缺少应暴露的 MCP 旋钮: {sorted(missing)}"

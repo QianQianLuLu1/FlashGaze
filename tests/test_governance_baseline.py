@@ -12,7 +12,7 @@ fingerprint 跨机器不稳定字段）后与 ``tests/golden/`` 下的黄金文�
    ``pending_delete`` 真实路径集合重算 ``pending_fingerprint`` 比对报告值）；
 5. ``mcp_responses``  — MCP 工具六字段四态响应（成功 / 失败 code=4 / 护栏拦截
    blocked / 部分失败 partial，mock ``make_scorer`` 注入确定性评分）；
-6. ``mcp_schema``     — ``inspect.signature`` 序列化 5 个 MCP 工具的签名
+6. ``mcp_schema``     — ``inspect.signature`` 序列化 MCP 工具的签名
    （FastMCP JSON Schema 的反射源；契约 CR-2 要求治理前后 diff 为零）。
 
 归一化只在测试内部实现，不进生产包。golden 再生成入口：环境变量
@@ -367,7 +367,7 @@ def test_mcp_responses_snapshot(golden_ws: Path, monkeypatch: pytest.MonkeyPatch
     _golden_compare("mcp_responses.json", content)
 
 
-# ── ⑥ MCP 5 工具 Schema 快照（FastMCP 反射源）───────────
+# ── ⑥ MCP 工具 Schema 快照（FastMCP 反射源）───────────
 
 _MCP_TOOLS = (
     "score_images",
@@ -375,11 +375,13 @@ _MCP_TOOLS = (
     "export_selected_images",
     "score_uploaded_images",
     "cleanup_workspace_images",
+    "restore_workspace_images",
+    "check_invocation",
 )
 
 
 def test_mcp_schema_snapshot() -> None:
-    """inspect.signature 序列化 5 工具签名（形参名/顺序/默认值/注解，CR-2 冻结）。
+    """inspect.signature 序列化工具签名（形参名/顺序/默认值/注解，CR-2 冻结）。
 
     注解因 ``from __future__ import annotations`` 全为字符串字面量，跨 Python
     版本（3.10–3.13）稳定；``repr(default)`` 同样确定。FastMCP 以
@@ -388,6 +390,7 @@ def test_mcp_schema_snapshot() -> None:
     """
     import flashgaze.mcp_server as mcp_mod
 
+    assert {tool.name for tool in mcp_mod.mcp._tool_manager.list_tools()} == set(_MCP_TOOLS)
     schema: dict[str, dict[str, dict[str, str]]] = {}
     for tool in _MCP_TOOLS:
         fn = getattr(mcp_mod, tool)

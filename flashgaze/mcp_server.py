@@ -3,10 +3,11 @@
 将 flashgaze 的图片评分能力暴露为 MCP 工具，供 Claude Code、TRAE、Cursor、
 Codex 等支持 MCP 的 AI Agent 直接调用。
 
-支持三种工作模式：
+支持以下工作模式：
 1. 目录评分模式 — 对指定目录下所有图片评分（递归子目录）
 2. 上传评分模式 — 对 Agent 上传的图片路径列表评分
 3. 工作空间清理模式 — 评分后原地删除低分图（仅限工作空间目录内）
+4. 清单恢复与只读调用预检，契约资源 flashgaze://contract
 
 传输方式：stdio（本地启动，最通用）。
 启动命令：python -m flashgaze.mcp_server
@@ -22,17 +23,27 @@ from typing import Any
 
 from mcp.server.fastmcp import FastMCP
 
+from flashgaze.cli.contract import build_contract
 from flashgaze.core.cleanup import (
     CleanupError,
     _resolve_scored,
+    _validate_trusted_scores,
     classify_and_delete,
     is_within_directory,
+    restore_from_manifest,
 )
 from flashgaze.core.exporter import Exporter
 from flashgaze.core.factory import make_scorer
 from flashgaze.core.pipeline import PreparedBatch, prepare, score_prepared, summary_extras
-from flashgaze.defaults import ENV_MCP_ALLOWED_ROOTS, SUPPORTED_EXTENSIONS
-from flashgaze.models.options import ScoringOptions
+from flashgaze.core.preflight import advice, check_environment, failure
+from flashgaze.defaults import (
+    DEFAULT_EXPORT_DIR,
+    DELETE_MANIFEST_PREFIX,
+    ENV_API_KEY,
+    ENV_MCP_ALLOWED_ROOTS,
+    SUPPORTED_EXTENSIONS,
+)
+from flashgaze.models.options import ENTRY_MCP, ScoringOptions, knobs_for
 from flashgaze.models.schemas import Config, ExitCode, ImageScore
 from flashgaze.utils.config import build_config
 from flashgaze.utils.logging import get_logger
@@ -158,7 +169,11 @@ def _success(
 def _validate_vlm(config: Config) -> str | None:
     """检查 VLM 模式的前置条件。返回错误 JSON 或 None。"""
     if not config.no_vlm and not config.api_key:
-        return _error(int(ExitCode.CONFIG_ERROR), "未配置 FLASHGAZE_API_KEY 环境变量")
+        return _error(
+            int(ExitCode.CONFIG_ERROR),
+            f"未配置 {ENV_API_KEY} 环境变量",
+            details=advice("missing_api_key"),
+        )
     return None
 
 
@@ -218,6 +233,51 @@ def _reject_outside_roots(paths: list[str], roots: list[Path]) -> tuple[list[str
             skipped.append(f"{p} (位于允许扫描根之外)")
             get_logger().warning("MCP: 拒绝允许扫描根之外的路径: %s", p)
     return accepted, skipped
+
+
+def _single_input_error(image_path: str) -> tuple[ExitCode, str] | None:
+    # H-12：边界校验先于存在性检查。
+    p = Path(image_path)
+    roots = _allowed_scan_roots()
+    if not is_within_any(p, roots):
+        get_logger().warning("MCP: 拒绝允许扫描根之外的路径: %s", image_path)
+        return (
+            ExitCode.PARAM_ERROR,
+            (
+                f"image_path {image_path} 位于允许扫描根之外，已拒绝。"
+                f"当前允许扫描根: {', '.join(str(r) for r in roots)}"
+                f"（可用环境变量 {ENV_MCP_ALLOWED_ROOTS} 配置）"
+            ),
+        )
+    if not p.is_file():
+        return ExitCode.NO_IMAGES, f"文件不存在: {image_path}"
+    if p.suffix.lower() not in SUPPORTED_EXTENSIONS:
+        return ExitCode.NO_IMAGES, f"不支持的图片格式: {p.suffix}"
+    return None
+
+
+def _upload_inputs(image_paths: list[str]) -> tuple[list[str], list[str], list[str]]:
+    # H-12：先做允许根包含性过滤，再走格式过滤；越界路径在 stat 前即被拒。
+    roots = _allowed_scan_roots()
+    in_roots, rejected = _reject_outside_roots(image_paths, roots)
+    valid, skipped = _filter_image_files(in_roots)
+    return valid, rejected + skipped, [str(r) for r in roots] if rejected else []
+
+
+def _export_destination(directory: str, dest_dir: str) -> Path:
+    """M2：相对目录以工作区为基准，解析后禁止越界。"""
+    if not dest_dir or not dest_dir.strip():
+        raise ValueError("dest_dir 不能为空")
+    ws = Path(directory).resolve()
+    dest = resolve_within(dest_dir, ws)
+    if not is_within(dest, ws):
+        raise ValueError(f"dest_dir {dest} 位于工作目录 {ws} 之外（路径穿越风险，已拒绝）")
+    return dest
+
+
+def _prepare_export(directory: str, config: Config, dest: Path, move: bool) -> PreparedBatch:
+    # 既要排除配置指定的副本目录和 EXIF 备份，也要排除本次操作的自定义目标目录。
+    return prepare(directory, replace(config, export=True, move=move), extra_exclude=dest)
 
 
 def _build_report(
@@ -372,28 +432,13 @@ def score_single_image(
     Returns:
         JSON 字符串，包含该图的 sharpness/exposure/score 等字段。
     """
-    # H-12：边界校验先于存在性检查，越界路径不做任何文件系统访问
-    p = Path(image_path)
-    roots = _allowed_scan_roots()
-    if not is_within_any(p, roots):
-        get_logger().warning("MCP: 拒绝允许扫描根之外的路径: %s", image_path)
-        return _error(
-            int(ExitCode.PARAM_ERROR),
-            f"image_path {image_path} 位于允许扫描根之外，已拒绝。"
-            f"当前允许扫描根: {', '.join(str(r) for r in roots)}"
-            f"（可用环境变量 {ENV_MCP_ALLOWED_ROOTS} 配置）",
-        )
-
-    if not p.is_file():
-        return _error(int(ExitCode.NO_IMAGES), f"文件不存在: {image_path}")
-
-    if p.suffix.lower() not in SUPPORTED_EXTENSIONS:
-        return _error(int(ExitCode.NO_IMAGES), f"不支持的图片格式: {p.suffix}")
+    if invalid := _single_input_error(image_path):
+        return _error(*invalid)
 
     # 单图模式无 top / threshold / workers / dedup，对应旋钮留空即可
     try:
         config = _config_from(
-            str(p.parent),
+            str(Path(image_path).parent),
             ScoringOptions(
                 no_vlm=no_vlm,
                 enable_composition=enable_composition,
@@ -444,12 +489,14 @@ def export_selected_images(
     enable_portrait: bool | None = None,
     dedup: bool | None = None,
     dedup_threshold: int | None = None,
-    dest_dir: str = "./精选",
+    dest_dir: str = DEFAULT_EXPORT_DIR,
     move: bool = False,
     workers: int | None = None,
     vlm_provider: str | None = None,
     scene: str | None = None,
     no_downscale: bool = False,
+    scored: list[ImageScore] | None = None,
+    trust_scored: bool = False,
 ) -> str:
     """评分后自动将高分图复制或移动到目标目录（同名文件自动追加序号后缀）。
 
@@ -466,6 +513,9 @@ def export_selected_images(
         dedup_threshold: PHash 汉明距离阈值（默认 8，越小越严格）
         dest_dir: 目标目录路径（默认 ./精选；相对路径以 directory 为基准解析，与 CLI --export-dir 一致）
         move: True 移动文件，False 复制文件（默认 False）
+        scored: 可传入 score_images 返回的 images，默认仅复用损坏标记，分数重算。
+        trust_scored: 显式信任预评分时复用有限且位于 [0,100] 的分数，补评新增图片，
+            按当前 top/threshold 重选。来源见 summary.scored_source。
         workers: 并发线程数
         vlm_provider: VLM 提供商（qwen / openai / anthropic / ollama，默认 qwen；所有 provider 走内置 pin-IP 直连层，无需 litellm，litellm 仅可选兜底）
         scene: 场景模式（auto / portrait / landscape / still_life，默认 auto 由 VLM 自行判断）
@@ -479,21 +529,10 @@ def export_selected_images(
     if not Path(directory).is_dir():
         return _error(int(ExitCode.NO_IMAGES), f"目录不存在: {directory}")
 
-    if not dest_dir or not dest_dir.strip():
-        return _error(int(ExitCode.PARAM_ERROR), "dest_dir 不能为空")
-
-    # M2 路径穿越防护：dest_dir 来自不可信 Agent，必须落在 workspace 内。
-    # 越界即硬拒绝（与 "dest_dir 不能为空" 同为参数错误 code=1），杜绝把选中图
-    # 写出 workspace 到任意绝对路径。N-1 契约对齐：相对 dest_dir 以 workspace 为
-    # 基准解析（与 CLI _safe_output_path 同源），服务进程 CWD ≠ workspace 时
-    # 默认 ./精选 也解析到 ws 内并放行。
-    ws = Path(directory).resolve()
-    dest_dir = str(resolve_within(dest_dir, ws))
-    if not is_within(Path(dest_dir), ws):
-        return _error(
-            int(ExitCode.PARAM_ERROR),
-            f"dest_dir {dest_dir} 位于工作目录 {ws} 之外（路径穿越风险，已拒绝）",
-        )
+    try:
+        dest = _export_destination(directory, dest_dir)
+    except ValueError as e:
+        return _error(int(ExitCode.PARAM_ERROR), str(e))
 
     # export / move 属导出域，不进 ScoringOptions，仍由 replace 叠加
     try:
@@ -517,12 +556,8 @@ def export_selected_images(
         )
     except Exception as e:  # noqa: BLE001 — 配置装配兜底：任何异常收敛为错误响应，不向 MCP 框架裸抛
         return _error(int(ExitCode.PARAM_ERROR), f"配置装配失败: {e}")
-    config = replace(base_config, export=True, move=move)
-
-    # C-01：与 cleanup / score_images 对齐，扫描阶段排除导出副本目录与 EXIF 备份
-    # 目录，避免把已导出的 ./精选 副本重新扫描评分、再导出带序号后缀的重复文件，
-    # 并防止备份图污染入选统计。ws 已在 M2 校验处解析（prepare 内 resolve 幂等复用）。
-    batch = prepare(directory, config)
+    batch = _prepare_export(directory, base_config, dest, move)
+    config = batch.config
     images = batch.images
     if not images:
         return _error(int(ExitCode.NO_IMAGES), "目录中无支持格式的图片")
@@ -530,10 +565,13 @@ def export_selected_images(
     if err := _validate_vlm(config):
         return err
 
+    source: dict[str, str] = {}
     try:
-        # A2/A3 治理：评分执行段委托 core.pipeline（异常透传，export 不消费
-        # phase1_stats——评分结果直接进导出链）
-        scored, _, _ = score_prepared(batch)
+        if scored is None:
+            scored, _, _ = score_prepared(batch)
+        else:
+            scored, origin = _resolve_scored(images, scored, config, trust_scored=trust_scored)
+            source["scored_source"] = origin
     except Exception as e:  # noqa: BLE001 — 工具入口兜底：任何异常收敛为错误响应，不向 MCP 框架裸抛
         return _error(int(ExitCode.IMAGE_ERROR), f"评分过程异常: {e}")
 
@@ -542,7 +580,7 @@ def export_selected_images(
 
     try:
         exporter = Exporter(config)
-        exported_count = exporter.export_images(scored, dest_dir)
+        exported_count = exporter.export_images(scored, str(dest))
     except OSError as e:
         return _error(int(ExitCode.EXPORT_ERROR), f"导出失败: {e}")
     except Exception as e:  # noqa: BLE001 — 非 OSError 异常同样收敛为六字段错误响应（MED-2）：
@@ -565,9 +603,10 @@ def export_selected_images(
                 "selected": len(selected),
                 "exported": exported_count,
                 "export_failed": len(exporter.last_failures),
+                **source,
             },
             details={
-                "dest_dir": str(Path(dest_dir).resolve()),
+                "dest_dir": str(dest),
                 "mode": "move" if move else "copy",
                 "failures": exporter.last_failures,
             },
@@ -580,9 +619,10 @@ def export_selected_images(
             "exported": exported_count,
             # 零失败也显式给 0（不是缺失）：Agent 可对两个 status 统一读取同一键
             "export_failed": 0,
+            **source,
         },
         details={
-            "dest_dir": str(Path(dest_dir).resolve()),
+            "dest_dir": str(dest),
             "mode": "move" if move else "copy",
         },
     )
@@ -633,25 +673,22 @@ def score_uploaded_images(
 
     Returns:
         JSON 字符串，包含 summary 和 images 数组。
-        skipped 字段列出允许扫描根之外的路径、不存在的路径或不支持的格式。
+        details.skipped 列出允许扫描根之外的路径、不存在的路径或不支持的格式。
+        路径全部无效时仍返回该列表，code=3。
     """
     if not image_paths:
         return _error(int(ExitCode.PARAM_ERROR), "image_paths 为空，请提供至少一个图片路径")
 
-    # H-12：先做允许根包含性过滤，再走格式过滤；越界路径在 stat 前即被拒
-    roots = _allowed_scan_roots()
-    in_roots, rejected = _reject_outside_roots(image_paths, roots)
-    valid_images, skipped = _filter_image_files(in_roots)
-    skipped = rejected + skipped
+    valid_images, skipped, rejected_roots = _upload_inputs(image_paths)
 
     if not valid_images:
         message = f"无有效图片文件。跳过: {'; '.join(skipped)}"
-        if rejected:
+        if rejected_roots:
             message += (
-                f"。允许扫描根: {', '.join(str(r) for r in roots)}"
+                f"。允许扫描根: {', '.join(rejected_roots)}"
                 f"（可用环境变量 {ENV_MCP_ALLOWED_ROOTS} 配置）"
             )
-        return _error(int(ExitCode.NO_IMAGES), message)
+        return _error(int(ExitCode.NO_IMAGES), message, details={"skipped": skipped})
 
     # 上传模式按显式路径评分（见下方 score_paths），不依赖任何目录扫描，
     # 故 directory 留空。绝不能填首图父目录：那会让人误以为它决定评分范围，
@@ -763,13 +800,13 @@ def cleanup_workspace_images(
         trust_scored: 显式信任复用 scored 中的分数（默认 False）。传入分数须为有限值
             且落在 [0, 100]，任一违反整体拒绝执行（不静默钳制）；实际口径以
             summary.scored_source 透明标注（engine / caller / engine_with_caller_errors）。
-        force: 显式确认开关（默认 False）。实际删除（dry_run=False）时若待删比例
-            超过 95% 且可评分图片数不少于 guard_min_sample（默认 6，
-            `CLEANUP_GUARD_MIN_SAMPLE`，下限钳到 1），护栏会整批拦截、一张不删，
+        force: 显式确认开关（默认 False）。实际删除（dry_run=False）时，评分记录
+            总数（含损坏图）达到 6 条（`CLEANUP_GUARD_MIN_SAMPLE`），且待删数占
+            可评分图片数（不含损坏图）的比例超过 95% 时，护栏整批拦截、一张不删，
             全部候选进入 blocked_files 且 summary.force_required=True；确认无误后须
             **同时**传 force=True 与已核对的清单指纹 confirm_fingerprint 才会真正删除。
         confirm_fingerprint: 待删清单指纹（取自上一次 dry_run 报告的
-            summary.fingerprint）。force=True 时必填：缺失或与当前待删清单不符
+            summary.fingerprint）。实际删除且 force=True 时必填，缺失或与当前待删清单不符
             → status="blocked"，一张不删。两步确认：先 dry_run 核对、后 force 放行。
         recycle: 默认 True，删除的图片同卷移入 workspace 内 .flashgaze_deleted/
             回收站（字节完整可恢复），并逐张落盘 .flashgaze_deleted_*.jsonl 审计
@@ -879,7 +916,7 @@ def cleanup_workspace_images(
             "确认无误后先以 dry_run=True 取 summary.fingerprint 核对待删清单，"
             "再传 force=True 与 confirm_fingerprint 重新执行",
             summary=result["summary"],
-            details=details,
+            details={**details, **advice("force_required")},
             status="blocked",
         )
 
@@ -892,7 +929,7 @@ def cleanup_workspace_images(
             f"请先以 dry_run=True 核对待删清单，再传 force=True 与 "
             f"confirm_fingerprint={result['summary']['fingerprint']} 重新执行",
             summary=result["summary"],
-            details=details,
+            details={**details, **advice("confirm_required")},
             status="blocked",
         )
 
@@ -925,6 +962,176 @@ def cleanup_workspace_images(
     # 零失败也显式给 0（不是缺失）：Agent 可对 success / partial 统一读取同一键（M-13）
     ok_summary["delete_failures"] = 0
     return _success(summary=ok_summary, details=details)
+
+
+def _restore_manifest_path(manifest: str) -> Path:
+    """只接收允许根内的清理审计清单，在读取内容前检查边界与文件类型。"""
+    path = Path(manifest)
+    try:
+        if (
+            path.name.startswith(DELETE_MANIFEST_PREFIX)
+            and path.suffix == ".jsonl"
+            and is_within_any(path, _allowed_scan_roots())
+            and path.absolute() == path.resolve()
+            and path.is_file()
+        ):
+            return path.absolute()
+    except (OSError, RuntimeError, ValueError) as e:
+        raise CleanupError("无法校验删除审计清单路径") from e
+    raise CleanupError(f"请提供 {ENV_MCP_ALLOWED_ROOTS} 允许根内的删除审计清单，禁止使用链接")
+
+
+@mcp.tool()
+def restore_workspace_images(manifest: str, dry_run: bool = True) -> str:
+    """按 cleanup_workspace_images 的 summary.delete_manifest 从回收站恢复图片。
+
+    默认只预览。确认后传 dry_run=False 才移动文件，不覆盖已有文件。清单须在
+    FLASHGAZE_MCP_ALLOWED_ROOTS 允许根内。失败记录见 details.failed。
+    """
+    try:
+        path = _restore_manifest_path(manifest)
+        result = restore_from_manifest(path, dry_run=dry_run, trusted_workspace=path.parent)
+    except CleanupError as e:
+        return _error(int(ExitCode.PARAM_ERROR), str(e), details=advice("invalid_arguments"))
+    except Exception:  # noqa: BLE001 — 与 CLI 一致，清单读取或恢复异常均收敛为 EXPORT_ERROR
+        return _error(int(ExitCode.EXPORT_ERROR), "恢复阶段异常", details=advice("restore_failure"))
+    details = {"restored": result["restored"], "failed": result["failed"]}
+    if result["failed"]:
+        return _error(
+            int(ExitCode.EXPORT_ERROR),
+            "存在未能恢复的记录，请检查 details.failed",
+            summary=result["summary"],
+            details={**details, **advice("restore_failure")},
+            status="partial",
+        )
+    return _success(summary=result["summary"], details=details)
+
+
+@mcp.resource("flashgaze://contract", mime_type="application/json")
+def invocation_contract() -> str:
+    """与 CLI --contract 相同的机器可读调用契约。具体工具入参见 tools/list。"""
+    return Exporter.dump_report_text(build_contract())
+
+
+def _check_scoring(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+    """只做实际工具在评分之前的读操作，复用其参数默认值、路径守卫与配置装配。"""
+    options = ScoringOptions(**{key: args[key] for key in knobs_for(ENTRY_MCP) if key in args})
+    deferred: list[str] = []
+    warnings: list[str] = []
+    if tool == "score_single_image":
+        path = args["image_path"]
+        if invalid := _single_input_error(path):
+            if invalid[0] == ExitCode.NO_IMAGES:
+                return failure(ExitCode.NO_IMAGES, "图片不存在或格式不支持", "no_images")
+            return failure(ExitCode.PARAM_ERROR, "图片路径不在允许根内")
+        config = _config_from(str(Path(path).parent), options)
+        images = [path]
+    elif tool == "score_uploaded_images":
+        if not args["image_paths"]:
+            return failure(ExitCode.PARAM_ERROR, "image_paths 不能为空")
+        images, skipped, _ = _upload_inputs(args["image_paths"])
+        if skipped:
+            warnings.append("skipped")
+        config = _config_from("", options)
+    else:
+        if tool in {"score_images", "cleanup_workspace_images"} and (
+            options.top is not None and options.top < 1
+        ):
+            return failure(ExitCode.PARAM_ERROR, "top 必须 >= 1")
+        directory = (
+            str(Path(args["workspace"]).resolve())
+            if tool == "cleanup_workspace_images"
+            else args["directory"]
+        )
+        if not Path(directory).is_dir():
+            return failure(ExitCode.NO_IMAGES, "目录不存在", "no_images")
+        config = _config_from(directory, options)
+        if tool == "export_selected_images":
+            try:
+                dest = _export_destination(directory, args["dest_dir"])
+            except ValueError:
+                return failure(ExitCode.PARAM_ERROR, "dest_dir 须为工作空间内的非空路径")
+            if dest.exists() and not dest.is_dir():
+                return failure(ExitCode.EXPORT_ERROR, "dest_dir 已存在且不是目录")
+            batch = _prepare_export(directory, config, dest, args["move"])
+            config = batch.config
+            images = batch.images
+        else:
+            images = prepare(directory, config).images
+
+    if tool == "cleanup_workspace_images":
+        if not args["recycle"]:
+            warnings.append("no_recycle")
+        elif not is_within_any(Path(args["workspace"]), _allowed_scan_roots()):
+            # 既有清理允许独立指定工作空间，恢复清单须另满足允许根限制。
+            warnings.append(ENV_MCP_ALLOWED_ROOTS)
+        if not args["dry_run"]:
+            deferred.append("fingerprint" if args["force"] else "force_required")
+    report = check_environment(config, images=images, deferred=deferred, warnings=warnings)
+    if report["code"] != ExitCode.SUCCESS:
+        return report
+    if args.get("trust_scored") and args.get("scored") is not None:
+        try:
+            _validate_trusted_scores(args["scored"])
+        except ValueError:
+            return failure(ExitCode.IMAGE_ERROR, "预评分须为 [0,100] 内的有限分数")
+    if "fingerprint" in deferred and not (args["confirm_fingerprint"] or "").strip():
+        report["status"] = "blocked"
+        report["code"] = int(ExitCode.PARAM_ERROR)
+        report["summary"]["confirm_required"] = True
+        report["message"] = "实际 force 清理前请用 dry_run 核对清单并提供 confirm_fingerprint"
+        report["details"].update(advice("confirm_required"))
+    return report
+
+
+@mcp.tool()
+def check_invocation(tool: str, arguments: dict[str, Any]) -> str:
+    """只读预检指定工具参数、环境和路径，不评分、联网或写文件。
+
+    tool 是目标工具名，arguments 为其参数对象。details.deferred 表示只能在运行时
+    确认的条件。清理预检不会替代 dry_run 或生成放行指纹。
+    """
+    target = mcp._tool_manager.get_tool(tool)
+    if target is None or tool == "check_invocation":
+        return _error(
+            int(ExitCode.PARAM_ERROR), "请选择已注册的业务工具", details=advice("invalid_arguments")
+        )
+    # 复用注册时的 FastMCP 入参模型，绝不调用目标函数。模型默认忽略额外字段，
+    # 预检须指出此类拼写错误，且不能把包含用户数据的 ValidationError 原样返回。
+    metadata = target.fn_metadata
+    model = metadata.arg_model
+    try:
+        if arguments.keys() - model.model_fields.keys():
+            raise ValueError
+        parsed = model.model_validate(metadata.pre_parse_json(arguments))
+        args = parsed.model_dump_one_level()
+    except (TypeError, ValueError):
+        return _error(
+            int(ExitCode.PARAM_ERROR),
+            "参数缺失、未声明或类型错误，请按 tools/list 的 inputSchema 修正",
+            details=advice("invalid_arguments"),
+        )
+    try:
+        if tool == "restore_workspace_images":
+            _restore_manifest_path(args["manifest"])
+            report = check_environment(deferred=["restore_records"])
+        else:
+            report = _check_scoring(tool, args)
+    except CleanupError as e:
+        report = failure(ExitCode.PARAM_ERROR, str(e))
+    except (ValueError, OSError, RuntimeError):
+        report = failure(ExitCode.PARAM_ERROR, "无法校验参数或装配配置", "invalid_config")
+    except Exception:  # noqa: BLE001 — 不回显可能携带原始参数与敏感配置的异常文本
+        report = failure(ExitCode.INTERNAL_ERROR, "预检失败", "internal_error")
+    if report["code"] != ExitCode.SUCCESS:
+        return _error(
+            report["code"],
+            report["message"],
+            summary=report["summary"],
+            details=report["details"],
+            status=report["status"],
+        )
+    return _success(report["summary"], details=report["details"])
 
 
 if __name__ == "__main__":

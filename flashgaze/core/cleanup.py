@@ -52,7 +52,7 @@ import os
 import stat
 import time
 from collections.abc import Iterable
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -554,7 +554,11 @@ def _resolve_scored(
         for img in images:
             resolved = Path(img).resolve()
             if resolved in index:
-                reused.append(index[resolved])
+                # Exporter 用 file 拼接目标路径，导出仅复用分数，不信任文件名及路径。
+                prior = index[resolved]
+                if config.export:
+                    prior = replace(prior, path=img, file=Path(img).name, selected=False)
+                reused.append(prior)
             else:
                 missing.append(img)
 
@@ -691,7 +695,17 @@ def run_cleanup(
     return result
 
 
-def restore_from_manifest(manifest: str | Path, dry_run: bool = False) -> dict[str, Any]:
+def _canonical_descendant(path: Path, root: Path) -> bool:
+    """MCP 清单中只接受指定根下的原始绝对路径，拒绝链接、联接点和路径穿越。"""
+    try:
+        return path.is_relative_to(root) and path != root and path.resolve() == path
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+def restore_from_manifest(
+    manifest: str | Path, dry_run: bool = False, *, trusted_workspace: Path | None = None
+) -> dict[str, Any]:
     """按删除审计清单把回收站文件搬回原路径（删除—审计—恢复闭环）。
 
     每条记录先过安全校验再移动，任一不过即计入 failed、绝不半途而废：
@@ -707,6 +721,8 @@ def restore_from_manifest(manifest: str | Path, dry_run: bool = False) -> dict[s
     Args:
         manifest: 删除审计清单路径（``<ws>/.flashgaze_deleted_<UTC>_<pid>.jsonl``）。
         dry_run: True 时只报告可恢复哪些文件，不实际移动。
+        trusted_workspace: MCP 指定已校验的清单父目录，逐项绑定原路径和回收站路径。
+            CLI 不指定，仍允许从原工作空间以外的位置读取已迁移的审计清单。
 
     Returns:
         结构化 dict：``summary``（manifest / total / restored / pending / failed /
@@ -741,6 +757,20 @@ def restore_from_manifest(manifest: str | Path, dry_run: bool = False) -> dict[s
                 }
             )
             continue
+        if trusted_workspace is not None and (
+            not isinstance(rec, dict)
+            or not isinstance(rec.get("workspace"), str)
+            or not isinstance(rec.get("original_path"), str)
+            or (rec.get("trash_path") is not None and not isinstance(rec["trash_path"], str))
+        ):
+            failed.append(
+                {
+                    "path": None,
+                    "reason": f"清单第 {lineno} 行字段类型错误",
+                    "kind": "malformed_record",
+                }
+            )
+            continue
         original_raw = rec.get("original_path")
         rec_ws_raw = rec.get("workspace")
         trash_raw = rec.get("trash_path")
@@ -755,7 +785,12 @@ def restore_from_manifest(manifest: str | Path, dry_run: bool = False) -> dict[s
             continue
         original = Path(original_raw)
         rec_ws = Path(rec_ws_raw)
-        if not is_within_directory(original, rec_ws):
+        valid_original = (
+            rec_ws == trusted_workspace and _canonical_descendant(original, trusted_workspace)
+            if trusted_workspace is not None
+            else is_within_directory(original, rec_ws)
+        )
+        if not valid_original:
             failed.append(
                 {
                     "path": original_raw,
@@ -773,7 +808,7 @@ def restore_from_manifest(manifest: str | Path, dry_run: bool = False) -> dict[s
                 }
             )
             continue
-        if not trash_raw:
+        if not trash_raw or (trusted_workspace is not None and rec.get("mode") == "unlink"):
             failed.append(
                 {
                     "path": original_raw,
@@ -783,7 +818,13 @@ def restore_from_manifest(manifest: str | Path, dry_run: bool = False) -> dict[s
             )
             continue
         trash = Path(trash_raw)
-        if not is_within_directory(trash, rec_ws / recycle_root_name) or not trash.is_file():
+        recycle_root = rec_ws / recycle_root_name
+        valid_trash = (
+            _canonical_descendant(trash, recycle_root)
+            if trusted_workspace is not None
+            else is_within_directory(trash, recycle_root)
+        )
+        if not valid_trash or not trash.is_file():
             failed.append(
                 {
                     "path": original_raw,

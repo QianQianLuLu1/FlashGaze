@@ -65,7 +65,7 @@ def test_webui_exposes_exactly_webui_knobs() -> None:
     assert exposed == expected
 
 
-# ── A12：MCP 5 工具双向差集（多接检测 + 白名单声明）─────────────
+# ── A12：MCP 工具双向差集（多接检测 + 白名单声明）─────────────
 
 # 作用对象与非评分旋钮的声明式白名单（params - knobs 的合法残差）：
 # 工具各自的作用对象参数（directory/workspace/image_path/image_paths/dest_dir）
@@ -80,7 +80,9 @@ _MCP_TOOL_DECL: dict[str, tuple[set[str], set[str]]] = {
         {"image_path"},
     ),
     "score_uploaded_images": (set(), {"image_paths"}),
-    "export_selected_images": (set(), {"directory", "dest_dir", "move"}),
+    "export_selected_images": (set(), {"directory", "dest_dir", "move", "scored", "trust_scored"}),
+    "restore_workspace_images": (set(knobs_for(ENTRY_MCP)), {"manifest", "dry_run"}),
+    "check_invocation": (set(knobs_for(ENTRY_MCP)), {"tool", "arguments"}),
     "cleanup_workspace_images": (
         set(),
         {
@@ -101,6 +103,8 @@ _MCP_TOOLS_PARAM = (
     ("export_selected_images", "flashgaze.mcp_server", "export_selected_images"),
     ("score_uploaded_images", "flashgaze.mcp_server", "score_uploaded_images"),
     ("cleanup_workspace_images", "flashgaze.mcp_server", "cleanup_workspace_images"),
+    ("restore_workspace_images", "flashgaze.mcp_server", "restore_workspace_images"),
+    ("check_invocation", "flashgaze.mcp_server", "check_invocation"),
 )
 
 

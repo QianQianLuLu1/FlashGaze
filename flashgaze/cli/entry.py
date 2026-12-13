@@ -1,41 +1,49 @@
 """CLI 主入口。
 
 编排 CVEngine / VLMClient / HybridScorer / Exporter / cleanup，映射返回码。
-stdout 只输出 JSON 数据（--json 时），日志一律走 stderr。
+stdout 只输出 JSON 数据（--json 或任务模式），日志一律走 stderr。
 
 子命令：
 - score   ：目录评分（默认，向后兼容 `flashgaze <目录>`）
 - cleanup ：评分后原地删除低分图（默认 --dry-run，显式 --apply 才删除）
+- restore ：按清理审计清单恢复回收站中的文件
+
+首参数 --contract 输出调用契约，--check 只读预检原命令。
 """
 
 from __future__ import annotations
 
 import argparse
+import io
 import logging
 import os
 import sys
 import time
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from flashgaze.cli.parser import CLIParser
-from flashgaze.cli.progress import make_progress_reporter
-from flashgaze.core.cleanup import (
-    CleanupError,
-    restore_from_manifest,
-    run_cleanup,
-)
-from flashgaze.core.cv_engine import BrisqueIntegrityError
 from flashgaze.core.exporter import Exporter, ExportOutcome
-from flashgaze.core.factory import make_scorer
-from flashgaze.core.pipeline import prepare
-from flashgaze.core.vlm_client import sampling_params_for_config
-from flashgaze.defaults import DEFAULT_CSV_OUTPUT, DEFAULT_XLSX_OUTPUT
+from flashgaze.core.preflight import check_environment, failure
+from flashgaze.defaults import DEFAULT_CSV_OUTPUT, DEFAULT_XLSX_OUTPUT, ENV_API_KEY
 from flashgaze.models.schemas import Config, ExitCode, ImageScore
 from flashgaze.utils.atomic_write import atomic_write_text, cleanup_stale_tmp
 from flashgaze.utils.jsonl_log import utc_stamp
 from flashgaze.utils.logging import get_logger, set_verbose
 from flashgaze.utils.paths import is_within_resolved, resolve_within
+
+# 缺基础包时仍须能查询契约和诊断安装情况，不在模块加载时终止 CLI。
+_IMPORT_ERROR: str | None = None
+try:
+    from flashgaze.cli.progress import make_progress_reporter
+    from flashgaze.core.cleanup import CleanupError, restore_from_manifest, run_cleanup
+    from flashgaze.core.cv_engine import BrisqueIntegrityError
+    from flashgaze.core.factory import make_scorer
+    from flashgaze.core.pipeline import prepare
+    from flashgaze.core.vlm_client import sampling_params_for_config
+except ImportError as exc:
+    _IMPORT_ERROR = exc.name or "unknown"
 
 if TYPE_CHECKING:
     # 仅类型检查期导入：piexif 属可选依赖，exif_writer 运行时须 lazy import（见 _cmd_score）
@@ -46,6 +54,10 @@ def main(argv: list[str] | None = None) -> int:
     argv = argv if argv is not None else sys.argv[1:]
     logger = get_logger()
 
+    # 仅识别首参数，保留 score 的隐式目录写法及子命令本身的解析规则。
+    if argv and argv[0] in ("--contract", "--check"):
+        return _inspect(argv, logger)
+
     # 参数解析（兼容垫片在 parser 内：无子命令的旧用法补成 score）
     try:
         clp = CLIParser()
@@ -55,6 +67,8 @@ def main(argv: list[str] | None = None) -> int:
         return ExitCode.PARAM_ERROR if e.code else ExitCode.SUCCESS
 
     set_verbose(getattr(ns, "verbose", False))
+    if _IMPORT_ERROR:
+        return _reject(_missing_dependency(), logger, output_json=ns.output_json)
 
     command = ns.command or "score"
     try:
@@ -80,17 +94,195 @@ def main(argv: list[str] | None = None) -> int:
         return ExitCode.INTERNAL_ERROR
 
 
-def _cmd_score(clp: CLIParser, ns: argparse.Namespace, logger: logging.Logger) -> int:
-    """目录评分（原默认行为，逻辑不变）。"""
+def _reject(error: dict[str, Any], logger: logging.Logger, *, output_json: bool = False) -> int:
+    logger.error(error["message"])
+    if output_json:
+        print(Exporter.dump_report_text(error))
+    return int(error["code"])
+
+
+def _missing_dependency(name: str | None = _IMPORT_ERROR) -> dict[str, Any]:
+    return failure(
+        ExitCode.CONFIG_ERROR, f"无法加载基础依赖 {name or 'unknown'}", "missing_dependency"
+    )
+
+
+def _inspect(argv: list[str], logger: logging.Logger) -> int:
+    """只输出一份 JSON，绝不回显可能含密钥的 argparse 错误或原始异常。"""
     try:
-        config = clp._config_from_ns(ns)
-    except Exception as e:  # noqa: BLE001 — 入口兜底：非 SystemExit 异常统一收敛为 CONFIG_ERROR（FIX #12-2）
-        # FIX(#12-2): 配置装配（build_config 及范围校验外的逻辑）若抛非 SystemExit
-        # 异常，原会冒泡为裸 traceback + exit 1；统一收敛为 CONFIG_ERROR 并保留日志。
-        # （参数错误经 sys.exit(2) 抛 SystemExit，由 main 的 except SystemExit 映射为
-        #  PARAM_ERROR，不在此捕获，避免重复处理。）
-        logger.error("配置装配失败: %s", e)
+        if argv == ["--contract"]:
+            from flashgaze.cli.contract import build_contract
+
+            report = build_contract()
+        elif argv[0] == "--contract":
+            report = failure(ExitCode.PARAM_ERROR, "--contract 不接受其他参数")
+        elif len(argv) == 1:
+            report = check_environment()
+        else:
+            report = _check_arguments(argv[1:], logger)
+    except SystemExit as exc:
+        report = (
+            failure(ExitCode.PARAM_ERROR, "参数无效，请按 --contract 校验参数")
+            if exc.code
+            else check_environment()
+        )
+    except ImportError as exc:
+        report = _missing_dependency(exc.name)
+    except Exception:  # noqa: BLE001 — CLI 兜底，禁止把含敏感输入的异常带入检查报告
+        report = failure(ExitCode.INTERNAL_ERROR, "调用契约或预检异常", "internal_error")
+    print(Exporter.dump_report_text(report))
+    return int(report.get("code", ExitCode.SUCCESS))
+
+
+def _check_arguments(argv: list[str], logger: logging.Logger) -> dict[str, Any]:
+    # get_logger 的 handler 在导入时已绑定 stderr。仅重定向流仍会回显原始
+    # 文件名与配置值。预检只保留告警标记，无论解析是否成功都恢复正常日志。
+    warned = False
+
+    def capture_warning(record: logging.LogRecord) -> bool:
+        nonlocal warned
+        if record.levelno == logging.WARNING:
+            warned = True
+        return False
+
+    logger.addFilter(capture_warning)
+    try:
+        # argparse 自行打印 --help / --version 或含原始参数的错误并退出。
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            clp = CLIParser()
+            ns = clp.parse_namespace(argv)
+            report = _check_command(clp, ns, logger)
+    finally:
+        logger.removeFilter(capture_warning)
+    if warned:
+        report["details"].setdefault("warnings", []).append("configuration")
+    return report
+
+
+def _check_command(
+    clp: CLIParser, ns: argparse.Namespace, logger: logging.Logger
+) -> dict[str, Any]:
+    if _IMPORT_ERROR:
+        return _missing_dependency()
+    if ns.command == "restore":
+        try:
+            result = restore_from_manifest(ns.manifest, dry_run=True)
+        except CleanupError:
+            return failure(ExitCode.PARAM_ERROR, "删除审计清单不存在")
+        except Exception:  # noqa: BLE001 — 与 _cmd_restore 同一错误码，报告中不包含清单数据
+            return failure(ExitCode.EXPORT_ERROR, "无法读取删除审计清单", "restore_failure")
+        if result["failed"]:
+            return failure(ExitCode.EXPORT_ERROR, "审计清单包含不可恢复项", "restore_failure")
+        return check_environment()
+
+    db: Path | None = None
+    deferred = []
+    if ns.command == "score":
+        task = next((t for t in (ns.task, ns.task_status, ns.task_result) if t is not None), None)
+        if task is not None:
+            from flashgaze.core.score_task import TaskConflict, task_database
+
+            try:
+                db = task_database(ns.directory, task, query=ns.task is None)
+            except TaskConflict as exc:
+                return failure(ExitCode.PARAM_ERROR, str(exc))
+            except OSError:
+                return failure(ExitCode.EXPORT_ERROR, "无法检查任务路径", "invalid_config")
+            deferred.append("task_state")
+            if ns.task is None:
+                return check_environment(deferred=deferred)
+
+    try:
+        config = clp._config_from_ns(ns, read_stdin=False)
+    except Exception:  # noqa: BLE001 — 与真实命令的配置装配错误映射一致
+        return failure(ExitCode.CONFIG_ERROR, "配置装配失败", "invalid_config")
+    if ns.api_key_file == "-":
+        deferred.append("api_key_stdin")
+    if ns.command == "cleanup":
+        if error := _cleanup_guard(ns, config, logger, defer_key=ns.api_key_file == "-"):
+            return error
+        if ns.apply:
+            deferred.append("fingerprint" if ns.force else "force_required")
+    elif db is not None:
+        # 已完成任务与只待发布报告的任务无需密钥，实际续跑由写锁内校验决定。
+        if db.exists():
+            return check_environment(config, deferred=deferred, check_vlm=False)
+    elif error := _score_guard(ns, config, logger):
+        return error
+    images = prepare(ns.directory, config).images
+    if images and db is not None and ns.task_retry_uncertain is not None:
+        return failure(ExitCode.PARAM_ERROR, "新任务没有待确认单元")
+    return check_environment(
+        config,
+        images=images,
+        deferred=deferred,
+        cli_outputs=ns.command == "score" and db is None,
+    )
+
+
+def _cmd_task(ns: argparse.Namespace, logger: logging.Logger, config: Config | None = None) -> int:
+    """任务协议独立处理输出和退出码，普通评分无需导入任务存储。"""
+    import sqlite3
+
+    from flashgaze.core.score_task import (
+        NoTaskImages,
+        TaskConfigError,
+        TaskConflict,
+        TaskScoringError,
+        read_task,
+        run_task,
+    )
+
+    try:
+        if config is None:
+            result = ns.task_result is not None
+            task = ns.task_result if result else ns.task_status
+            report = read_task(ns.directory, task, result=result)
+        else:
+            reporter = make_progress_reporter(verbose=bool(ns.verbose))
+            try:
+                report = run_task(
+                    config,
+                    ns.task,
+                    budget=ns.task_budget,
+                    retry_uncertain=ns.task_retry_uncertain,
+                    progress_callback=reporter.update,
+                )
+            finally:
+                reporter.close()
+        print(Exporter.dump_report_text(report))
+    except TaskConflict as e:
+        logger.error("任务请求无效: %s", e)
+        return ExitCode.PARAM_ERROR
+    except TaskConfigError as e:
+        logger.error("任务配置失败: %s", e)
         return ExitCode.CONFIG_ERROR
+    except NoTaskImages as e:
+        logger.error("任务无支持图片: %s", e)
+        return ExitCode.NO_IMAGES
+    except BrisqueIntegrityError as e:
+        logger.error("模型完整性校验失败: %s", e)
+        return ExitCode.IMAGE_ERROR
+    except TaskScoringError as e:
+        logger.error("任务评分失败: %s", e)
+        return ExitCode.IMAGE_ERROR
+    except (OSError, sqlite3.Error) as e:
+        logger.error("任务读写失败: %s", e)
+        return ExitCode.EXPORT_ERROR
+    return ExitCode.SUCCESS
+
+
+def _missing_api_key() -> dict[str, Any]:
+    return failure(
+        ExitCode.CONFIG_ERROR,
+        f"未配置 API Key，请设置 {ENV_API_KEY} 或传 --api-key",
+        "missing_api_key",
+    )
+
+
+def _score_guard(
+    ns: argparse.Namespace, config: Config, logger: logging.Logger
+) -> dict[str, Any] | None:
     # 输出路径未搭配对应开关 → 硬拒绝：三个落盘分支的启用条件只看开关字段
     # （output_json/output_csv/output_xlsx，见下方落盘点），路径旗标单独存在时
     # 本会静默丢弃并以退出码 0 结束——Agent 按退出码去读结果文件只会得到次生的
@@ -99,29 +291,35 @@ def _cmd_score(clp: CLIParser, ns: argparse.Namespace, logger: logging.Logger) -
     # 只给路径不给开关同样拦截，配置文件/CLI 启用开关则不误伤。放在扫描/评分
     # 之前：零 VLM 费用、零算力消耗（与 LOW-1 / H-2 同纪律）。
     if config.output_path and not config.output_json:
-        logger.error("--output 需搭配 --json（仅提供路径不会启用 JSON 输出）；已中止，未进行评分")
-        return ExitCode.PARAM_ERROR
-    if config.csv_output_path and not config.output_csv:
-        logger.error("--csv-output 需搭配 --csv（仅提供路径不会启用 CSV 输出）；已中止，未进行评分")
-        return ExitCode.PARAM_ERROR
-    if config.xlsx_output_path and not config.output_xlsx:
-        logger.error(
-            "--xlsx-output 需搭配 --xlsx（仅提供路径不会启用 .xlsx 输出）；已中止，未进行评分"
+        return failure(
+            ExitCode.PARAM_ERROR,
+            "--output 需搭配 --json（仅提供路径不会启用 JSON 输出）；已中止，未进行评分",
         )
-        return ExitCode.PARAM_ERROR
+    if config.csv_output_path and not config.output_csv:
+        return failure(
+            ExitCode.PARAM_ERROR,
+            "--csv-output 需搭配 --csv（仅提供路径不会启用 CSV 输出）；已中止，未进行评分",
+        )
+    if config.xlsx_output_path and not config.output_xlsx:
+        return failure(
+            ExitCode.PARAM_ERROR,
+            "--xlsx-output 需搭配 --xlsx（仅提供路径不会启用 .xlsx 输出）；已中止，未进行评分",
+        )
     # M-07：--move / --export-dir 单独给出（未开 --export）时导出分支根本不进入，
     # 两参数静默无效、exit 0——按「已移动」做的后续清理会误删源文件。判定源与
     # 导出 gate（if config.export:）同源：move 看 effective Config（配置文件来源
     # 同样覆盖）；export_dir 的有效值恒被默认填充，显式提供与否只能看原始
     # 命名空间（配置文件来源的 export_dir 不在本校验范围，属已知缺口）。
     if config.move and not config.export:
-        logger.error(
-            "--move 需搭配 --export（单独提供不会启用导出，源文件不会被移动）；已中止，未进行评分"
+        return failure(
+            ExitCode.PARAM_ERROR,
+            "--move 需搭配 --export（单独提供不会启用导出，源文件不会被移动）；已中止，未进行评分",
         )
-        return ExitCode.PARAM_ERROR
     if getattr(ns, "export_dir", None) is not None and not config.export:
-        logger.error("--export-dir 需搭配 --export（仅提供目录不会启用导出）；已中止，未进行评分")
-        return ExitCode.PARAM_ERROR
+        return failure(
+            ExitCode.PARAM_ERROR,
+            "--export-dir 需搭配 --export（仅提供目录不会启用导出）；已中止，未进行评分",
+        )
     # LOW-1: 全部输出路径的越界校验前置到评分之前——原先 export/csv/xlsx/json 的
     # 硬拒绝发生在 score_paths 之后，一次完整评分（VLM 费用 + 数分钟算力）白跑
     # 才报参数错误。越界在消耗任何资源前即以 PARAM_ERROR 退出。
@@ -132,11 +330,31 @@ def _cmd_score(clp: CLIParser, ns: argparse.Namespace, logger: logging.Logger) -
     # 与 cleanup 的 --force 护栏同语义。放在扫描/评分之前：与 LOW-1 同构，在消耗任何
     # 算力（VLM 费用 + 数分钟评分）之前先拒错，且绝不构造 ExifWriter（一张都不落笔）。
     if config.exif and not config.exif_backup and not getattr(ns, "force", False):
-        logger.error(
+        return failure(
+            ExitCode.PARAM_ERROR,
             "--exif --no-exif-backup 将原地改写原图且不留 .flashgaze_backup 回滚点；"
-            "确认后请加 --force 显式放行，或去掉 --no-exif-backup 保留备份"
+            "确认后请加 --force 显式放行，或去掉 --no-exif-backup 保留备份",
         )
-        return ExitCode.PARAM_ERROR
+    return None
+
+
+def _cmd_score(clp: CLIParser, ns: argparse.Namespace, logger: logging.Logger) -> int:
+    """目录评分。查询已保存的任务时不装配评分配置或读取密钥。"""
+    if ns.task_status is not None or ns.task_result is not None:
+        return _cmd_task(ns, logger)
+    try:
+        config = clp._config_from_ns(ns)
+    except Exception as e:  # noqa: BLE001 — 入口兜底：非 SystemExit 异常统一收敛为 CONFIG_ERROR（FIX #12-2）
+        # FIX(#12-2): 配置装配（build_config 及范围校验外的逻辑）若抛非 SystemExit
+        # 异常，原会冒泡为裸 traceback + exit 1；统一收敛为 CONFIG_ERROR 并保留日志。
+        # （参数错误经 sys.exit(2) 抛 SystemExit，由 main 的 except SystemExit 映射为
+        #  PARAM_ERROR，不在此捕获，避免重复处理。）
+        logger.error("配置装配失败: %s", e)
+        return ExitCode.CONFIG_ERROR
+    if ns.task is not None:
+        return _cmd_task(ns, logger, config)
+    if error := _score_guard(ns, config, logger):
+        return _reject(error, logger)
 
     _cleanup_output_tmp(config, logger)
 
@@ -156,8 +374,7 @@ def _cmd_score(clp: CLIParser, ns: argparse.Namespace, logger: logging.Logger) -
 
     # VLM 前置校验：未禁用 VLM 且缺 key 直接退出
     if not config.no_vlm and not config.api_key:
-        logger.error("未配置 API Key，请设置 FLASHGAZE_API_KEY 或传 --api-key")
-        return ExitCode.CONFIG_ERROR
+        return _reject(_missing_api_key(), logger, output_json=ns.output_json)
 
     # 评分（复用已缓存的图片列表；进度展示三档：终端进度条 / verbose 日志行 / 静默）
     # H-8：make_scorer 必须与 score_paths 同处一个收敛块——CVEngine.__init__ 在
@@ -342,22 +559,18 @@ def _cmd_score(clp: CLIParser, ns: argparse.Namespace, logger: logging.Logger) -
     return ExitCode.SUCCESS
 
 
-def _cmd_cleanup(clp: CLIParser, ns: argparse.Namespace, logger: logging.Logger) -> int:
-    """工作空间清理：评分后原地删除低分图（默认 dry_run）。"""
-    try:
-        config = clp._config_from_ns(ns)
-    except Exception as e:  # noqa: BLE001 — 入口兜底：配置装配异常统一收敛为 CONFIG_ERROR（FIX #12-2）
-        # FIX(#12-2): 同 _cmd_score，配置装配异常统一收敛为 CONFIG_ERROR。
-        logger.error("配置装配失败: %s", e)
-        return ExitCode.CONFIG_ERROR
-
+def _cleanup_guard(
+    ns: argparse.Namespace, config: Config, logger: logging.Logger, *, defer_key: bool = False
+) -> dict[str, Any] | None:
     # cleanup 报告落盘的启用条件以命名空间为源（与 _render_cleanup_report 逐字
     # 一致）：--output 单独存在时报告会被静默丢弃、退出码由删除结果决定，Agent
     # 无法感知报告从未产出。在 run_cleanup 之前拒绝，零评分算力、零删除副作用
     # （与下方 LOW-1(cleanup) / H-2 同纪律；不基于 config 判定的原因见下）。
     if getattr(ns, "output_path", None) and not getattr(ns, "output_json", False):
-        logger.error("--output 需搭配 --json（cleanup 报告仅在 --json 下落盘）；已中止，未执行清理")
-        return ExitCode.PARAM_ERROR
+        return failure(
+            ExitCode.PARAM_ERROR,
+            "--output 需搭配 --json（cleanup 报告仅在 --json 下落盘）；已中止，未执行清理",
+        )
 
     # LOW-1(cleanup): 报告输出路径越界校验前置到 run_cleanup 之前——原校验只在
     # _render_cleanup_report 内部，评分（VLM 费用/数分钟算力）乃至 --apply 实删
@@ -376,43 +589,54 @@ def _cmd_cleanup(clp: CLIParser, ns: argparse.Namespace, logger: logging.Logger)
 
     # top>=1 护栏：禁止 0 或负值清空整个工作空间（CONFIG_ERROR/PARAM_ERROR 约定）
     if config.top < 1:
-        logger.error("top 必须 >= 1，禁止传 0（会清空整个工作空间）")
-        return ExitCode.PARAM_ERROR
+        return failure(ExitCode.PARAM_ERROR, "top 必须 >= 1，禁止传 0（会清空整个工作空间）")
 
     # VLM 前置校验：未禁用 VLM 且缺 key 直接退出
-    if not config.no_vlm and not config.api_key:
-        logger.error("未配置 API Key，请设置 FLASHGAZE_API_KEY 或传 --api-key")
-        return ExitCode.CONFIG_ERROR
-
-    dry_run = not ns.apply
-    # FIX(#sec-threshold): 95% 删除护栏的显式确认开关。force 是"本次动作确认"而非
-    # 评分旋钮，故不进 Config，只从命名空间逐层透传。
-    force = bool(getattr(ns, "force", False))
-    confirm_fingerprint = getattr(ns, "confirm_fingerprint", None)
-    no_recycle = bool(getattr(ns, "no_recycle", False))
+    if not config.no_vlm and not config.api_key and not defer_key:
+        return _missing_api_key()
 
     # 不可逆删除防护（两步确认）：--force 必须与「已人工核对过的 dry_run 清单指纹」
     # 同行，--no-recycle（无回收站 = 无回滚点）同样属危险操作。与 H-2
     # （--exif --no-exif-backup 须 --force）同款纪律：**在评分之前先拒错**，
     # 不在必然被拦截的输入上白烧评分算力（VLM 费用 + 数分钟）。
-    if force and not confirm_fingerprint:
-        logger.error(
+    if ns.force and not ns.confirm_fingerprint:
+        return failure(
+            ExitCode.PARAM_ERROR,
             "--force 必须配合 --confirm-fingerprint <指纹>：请先执行 dry_run 核对待删清单，"
-            "再从报告 summary.fingerprint 取指纹回填"
+            "再从报告 summary.fingerprint 取指纹回填",
+            "confirm_required",
         )
-        return ExitCode.PARAM_ERROR
-    if no_recycle and not force:
-        logger.error("--no-recycle 直接删除且不进回收站（无回滚点），须配合 --force 显式确认")
-        return ExitCode.PARAM_ERROR
+    if ns.no_recycle and not ns.force:
+        return failure(
+            ExitCode.PARAM_ERROR,
+            "--no-recycle 直接删除且不进回收站（无回滚点），须配合 --force 显式确认",
+            "force_required",
+        )
+    return None
 
+
+def _cmd_cleanup(clp: CLIParser, ns: argparse.Namespace, logger: logging.Logger) -> int:
+    """工作空间清理：评分后原地删除低分图（默认 dry_run）。"""
+    try:
+        config = clp._config_from_ns(ns)
+    except Exception as e:  # noqa: BLE001 — 入口兜底：配置装配异常统一收敛为 CONFIG_ERROR（FIX #12-2）
+        # FIX(#12-2): 同 _cmd_score，配置装配异常统一收敛为 CONFIG_ERROR。
+        logger.error("配置装配失败: %s", e)
+        return ExitCode.CONFIG_ERROR
+    if error := _cleanup_guard(ns, config, logger):
+        return _reject(
+            error, logger, output_json=ns.output_json and error["code"] == ExitCode.CONFIG_ERROR
+        )
+
+    dry_run = not ns.apply
     try:
         result = run_cleanup(
             ns.directory,
             config,
             dry_run=dry_run,
-            force=force,
-            recycle=not no_recycle,
-            confirm_fingerprint=confirm_fingerprint,
+            force=ns.force,
+            recycle=not ns.no_recycle,
+            confirm_fingerprint=ns.confirm_fingerprint,
         )
     except CleanupError as e:
         logger.error(str(e))
@@ -474,12 +698,25 @@ def _cmd_restore(clp: CLIParser, ns: argparse.Namespace, logger: logging.Logger)
     try:
         result = restore_from_manifest(ns.manifest, dry_run=bool(getattr(ns, "dry_run", False)))
     except CleanupError as e:
-        logger.error(str(e))
-        return ExitCode.PARAM_ERROR
+        return _reject(failure(ExitCode.PARAM_ERROR, str(e)), logger, output_json=ns.output_json)
     except Exception as e:  # noqa: BLE001 — 入口兜底：恢复阶段异常统一收敛为 EXPORT_ERROR
         logger.error("恢复阶段异常: %s", e)
+        if ns.output_json:
+            error = failure(ExitCode.EXPORT_ERROR, "恢复阶段异常", "restore_failure")
+            print(Exporter.dump_report_text(error))
         return ExitCode.EXPORT_ERROR
 
+    if ns.output_json:
+        print(Exporter.dump_report_text(result))
+    else:
+        _print_restore_report(result)
+    if result["failed"]:
+        logger.error("存在 %d 条未能恢复的记录，详见上方清单", result["summary"]["failed"])
+        return ExitCode.EXPORT_ERROR
+    return ExitCode.SUCCESS
+
+
+def _print_restore_report(result: dict[str, Any]) -> None:
     s = result["summary"]
     dry_run = s["mode"] == "dry_run"
     mode_label = "试运行（不移动）" if dry_run else "实际恢复"
@@ -495,12 +732,6 @@ def _cmd_restore(clp: CLIParser, ns: argparse.Namespace, logger: logging.Logger)
         print(f"  → {r['original_path']}")
     for f in result["failed"]:
         print(f"  ✗ {f['path']} ({f['reason']})")
-
-    if result["failed"]:
-        # 失败明细已逐条打印（kind 结构化），退出码让脚本/Agent 程序化感知部分失败
-        logger.error("存在 %d 条未能恢复的记录，详见上方清单", s["failed"])
-        return ExitCode.EXPORT_ERROR
-    return ExitCode.SUCCESS
 
 
 def _render_cleanup_report(result: dict[str, Any], ns: argparse.Namespace, dry_run: bool) -> None:
