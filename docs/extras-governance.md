@@ -7,7 +7,7 @@
 
 主 CI 的 `test` 门禁（`fail_under=80`）只 `omit` 依赖重型/可选包的 **3 个模块**（`core.xlsx_exporter`、`core.deduplicator`、`core.portrait_engine`）；`mcp_server`、`webui/app`（含 `exif_writer`）自 2026-09 起随主矩阵加装 `mcp,gui,exif,heic` 轻量 extras 纳入主门禁（M-12 修复；缺依赖时对应测试跳过、门禁失真，实测仅装 `mcp` 时总覆盖率 79.31% 不达标，故其运行依赖一并进主矩阵）。这 3 个重依赖模块由 `extras` job **硬门槛**强制：`.coveragerc-extras` `fail_under=50` 总下限 + `ci.yml` 逐模块下限，覆盖率不达标**阻塞合并**。
 
-这套硬门槛保障了主流程交付效率，但历史教训是：`extras` job 曾长期「只报告不设门」（`continue-on-error` 吞掉一切失败），可选模块的覆盖率下滑被静默忽略。因此在本门槛之上叠加**旁路定时治理流水线**，实现「看得见、可告警、能升级、会自愈」。
+`extras` 与 `extras-health` 的 pytest 步骤允许失败，须从 JUnit 核对用例结果。两者排除 `golden_cv`，保留签名和轻量对照。主矩阵中 Python 3.12 的三个系统同时安装 HEIC 和 XLSX 依赖，负责两轮完整快照，详见 [CI #43–#46 复核](agent-context/fixes.md)。
 
 ## 2. 三道防线总览
 
@@ -150,7 +150,7 @@ nightly 采集 → extras_health.py 判定
 
 ### 5.2 开发者日常规范
 
-- **改可选模块必跑 extras 本地校验**：`pip install -e ".[cv-enhanced,dedup,vlm-multi,gui,exif,xlsx,portrait]" && pip install "mcp>=1.2.0,<2.0.0" && pytest tests/ -v --cov=flashgaze --cov-config=.coveragerc-extras`。
+- **改可选模块时运行 extras 本地校验** `pip install -e ".[cv-enhanced,dedup,vlm-multi,gui,exif,xlsx,portrait,mcp]" -r requirements-dev.txt && python -m pytest tests/ -v -m "not e2e and not golden_cv" --cov=flashgaze --cov-config=.coveragerc-extras`。
 - **关注每周摘要 Issue**：趋势下滑或新增告警时优先处理，避免在 R4 临界后被锁阻塞。
 - **dependabot / 升级后**：重型依赖（gradio、mcp、face_recognition）版本变动可能拉低覆盖率或引入失败，留意 `extras-health` Issue。
 - **被锁阻塞时**：不要手动删除 `.github/extras-strict.lock`（会被下一轮 nightly 重写），而是修复可选模块质量使其回到 R5 恢复条件，等待自动清锁（最长一个 nightly 周期）。
@@ -159,9 +159,9 @@ nightly 采集 → extras_health.py 判定
 ### 5.3 维护成本与边界
 
 - 定时任务仅 nightly（1 次）+ 每周一（1 次），双腿（ubuntu/macos × py3.12）runner 占用极低，不影响日常 PR 时长。
-- `tools/extras_health.py` 纯标准库、无新依赖，逻辑与 I/O 分离，可本地单测（`pytest tools/` 或手动构造 coverage.xml/junit.xml 验证 `evaluate`）。
+- 在本地用 `python -m pytest tests/test_extras_health_rules.py` 检查 `tools/extras_health.py` 的判定和退出码。
 - 阈值参数集中在 `DEFAULT_CONFIG`，调参无需改工作流；如需更激进/宽松，改常量或传 `--config` 即可。
-- **blast radius（M-12 修复后）**：主 `test` 门禁 `fail_under=80` 数值不变，但 omit 从 5 模块收窄为 3 个（`mcp_server`/`webui.app` 已纳入主门禁，主矩阵加装 `mcp,gui,exif,heic` 轻量 extras 使其测试真实执行）；`extras` job 默认即阻塞（`.coveragerc-extras` `fail_under=50` + `ci.yml` 逐模块下限），sentinel 锁仅在锁存在时把总下限加严到 60。`tools/extras_health.py`、`extras-health.yml`、codecov flags 结构零触碰；extras 配置的 source 仍为 5 模块（`MODULES` 依赖）。契约由 `tests/test_coverage_gate_contract.py` 锁定。
+- 主矩阵、extras 覆盖率下限、锁定时的加严规则和快照分流由 `tests/test_coverage_gate_contract.py` 核对。
 
 ## 6. 故障排查
 

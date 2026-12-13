@@ -1,23 +1,20 @@
 """重复冗余代码治理的锚点计数报告工具（CI advisory，非硬门禁）。
 
-对方案《FlashGaze_重复冗余代码治理可行性分析与实施方案.md》附录 A 的锚点做
-可复现计数，供治理前后对比（P0 记录治理前值，各阶段闸门复跑对照）。
-
 计数口径：
 - 扫描范围：``flashgaze/`` + ``tests/`` + ``benchmarks/``（tools/ 排除——本工具
-  自身会引入 ``json.dumps`` 等锚点干扰；方案 §1.2 锚点实测即生产+测试口径）。
+  自身会引入 ``json.dumps`` 等锚点干扰）。
 - AST 锚点（结构级，抗重命名漂移）：``ScoringOptions(``、``_error(`` 首参魔数
   vs ``int(ExitCode.*)``、``.resolve()``、``json.dumps(``、``CVResult(sharpness=0.0``、
   ``PortraitResult(face_count=0)``。
-- 语义实现数：入选算法实现（``_mark_selected`` / ``_reselect`` 函数体是否仅剩
-  委托）、JSONL 追加写实现（函数内同时出现 ``open(..., "a")`` 与 ``json.dumps``）。
+- 语义实现数：``mark_selected`` 及未委托的 ``_mark_selected`` / ``_reselect``，
+  JSONL 追加写实现（函数内同时出现 ``open(..., "a")`` 与 ``json.dumps``）。
 - 文本锚点：``noqa: BLE001``。
 - 归一化滑动窗口：去注释、去空行、去缩进后按 8 / 12 行窗口做跨文件精确匹配，
   相邻窗口（同文件对、起点差 < 窗口长）合并为一组。
 
-退出码恒 0（advisory：数值只进报告与日志，不阻塞合入）；输出 JSON 到
+统计值仅供观察；扫描或写入失败时退出码非零。输出 JSON 到
 ``--json`` 指定路径（默认 ``_dup_anchors.json``，gitignore 前缀 ``_``）与
-stdout 人读表格（附录 A 对照形态）。
+stdout 人读表格。
 
 注意（AGENTS.md §3.8）：本文件**不加 shebang**——lint job 跑 ubuntu，
 ``EXE001`` 在 NTFS 恒不可见，CI 侧会误报。
@@ -31,7 +28,7 @@ import json
 import re
 import sys
 from collections import defaultdict
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -63,9 +60,12 @@ def _iter_py_files() -> list[Path]:
     files: list[Path] = []
     for top in SCAN_DIRS:
         base = REPO_ROOT / top
-        if not base.exists():
-            continue
-        files.extend(p for p in base.rglob("*.py") if "__pycache__" not in p.parts)
+        if not base.is_dir():
+            raise FileNotFoundError(f"缺少扫描目录：{base}")
+        sources = [p for p in base.rglob("*.py") if "__pycache__" not in p.parts]
+        if not sources:
+            raise ValueError(f"扫描目录没有 Python 源文件：{base}")
+        files.extend(sources)
     return sorted(files)
 
 
@@ -138,11 +138,12 @@ def _is_portrait_placeholder(node: ast.Call) -> bool:
 
 
 def _function_is_thin_delegate(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
-    """函数体是否仅剩委托（≤4 条语句且无 if/for/while 复合逻辑）。"""
-    body = node.body
-    if len(body) > 4:
+    """忽略文档字符串后，只接受直接调用或返回 mark_selected。"""
+    body = node.body[1:] if ast.get_docstring(node) is not None else node.body
+    if len(body) != 1 or not isinstance(body[0], (ast.Expr, ast.Return)):
         return False
-    return not any(isinstance(stmt, (ast.If, ast.For, ast.While, ast.Try)) for stmt in body)
+    value = body[0].value
+    return isinstance(value, ast.Call) and _call_name(value) == "mark_selected"
 
 
 def _functions_with_jsonl_append(tree: ast.Module) -> list[str]:
@@ -158,12 +159,16 @@ def _functions_with_jsonl_append(tree: ast.Module) -> list[str]:
                 name = _call_name(inner)
                 if name == "json.dumps":
                     has_dumps = True
-                if name in ("open", ".open") or name.endswith(".open"):
-                    mode = inner.args[0] if inner.args else None
+                if name == "open" or name.endswith(".open"):
+                    # open(path, mode) 与 path.open(mode) 的模式位置不同。
+                    index = 1 if name == "open" else 0
+                    mode = _keyword_value(inner, "mode")
+                    if mode is None and len(inner.args) > index:
+                        mode = inner.args[index]
                     if (
                         isinstance(mode, ast.Constant)
                         and isinstance(mode.value, str)
-                        and "a" in mode.value
+                        and mode.value.strip("bt+") == "a"
                     ):
                         has_append = True
         if has_append and has_dumps:
@@ -171,10 +176,9 @@ def _functions_with_jsonl_append(tree: ast.Module) -> list[str]:
     return results
 
 
-def count_file(py: Path) -> dict[str, int]:
-    """单文件 AST + 文本锚点计数。"""
-    text = py.read_text(encoding="utf-8")
-    tree = ast.parse(text, filename=str(py))
+def _count_file(tree: ast.Module, text: str) -> tuple[dict[str, int], int]:
+    """向汇总层单独返回实现数，保持 per_file 既有字段不变。"""
+    implementations = 0
     counts: dict[str, int] = {
         "scoring_options_calls": 0,
         "error_magic_calls": 0,
@@ -205,16 +209,20 @@ def count_file(py: Path) -> dict[str, int]:
             if _is_portrait_placeholder(node):
                 counts["portrait_placeholders"] += 1
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            if node.name in ("_mark_selected", "_reselect") and _function_is_thin_delegate(node):
-                counts["selection_delegates"] += 1
+            if node.name == "mark_selected":
+                implementations += 1
+            elif node.name in ("_mark_selected", "_reselect"):
+                if _function_is_thin_delegate(node):
+                    counts["selection_delegates"] += 1
+                else:
+                    implementations += 1
     counts["jsonl_impls"] = len(_functions_with_jsonl_append(tree))
     counts["ble001_noql_comments"] = len(re.findall(r"noqa: BLE001", text))
-    return counts
+    return counts, implementations
 
 
-def _normalized_lines(py: Path) -> list[str]:
+def _normalized_lines(text: str) -> list[str]:
     """归一化行序列：去注释、去空行、strip 缩进。"""
-    text = py.read_text(encoding="utf-8")
     lines: list[str] = []
     for raw in text.splitlines():
         stripped = raw.strip()
@@ -224,12 +232,11 @@ def _normalized_lines(py: Path) -> list[str]:
     return lines
 
 
-def cross_file_dup_groups(window: int) -> int:
+def cross_file_dup_groups(window: int, by_file: dict[Path, list[str]]) -> int:
     """归一化 ``window`` 行窗口的跨文件精确重复组数（相邻合并）。"""
     occurrence: dict[tuple[str, ...], set[Path]] = defaultdict(set)
     positions: dict[tuple[str, ...], list[tuple[Path, int]]] = defaultdict(list)
-    for py in _iter_py_files():
-        lines = _normalized_lines(py)
+    for py, lines in by_file.items():
         for i in range(len(lines) - window + 1):
             key = tuple(lines[i : i + window])
             occurrence[key].add(py)
@@ -258,12 +265,14 @@ def cross_file_dup_groups(window: int) -> int:
 def collect() -> Anchors:
     """全仓锚点计数（含机器可读 per-file 明细）。"""
     anchors = Anchors()
-    selection_defs = 0
+    by_file: dict[Path, list[str]] = {}
     for py in _iter_py_files():
-        anchors.files_scanned += 1
-        counts = count_file(py)
-        rel = str(py.relative_to(REPO_ROOT)).replace("\\", "/")
-        anchors.per_file[rel] = counts
+        text = py.read_text(encoding="utf-8")
+        tree = ast.parse(text, filename=str(py))
+        counts, implementations = _count_file(tree, text)
+        by_file[py] = _normalized_lines(text)
+        anchors.per_file[py.relative_to(REPO_ROOT).as_posix()] = counts
+        anchors.selection_implementations += implementations
         anchors.scoring_options_calls += counts["scoring_options_calls"]
         anchors.error_magic_calls += counts["error_magic_calls"]
         anchors.error_exitcode_calls += counts["error_exitcode_calls"]
@@ -273,24 +282,15 @@ def collect() -> Anchors:
         anchors.portrait_placeholders += counts["portrait_placeholders"]
         anchors.ble001_noql_comments += counts["ble001_noql_comments"]
         anchors.jsonl_implementations += counts["jsonl_impls"]
-        # 入选算法实现数 = 定义数 - 已收敛为薄委托的数量
-        text = py.read_text(encoding="utf-8")
-        tree = ast.parse(text)
-        for node in ast.walk(tree):
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in (
-                "_mark_selected",
-                "_reselect",
-            ):
-                selection_defs += 1
-    anchors.selection_implementations = max(
-        selection_defs - sum(c["selection_delegates"] for c in anchors.per_file.values()), 0
-    )
-    anchors.cross_file_dup_groups_8 = cross_file_dup_groups(8)
-    anchors.cross_file_dup_groups_12 = cross_file_dup_groups(12)
+    if not by_file:
+        raise ValueError("没有可统计的 Python 源文件")
+    anchors.files_scanned = len(by_file)
+    anchors.cross_file_dup_groups_8 = cross_file_dup_groups(8, by_file)
+    anchors.cross_file_dup_groups_12 = cross_file_dup_groups(12, by_file)
     return anchors
 
 
-# 附录 A 对照行（治理前实测 → 治理后目标，来自方案附录 A）
+# 治理观察目标，未达目标不阻塞合入。
 _REPORT_ROWS: list[tuple[str, str, str]] = [
     ("8 行跨文件精确重复组", "cross_file_dup_groups_8", "≤6"),
     ("12 行跨文件精确重复组", "cross_file_dup_groups_12", "0"),
@@ -308,7 +308,7 @@ _REPORT_ROWS: list[tuple[str, str, str]] = [
 
 
 def render_report(anchors: Anchors) -> str:
-    """人读表格（附录 A 对照形态）。"""
+    """仅展示实际采集到的统计值。"""
     lines = [
         "FlashGaze 重复锚点计数报告（advisory）",
         f"扫描范围: {', '.join(SCAN_DIRS)}  |  文件数: {anchors.files_scanned}",
@@ -316,11 +316,8 @@ def render_report(anchors: Anchors) -> str:
         f"{'锚点':<32}{'当前值':>10}{'目标值':>10}",
         "-" * 54,
     ]
-    values = {
-        row[1]: getattr(anchors, row[1]) for row in _REPORT_ROWS if not row[1].startswith("_")
-    }
     for label, key, target in _REPORT_ROWS:
-        current = str(values.get(key, "—")) if not key.startswith("_") else "7+ 处"
+        current = "待核对" if key == "_manual_path_judgements" else str(getattr(anchors, key))
         lines.append(f"{label:<32}{current:>10}{target:>10}")
     lines.append("")
     lines.append(
@@ -330,29 +327,15 @@ def render_report(anchors: Anchors) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="重复冗余锚点计数（advisory，退出码恒 0）")
+    parser = argparse.ArgumentParser(description="重复冗余锚点计数（advisory）")
     parser.add_argument("--json", type=Path, default=DEFAULT_JSON, help="JSON 输出路径")
     args = parser.parse_args(argv)
 
     anchors = collect()
-    payload = {
-        "scoring_options_calls": anchors.scoring_options_calls,
-        "error_magic_calls": anchors.error_magic_calls,
-        "error_exitcode_calls": anchors.error_exitcode_calls,
-        "resolve_calls": anchors.resolve_calls,
-        "json_dumps_calls": anchors.json_dumps_calls,
-        "cv_error_placeholders": anchors.cv_error_placeholders,
-        "portrait_placeholders": anchors.portrait_placeholders,
-        "ble001_noql_comments": anchors.ble001_noql_comments,
-        "selection_implementations": anchors.selection_implementations,
-        "jsonl_implementations": anchors.jsonl_implementations,
-        "files_scanned": anchors.files_scanned,
-        "cross_file_dup_groups_8": anchors.cross_file_dup_groups_8,
-        "cross_file_dup_groups_12": anchors.cross_file_dup_groups_12,
-        "per_file": anchors.per_file,
-    }
     args.json.write_text(
-        json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        json.dumps(asdict(anchors), ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+        newline="\n",
     )
     print(render_report(anchors))
     print(f"JSON 已写入: {args.json}")

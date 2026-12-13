@@ -20,6 +20,9 @@ jobs:
     name: test (${{ matrix.os }}, py${{ matrix.python-version }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
+    env:
+      # 三个平台在同一 Python 版本验证完整快照。其余腿仍验证 Schema 与轻量反例。
+      GOLDEN_PROFILE: ${{ matrix.python-version == '3.12' && 'full' || 'fast' }}
     strategy:
       fail-fast: false
       matrix:
@@ -48,17 +51,16 @@ jobs:
           pip install -e ".[mcp,gui,exif,heic]"
           pip install -r requirements-dev.txt
 
+      - name: Install XLSX for full snapshots
+        if: env.GOLDEN_PROFILE == 'full'
+        run: python -m pip install -e ".[xlsx]"
+
       # 覆盖率门槛（fail_under = 80）来自 .coveragerc：pytest-cov 在总覆盖率
       # 低于门槛时以非零码退出，本步骤即门禁；下方 coverage report 同样受
       # fail_under 约束，双重兜底。omit 掉的 3 个可选 extras 模块由 extras job
       # 以硬门槛（.coveragerc-extras fail_under=50 + 逐模块下限）度量。
       - name: Run tests with coverage
-        run: >
-          python -m pytest tests/ -v --tb=short
-          --cov=flashgaze
-          --cov-report=term-missing
-          --cov-report=xml:coverage.xml
-          --junitxml=junit.xml
+        run: python -m tools.verify --ci ${{ env.GOLDEN_PROFILE }} --junitxml=junit.xml
 
       # 只在一条矩阵腿上写摘要，避免 12 份重复表格
       - name: Write coverage to job summary
@@ -83,7 +85,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: junit-${{ matrix.os }}-py${{ matrix.python-version }}
-          path: junit.xml
+          path: |
+            junit.xml
+            junit-golden.xml
           if-no-files-found: warn
 
       # 把本腿的通过/失败/错误一眼可见地写进 job summary，并对每条失败发 ::error::
@@ -96,18 +100,22 @@ jobs:
         run: |
           python - <<'PY'
           import os
+          import sys
           import xml.etree.ElementTree as ET
 
+          # Windows runner 的控制台可能默认使用 cp1252，中文失败信息须以 UTF-8 输出。
+          sys.stdout.reconfigure(encoding="utf-8")
           label = os.environ.get("LEG_LABEL", "test")
-          if not os.path.exists("junit.xml"):
-              # 反例护栏：pytest 没跑到写 junit（job 超时被取消 / 启动即崩）时只提示。
-              # 真正的门禁是 pytest 自身退出码，此处绝不因缺产物把腿判红。
-              print("::notice::junit.xml 缺失，本腿无测试摘要（pytest 可能在写出前就终止）")
-              raise SystemExit(0)
-          try:
-              root = ET.parse("junit.xml").getroot()
-          except ET.ParseError as exc:
-              print(f"::notice::junit.xml 解析失败，跳过本腿摘要: {exc}")
+          # 验证入口负责判断报告是否完整，摘要只呈现本腿实际执行的各轮结果。
+          root = ET.Element("runs")
+          for filename in ("junit.xml", "junit-golden.xml"):
+              if filename == "junit-golden.xml" and not os.path.isfile(filename):
+                  continue
+              try:
+                  root.append(ET.parse(filename).getroot())
+              except (OSError, ET.ParseError) as exc:
+                  print(f"::notice::{filename} 无法读取: {exc}")
+          if not len(root):
               raise SystemExit(0)
 
           tot = {
@@ -338,7 +346,7 @@ jobs:
       - name: Run tests with coverage
         continue-on-error: true
         run: >
-          python -m pytest tests/ -v --tb=short
+          python -m pytest tests/ -v --tb=short -m "not e2e and not golden_cv"
           --cov=flashgaze
           --cov-config=.coveragerc-extras
           --cov-report=term-missing

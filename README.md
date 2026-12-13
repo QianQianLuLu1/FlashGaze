@@ -10,7 +10,6 @@ Hybrid CV + VLM engine for scoring and filtering photos on your machine, designe
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![CI](https://github.com/QianQianLuLu1/FlashGaze/actions/workflows/ci.yml/badge.svg)](https://github.com/QianQianLuLu1/FlashGaze/actions/workflows/ci.yml)
 [![Codecov](https://codecov.io/gh/QianQianLuLu1/FlashGaze/badge.svg)](https://codecov.io/gh/QianQianLuLu1/FlashGaze)
-[![Tests](https://img.shields.io/badge/tests-1069%20passed%20(2026--12--11%20snapshot)-brightgreen.svg)](#testing)
 [![Version](https://img.shields.io/badge/version-0.1.2-orange.svg)](#)
 
 **[English](#english) · [中文](#中文)**
@@ -666,16 +665,22 @@ See `config.example.json` for the file-based config format. The `weights` field 
 
 ## Testing
 
+From the repository root, install the test dependencies once and run the local gate.
+
 ```bash
-pip install -r requirements-dev.txt
-pytest tests/ -v --cov=flashgaze --cov-report=term-missing
+python -m pip install -e ".[mcp,gui,exif,heic,xlsx]" -r requirements-dev.txt
+python -m tools.verify
 ```
 
-The default run carries a baked-in filter (`pyproject.toml` `[tool.pytest.ini_options]`, review item M-17): `addopts = '-m "not e2e"'` plus `testpaths = ["tests"]`, so a bare `pytest` / `pytest tests/` only collects `tests/` and never touches the browser-E2E suite or the top-level `benchmarks/` — one machine-executable definition of what a pass covers. An explicit `-m` on the command line overrides the default entirely (re-state all exclusions you need, e.g. `-m "not slow and not e2e"`); `-o addopts=` lifts the default; `make test` / `make test-all` are the one-click equivalents.
+`make verify` calls the same entry point. It runs Ruff checks, mypy for the host and Linux, the documentation guard and the full non-`e2e` suite with coverage. A separate pytest process checks all six snapshots again. Each round must record one passing JUnit result per snapshot. Compare the fixture SHA-256 in the logs to check that runs used the same images. Use `python -m tools.verify --golden` for one snapshot-only run.
 
-**Dated snapshot — 2026-12-11, Windows / Python 3.12.10, extras `mcp,gui,exif,xlsx` installed (no `cv-enhanced` contrib deps, no `portrait`/`dedup`):** `python -m pytest tests/ --collect-only -q` reports `1105/1143 tests collected (38 deselected)`, and `python -m pytest tests/ -q` reports `1069 passed / 36 skipped / 38 deselected`. The skip count is higher than CI's because this box has neither `opencv-contrib` (BRISQUE noise) nor `face_recognition`/`imagededup`; a machine with the full extras skips less — that is the first reason the numbers are a snapshot, not a contract. The 38 deselected are the **two** module-level `e2e` suites — the Playwright Web GUI tests (`tests/e2e/test_webui_e2e.py`) **and** the CLI end-to-end tests (`tests/test_cli_e2e.py`); each carries a module-level `pytestmark`, so the default filter drops both together. These totals move with the installed extras (a module whose dependency is absent skips during collection), so read them as a snapshot rather than a contract; the durable invariant is the default filter itself (and the fact that what it drops is exactly those two module-level `e2e` suites), whereas `38 deselected` is just this snapshot's count and will move as e2e cases are added or removed. Coverage spans the CV engine, VLM client, hybrid scorer, exporter, CLI parser, end-to-end flows, reproducibility, config layers, and the three-layer Web GUI below.
+Bare `pytest` uses `testpaths = ["tests"]` and `-m "not e2e"` from `pyproject.toml`. An explicit `-m` replaces that filter. The standalone browser and benchmark commands follow below.
 
-Coverage gate: total coverage must stay ≥ 80% (configured in `.coveragerc`, enforced by the same `pytest --cov` run locally and in CI). `mcp_server`, `webui/app`, and `exif_writer` are inside the gate — the main CI matrix installs the lightweight `mcp,gui,exif,heic` extras so their tests run there (without them the gate measures skipped tests: 79.31% in practice). The three dependency-heavy optional modules (`xlsx_exporter`, `deduplicator`, `portrait_engine`) are excluded from the main gate and enforced by the CI `extras` job instead (`.coveragerc-extras`: unconditional hard floor of 50% overall plus per-module floors in `ci.yml`; see `docs/extras-governance.md`). Each of the 12 matrix legs uploads two artifacts — `coverage-<os>-py<ver>` (only `coverage.xml`, so cross-leg diffs stay comparable) and `junit-<os>-py<ver>` — and writes its own pass/fail/error line to the job summary; a leg that breaks is diagnosable without guessing. `coverage` itself is pinned to a single version in `requirements-dev.txt`: coverage 7.17.0 dropped Python 3.10, so an unpinned matrix resolves two different measurement engines in one run and the per-leg numbers stop being comparable (see `docs/agent-context/pitfalls.md` §3.7). The static-analysis toolchain is pinned the same way (`ruff==0.16.10` / `mypy==1.20.2` / `types-requests==2.33.0.20261006`) so a red `lint` / `typecheck` job is attributable. Note that both jobs run on ubuntu, and two classes of failure are invisible from a Windows dev box by construction — `EXE001` needs a file exec bit that NTFS does not have, and mypy resolves typeshed's `sys.platform` branches for the machine it runs on — so `make typecheck-posix` supplies the other view locally (see §3.8).
+**CI coverage and snapshots**
+
+- The 12 OS/Python combinations run the comparison tests, dependency and duplicate-counter checks, and MCP signature snapshot. Ubuntu, Windows and macOS on Python 3.12 also install `xlsx` and run the five image-based snapshots (`golden_cv`). Each of these three jobs repeats all six snapshots and uploads both `junit.xml` and `junit-golden.xml` in its `junit-*` artifact.
+- The main matrix installs `mcp,gui,exif,heic`. The 80% floor in `.coveragerc` includes `mcp_server`, `webui/app` and `exif_writer`. Each `coverage-*` artifact contains `coverage.xml`. The `extras` job measures optional modules separately with [its own coverage floors](docs/extras-governance.md). Check `junit-extras-*` for individual test failures, which can coexist with passing coverage. Both `extras` and `extras-health` exclude `golden_cv`.
+- `requirements-dev.txt` pins coverage and the static analysis tools. Linux sees execution bits and platform-specific types that Windows can miss. See [platform pitfalls](docs/agent-context/pitfalls.md) §§3.7–3.8 and 3.16.
 
 ### Web GUI test layers
 
@@ -694,7 +699,7 @@ pytest tests/test_webui_components.py -v     # component level (no browser)
 pytest tests/e2e -m "e2e" -v --browser chromium       # E2E, Chromium (default)
 pytest tests/e2e -m "e2e" -v --browser firefox        # E2E, Firefox (required gate)
 pytest tests/e2e -m "e2e" -v --browser webkit         # E2E, WebKit (optional)
-pytest tests/ -m "not e2e"                   # everything except browser tests (this is the built-in default; kept for older checkouts)
+pytest tests/ -m "not e2e"                   # default scope, excludes all e2e tests
 ```
 
 ## Performance Benchmarks
@@ -747,8 +752,8 @@ CI's `lint` / `typecheck` jobs are the gate that can actually block a merge; the
 
 - **Makefile** (one-click manual checks, also useful for CI-local parity):
   ```bash
-  make check        # lint + format-check + typecheck + typecheck-posix (full local guard)
-  make verify       # check + test (never runs `format`, which rewrites files)
+  make check        # lint + format-check + typecheck + typecheck-posix
+  make verify       # python -m tools.verify
   make lint         # python -m ruff check .
   make format       # python -m ruff format .
   make format-check # python -m ruff format --check .
@@ -1441,16 +1446,22 @@ if result.returncode == 0:
 
 ## 测试
 
+在仓库根目录安装一次开发依赖，之后运行第二条命令即可复现本地门禁。
+
 ```bash
-pip install -r requirements-dev.txt
-pytest tests/ -v --cov=flashgaze --cov-report=term-missing
+python -m pip install -e ".[mcp,gui,exif,heic,xlsx]" -r requirements-dev.txt
+python -m tools.verify
 ```
 
-默认运行带内置过滤（`pyproject.toml` 的 `[tool.pytest.ini_options]`，审查项 M-17）：`addopts = '-m "not e2e"'` + `testpaths = ["tests"]`——裸跑 `pytest` / `pytest tests/` 只收集 `tests/`，不触及浏览器 E2E 与顶层 `benchmarks/`，「什么算一次通过」由此有机器可执行的单一定义。命令行显式 `-m` 会整体覆盖默认（自定义时须写全排除项，如 `-m "not slow and not e2e"`）；`-o addopts=` 整体解除默认过滤；一键入口为 `make test` / `make test-all`。
+`make verify` 调用同一入口。它依次执行 Ruff 检查与格式校验、本机和 Linux 视角的 mypy、文档守卫、带覆盖率的非 `e2e` 全量测试，再用独立的 pytest 进程复验六份快照。每轮 JUnit 必须记录每项快照恰好一次且通过。对照日志中的样本 SHA-256 可以核对多次执行是否使用同一组图片。只复验一轮快照可运行 `python -m tools.verify --golden`。
 
-**带日期的实测快照 —— 2026-12-11，Windows / Python 3.12.10，已装 extras `mcp,gui,exif,xlsx`（未装 `cv-enhanced` 的 contrib 依赖，也未装 `portrait`/`dedup`）：** `python -m pytest tests/ --collect-only -q` 报 `1105/1143 tests collected (38 deselected)`；`python -m pytest tests/ -q` 报 `1069 通过 / 36 跳过 / 38 取消选择`。跳过数比 CI 多，原因是本机既无 `opencv-contrib`（BRISQUE 噪点）也无 `face_recognition`/`imagededup`；装全 extras 的机器跳过更少——这正是「当快照读、别当契约」的第一层原因。被取消选择的 38 项来自**两个**模块级 `e2e` 套件——Playwright Web GUI 用例（`tests/e2e/test_webui_e2e.py`）**与** CLI 端到端用例（`tests/test_cli_e2e.py`）；两者都以模块级 `pytestmark` 声明，故被默认过滤一并排除。总数随已装 extras 变动（依赖缺失的模块在收集阶段即跳过），长期成立的不变量只有默认过滤本身（以及「它排除的恰好是上述两个模块级 `e2e` 套件」这一事实），`38 deselected` 只是本次快照的读数，随 e2e 用例增减而变。覆盖 CV 引擎、VLM 客户端、混合评分器、导出器、CLI 解析器、端到端流程、可复现性、配置层，以及下述 Web GUI 三层覆盖。
+裸跑 `pytest` 使用 `pyproject.toml` 的 `testpaths = ["tests"]` 与 `-m "not e2e"`。显式 `-m` 会覆盖默认过滤。浏览器和性能基准单独运行，命令见下文。
 
-覆盖率门禁：总覆盖率须 ≥ 80%（配置在 `.coveragerc`，本地与 CI 的同一条 `pytest --cov` 命令都会强制执行）。`mcp_server`、`webui/app` 与 `exif_writer` 已纳入门槛——CI 主矩阵加装 `mcp,gui,exif,heic` 轻量 extras 使其测试在主矩阵真实执行（缺依赖时对应测试跳过、门禁失真，实测仅装 `mcp` 时总覆盖率 79.31% 不达标）。三个重依赖可选模块（`xlsx_exporter`、`deduplicator`、`portrait_engine`）不纳入主门槛，由 CI 的 `extras` job 硬门槛强制（`.coveragerc-extras`：无条件总下限 50% + `ci.yml` 逐模块下限；见 `docs/extras-governance.md`）。12 条矩阵腿各自上传两个产物——`coverage-<os>-py<ver>`（只含 `coverage.xml`，保持跨腿可比对）与 `junit-<os>-py<ver>`——并把本腿的通过/失败/错误写进 job summary，某条腿挂了可直接定位到用例，不必靠覆盖率缺失去猜。`coverage` 本身在 `requirements-dev.txt` 里钉死单版本：7.17.0 起放弃 Python 3.10，不钉版时同一次矩阵会解析出两个测量引擎，跨腿覆盖率不再同口径（见 `docs/agent-context/pitfalls.md` §3.7）。静态检查工具链同口径钉死（`ruff==0.16.10` / `mypy==1.20.2` / `types-requests==2.33.0.20261006`），让 `lint` / `typecheck` 变红时可归因；但这两个 job 跑在 ubuntu，`EXE001`（要看文件 exec 位，NTFS 无该语义）与 mypy 的 typeshed 平台分支在 Windows 开发机上天生看不见，本地须用 `make typecheck-posix` 补上另一视角（见 §3.8）。
+**CI 覆盖率与快照**
+
+- 12 个操作系统与 Python 版本组合均运行比对器、依赖方向、锚点计数测试和 MCP 签名快照。Ubuntu、Windows、macOS 的 Python 3.12 任务另装 `xlsx`，运行五项含实图评分的快照（`golden_cv`）。这三个任务还会复验全部六项，`junit-*` 产物中分别保存 `junit.xml` 与 `junit-golden.xml`。
+- 主矩阵安装 `mcp,gui,exif,heic`。`.coveragerc` 的 80% 总门槛涵盖 `mcp_server`、`webui/app` 和 `exif_writer`。各 `coverage-*` 产物只含 `coverage.xml`。可选模块由 `extras` 按[独立的覆盖率下限](docs/extras-governance.md)检查。覆盖率通过时仍可能有用例失败，须核对 `junit-extras-*`。`extras` 与 `extras-health` 都排除 `golden_cv`。
+- `requirements-dev.txt` 固定覆盖率和静态检查工具版本。Linux 能检查 Windows 上不可见的可执行位及部分平台类型差异，详见[平台陷阱](docs/agent-context/pitfalls.md) §3.7–§3.8、§3.16。
 
 ### Web GUI 测试分层
 
@@ -1469,7 +1480,7 @@ pytest tests/test_webui_components.py -v     # 组件级（无需浏览器）
 pytest tests/e2e -m "e2e" -v --browser chromium       # E2E，Chromium（默认）
 pytest tests/e2e -m "e2e" -v --browser firefox        # E2E，Firefox（必选门禁）
 pytest tests/e2e -m "e2e" -v --browser webkit         # E2E，WebKit（可选）
-pytest tests/ -m "not e2e"                   # 除浏览器用例外的全部测试（与内置默认一致，兼容旧口径保留）
+pytest tests/ -m "not e2e"                   # 与默认范围一致，排除全部 e2e 用例
 ```
 
 ## 性能基准
@@ -1522,8 +1533,8 @@ CI 的 `lint` / `typecheck` job 是真正能阻塞合并的闸门；仓库另外
 
 - **Makefile**（一键手动检查，也便于本地复刻 CI）：
   ```bash
-  make check        # lint + format-check + typecheck + typecheck-posix（完整本地守护）
-  make verify       # check + test（不含会改写文件的 format）
+  make check        # lint + format-check + typecheck + typecheck-posix
+  make verify       # python -m tools.verify
   make lint         # python -m ruff check .
   make format       # python -m ruff format .
   make format-check # python -m ruff format --check .

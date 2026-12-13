@@ -215,8 +215,7 @@ jobs:
           if-no-files-found: error
 
   # ── 快集测试兜底 ────────────────────────────────────────────────
-  # 与 build 并行。只跑非 slow / 非 e2e 的快集：完整测试矩阵与 e2e 已由
-  # 打标签前的 main CI 门禁（ci.yml）保证，此处不重复烧时间。
+  # 与 build 并行。基础环境排除 slow、e2e 和 golden，完整快照由主 CI 核对。
   verify:
     name: verify
     needs: preflight
@@ -240,7 +239,7 @@ jobs:
 
       # 快集兜底；完整矩阵与 e2e 由打标签前的 main CI 门禁
       - name: Run fast test subset
-        run: python -m pytest tests/ -m "not slow and not e2e" -q
+        run: python -m pytest tests/ -m "not slow and not e2e and not golden" -q
 
   # ── 供应链证明：SLSA provenance + SBOM ──────────────────────────
   # 对 build 产出的 sdist + wheel 生成 Sigstore 签名证明，标签推送与手动演练

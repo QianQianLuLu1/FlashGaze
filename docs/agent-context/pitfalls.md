@@ -372,27 +372,13 @@ Neumaier 补偿求和，3.10/3.11 仍是朴素左折叠；叠加两次归一化�
      本机是 Windows，`mypy --platform linux` 那套「补另一视角」的做法对**运行时行为**同样适用，
      只是本轮没人给测试写这一面镜子——CI 承担了它。
 
-## 3.16 快照由单一平台生成 ⇒ 比对必须归一「平台可变字节」，否则 POSIX 腿全红
+## 3.16 平台路径与运行耗时会改变快照
 
-- **现象**（CI run 48959328497 = #43，`main@081f27c`）：8 条 ubuntu/macOS 腿同报
-  `score_json.txt` / `score_manifest.csv` / `cleanup_dry_run.json` / `mcp_responses.json`
-  四份 golden 不一致；**唯一不含路径字段**的 `mcp_schema.json` 在 12 腿全绿；
-  windows 四腿（除一条未复现的腿）全绿。开发者本机也是 Windows，`pytest` 本机全过。
-- **根因**：golden 在 Windows 上 `REGEN_GOLDEN=1` 生成，`path` 落盘成 `<WS>\\x.jpg`
-  （CSV 里是 `<WS>\x.jpg`）；POSIX 腿 `str(Path)` 给 `<WS>/x.jpg`。
-  既有 `_normalize` 只把**临时目录前缀**换成 `<WS>`，于是「前缀对了、分隔符没对」，
-  逐条路径必 diff——而且 diff 长得很像「分数算错了」，极易被误判成评分回归。
-- **一般化**：
-  1. 快照类断言要先问「这份字节里哪些部分**由运行平台决定**」。本项目已知两类：
-     临时目录前缀（`<WS>`）与路径分隔符（`\` vs `/`）；换行已由 `newline="\n"` 与
-     文本模式读写统一，别再引入第三种。
-  2. 归一要做在**比对入口、且两侧同时做**（`_golden_compare`），不要只清洗被测输出——
-     只清一侧等于让 golden 永远带着生成机的方言，Windows 腿绿、POSIX 腿红。
-     也**不要**为此重生成 golden（P0 之后禁止，语义会被悄悄改写）。
-  3. 归一必须自带**反向对照**：`test_golden_compare_is_separator_agnostic` 同时断言
-     「异分隔符等价」与「值不同必须判红」。少了后一半，归一就退化成「吞差异」。
-  4. 同一批改动里的新增测试也要过静态门禁：本轮 `ruff format` 与 `mypy` 的红全落在
-     P0–P4 新测试文件上（`**overrides: object` 落到 `bool` 形参、失效的 `type: ignore`、
-     `yield` fixture 返回 `None`/`Path`、`CaptureFixture` 缺泛型、
-     `sys.platform != "win32"` 在 `--platform linux` 下被判恒真 → `unreachable`）。
-     后一条与 §3.8 同源：平台盲区判定用 `os.name`，不用 `sys.platform`。
+比对规则集中在 `tests/golden_compare.py`，历史证据见 [fixes.md §4.15](fixes.md)。同一组固定输入应读到同一组文件，缺样本、缺解码器、缺少必测用例都要报告失败。门禁只读 `tests/golden/`，不自动补图或重写基线。
+
+- **路径**　只在工作区路径和 Pillow 错误末尾的 `repr(path)` 中双侧统一临时根目录与分隔符。保留文件名、普通文案中的反斜杠和转义字符。全局替换会误把 `a\b` 和 `a/b` 当作相同文案。
+- **时间**　CLI 评分、清理预览的 `summary.elapsed_ms` 和 MCP `score_images_success.summary.elapsed_ms` 必须是非负整数，校验后再消除计时差异。拦截态 `cleanup_blocked.summary.elapsed_ms` 固定为 `0`。不要按键名递归忽略所有计时字段。
+- **指纹**　先用真实待删路径集合重算 CLI 清理预览指纹，校验后再比对其余字段。MCP 拦截态还需校验空集指纹和消息中的回显。
+- **格式**　单独校验 JSON 输出的排版和 CSV 原始 BOM、CRLF。分数、状态、退出码、签名、列顺序和单元格值继续严格比对。
+
+修改比对规则前先用 `tests/test_golden_compare.py` 证明会拦截变异。只改平台分隔符应通过，改文件名、非路径文本或计时字段类型应失败。完整入口见 [AGENTS.md §5](../../AGENTS.md)。

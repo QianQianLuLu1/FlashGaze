@@ -1,16 +1,16 @@
-"""M-20 文档一致性守门：SKILL.md / README.md 不得回归已废弃的 LiteLLM 旧口径。
+"""文档一致性守门：AGENTS.md 完整性及 SKILL.md / README.md 的 LiteLLM 口径。
 
 真源：flashgaze/core/vlm_client.py 的 `_post_with_retry` —— 所有 provider
 （qwen/openai/anthropic/ollama）默认走内置 pin-IP 直连层，litellm 仅为
 `VLMClient(use_litellm=True)` 的可选 opt-in 后端；`litellm_not_installed`
 错误码已从实现中移除（opt-in 且未安装时降级为 `retry_exhausted`）。
-
-对应审查项：docs/review/代码质量与架构审查报告.md M-20。
 """
 
 from pathlib import Path
 
 import pytest
+
+from tools import check_agents_md
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -48,6 +48,43 @@ REQUIRED_SUBSTRINGS: dict[str, tuple[str, ...]] = {
 
 def _read_doc(doc_name: str) -> str:
     return (REPO_ROOT / doc_name).read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("empty_section", "missing_doc"),
+    [(None, False), ("3", False), ("6", False), (None, True), ("3", True)],
+)
+def test_agents_md_gate(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    empty_section: str | None,
+    missing_doc: bool,
+) -> None:
+    """空章和缺文档都应阻塞，并在同一次运行中报告两类问题。"""
+    monkeypatch.setattr(check_agents_md, "find_repo_root", lambda: tmp_path)
+    sections = []
+    for num, title in check_agents_md.REQUIRED_SECTIONS:
+        body = "  " if num == empty_section else "正文"
+        sections.append(f"## {num}. {title}\n{body}\n")
+        if num == "6":
+            sections.append("## 6a. 复用纪律\n此处不属于第六章。\n")
+    (tmp_path / "AGENTS.md").write_text("\n".join(sections), encoding="utf-8")
+    for doc in check_agents_md.SCOPED_DOCS:
+        if missing_doc and doc == "docs/agent-context/fixes.md":
+            continue
+        path = tmp_path / doc
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("正文", encoding="utf-8")
+
+    rc = check_agents_md.main()
+    output = capsys.readouterr().out
+    assert rc == (1 if empty_section or missing_doc else 0)
+    assert ("PASS" in output) == (rc == 0)
+    if empty_section:
+        assert f"## {empty_section}." in output
+    if missing_doc:
+        assert "docs/agent-context/fixes.md" in output
 
 
 @pytest.mark.parametrize("doc_name", sorted(FORBIDDEN_SUBSTRINGS))

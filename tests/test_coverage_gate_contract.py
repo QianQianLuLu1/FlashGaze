@@ -40,8 +40,11 @@ from __future__ import annotations
 import ast
 import configparser
 import json
+import os
 import re
+import subprocess
 import sys
+import textwrap
 from pathlib import Path
 
 import pytest
@@ -271,6 +274,32 @@ def test_ci_test_job_installs_required_extras() -> None:
     )
 
 
+def test_governance_profiles_are_blocking_and_cover_all_three_systems() -> None:
+    ci = _read_text(CI_YML)
+    job = _job_section(ci, "  test:", "  typecheck:")
+    assert "os: [ubuntu-latest, windows-latest, macos-latest]" in job
+    assert 'python-version: ["3.10", "3.11", "3.12", "3.13"]' in job
+    assert "GOLDEN_PROFILE: ${{ matrix.python-version == '3.12' && 'full' || 'fast' }}" in job
+    install = _step_block(job, "- name: Install XLSX")
+    assert "if: env.GOLDEN_PROFILE == 'full'" in install
+    assert 'pip install -e ".[xlsx]"' in install
+    run = _step_block(job, "- name: Run tests with coverage")
+    assert "python -m tools.verify --ci ${{ env.GOLDEN_PROFILE }} --junitxml=junit.xml" in run
+    assert "continue-on-error:" not in job and "if:" not in run
+    assert "junit-golden.xml" in _step_block(job, "- name: Upload junit artifact")
+
+
+def test_optional_jobs_do_not_collect_real_image_snapshots() -> None:
+    for workflow, marker in (
+        (_job_section(_read_text(CI_YML), "  extras:", "  e2e:"), "Run tests with coverage"),
+        (_read_text(EXTRAS_HEALTH_YML), "Run extras tests with coverage + junit"),
+    ):
+        step = _step_block(workflow, f"- name: {marker}")
+        assert '-m "not e2e and not golden_cv"' in step
+    release = _step_block(_read_text(RELEASE_YML), "- name: Run fast test subset")
+    assert '-m "not slow and not e2e and not golden"' in release
+
+
 def test_ci_test_job_uploads_junit_per_leg() -> None:
     """test job 必须逐腿产出并上传 junit，且把本腿结果写进 job summary。
 
@@ -291,6 +320,30 @@ def test_ci_test_job_uploads_junit_per_leg() -> None:
     assert "- name: Summarize leg test outcome" in test_job, (
         "缺少逐腿结果摘要步骤：12 条腿的失败点不会出现在 job summary 上"
     )
+
+
+def test_windows_summary_can_report_chinese_failures_from_both_rounds(tmp_path: Path) -> None:
+    """#46 的第二个红灯来自 cp1252 编码摘要。用真实脚本和两份 JUnit 复现。"""
+    step = _step_block(_read_text(CI_YML), "- name: Summarize leg test outcome")
+    script = textwrap.dedent(step.split("<<'PY'\n", 1)[1].split("\n          PY", 1)[0])
+    summary = tmp_path / "summary.md"
+    for filename in ("junit.xml", "junit-golden.xml"):
+        (tmp_path / filename).write_text(
+            '<testsuite tests="1" failures="1"><testcase name="test_x">'
+            f'<failure message="快照不一致 {filename}"/></testcase></testsuite>',
+            encoding="utf-8",
+        )
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        env={**os.environ, "PYTHONIOENCODING": "cp1252", "GITHUB_STEP_SUMMARY": str(summary)},
+        cwd=tmp_path,
+        capture_output=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    for filename in ("junit.xml", "junit-golden.xml"):
+        assert f"快照不一致 {filename}" in result.stdout.decode("utf-8")
+    assert "2 tests, 2 failed" in summary.read_text(encoding="utf-8")
 
 
 def test_ci_extras_job_has_no_job_level_continue_on_error() -> None:

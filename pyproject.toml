@@ -129,6 +129,8 @@ flashgaze = ["py.typed", "models/brisque/*.yml", "models/brisque/*.md"]
 addopts = '-m "not e2e"'
 testpaths = ["tests"]
 markers = [
+    "golden: 六项治理快照（包括 MCP 签名）",
+    "golden_cv: 需要固定实图和完整解码环境的五项治理快照",
     "slow: 标记耗时用例（跳过用 -m 'not slow'）",
     "e2e: 浏览器端到端用例（tests/e2e，需 gradio + pytest-playwright；chromium 默认，firefox 必选，webkit 可选，经 --browser 切换；跳过用 -m 'not e2e'）",
     "bench_full: 全量批量基准（单次运行数分钟，仅 nightly 运行；跳过用 -m 'not bench_full'）",

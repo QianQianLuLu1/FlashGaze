@@ -61,7 +61,7 @@ jobs:
       - name: Run extras tests with coverage + junit
         continue-on-error: true   # 采集阶段不因测试失败而中断；失败会记入 junit 并触发 R3
         run: >
-          python -m pytest tests/ -v --tb=short
+          python -m pytest tests/ -v --tb=short -m "not e2e and not golden_cv"
           --cov=flashgaze
           --cov-config=.coveragerc-extras
           --cov-report=xml:coverage.xml

@@ -21,7 +21,7 @@
 
 退出码：
   0 - 检查通过
-  1 - 检查失败（文件不存在或章节缺失）
+  1 - 检查失败（文件不可用、章节缺失或为空）
 
 本地等价命令：
   python -m tools.check_agents_md
@@ -102,9 +102,9 @@ def check_section_content(content: str, section_num: str) -> bool:
 
     简单启发式：章节标题后至少有 1 行非空内容（下一个 ## 之前）。
     """
-    # 匹配章节标题到下一个 ## 之间的内容
+    # 任何同级标题（包括 6a）都结束上一节，避免下一节的正文掩盖空节。
     pattern = re.compile(
-        rf"^##\s+{section_num}\.\s+.+?\n(.*?)(?=^##\s+\d+\.|\Z)",
+        rf"^##[ \t]+{section_num}\.[ \t]+[^\n]+\n(.*?)(?=^##[ \t]+|\Z)",
         re.MULTILINE | re.DOTALL,
     )
     match = pattern.search(content)
@@ -133,7 +133,7 @@ def main() -> int:
     # 2. 读取内容
     try:
         content = agents_md.read_text(encoding="utf-8")
-    except OSError as e:
+    except (OSError, UnicodeError) as e:
         print(f"[check_agents_md] ERROR: 无法读取 AGENTS.md: {e}")
         return 1
 
@@ -146,9 +146,8 @@ def main() -> int:
         for num, title in missing_sections:
             print(f"[check_agents_md]   - ## {num}. {title}")
         print("[check_agents_md] 修复: 补充缺失章节，确保 1-9 节完整")
-        return 1
-
-    print("[check_agents_md] OK: 所有必要章节存在 (1-9 节)")
+    else:
+        print("[check_agents_md] OK: 所有必要章节存在 (1-9 节)")
 
     # 4. 检查章节内容非空
     empty_sections = []
@@ -157,20 +156,17 @@ def main() -> int:
             empty_sections.append((num, title))
 
     if empty_sections:
-        print("[check_agents_md] WARNING: 以下章节内容为空:")
+        print("[check_agents_md] ERROR: 以下章节内容为空:")
         for num, title in empty_sections:
             print(f"[check_agents_md]   - ## {num}. {title}")
-        print("[check_agents_md] 建议: 补充章节内容，避免空章节")
-        # 警告不阻塞，返回 0
-        return 0
-
-    print("[check_agents_md] OK: 所有章节有实质内容")
+    elif not missing_sections:
+        print("[check_agents_md] OK: 所有章节有实质内容")
 
     # 5. 检查作用域文档存在
     missing_docs = []
     for doc_path in SCOPED_DOCS:
         full_path = repo_root / doc_path
-        if not full_path.exists():
+        if not full_path.is_file():
             missing_docs.append(doc_path)
 
     if missing_docs:
@@ -178,9 +174,11 @@ def main() -> int:
         for doc_path in missing_docs:
             print(f"[check_agents_md]   - {doc_path}")
         print("[check_agents_md] 修复: 创建缺失的作用域文档（从 AGENTS.md 拆分的详细章节）")
-        return 1
+    else:
+        print(f"[check_agents_md] OK: 所有作用域文档存在 ({len(SCOPED_DOCS)} 个)")
 
-    print(f"[check_agents_md] OK: 所有作用域文档存在 ({len(SCOPED_DOCS)} 个)")
+    if missing_sections or empty_sections or missing_docs:
+        return 1
     print("[check_agents_md] PASS: AGENTS.md 完整性检查通过")
     return 0
 

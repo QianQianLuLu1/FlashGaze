@@ -52,6 +52,7 @@
 | 3.13 | 模块级导入被 spawn worker 逐个重付 | worker 按 `module+qualname` 重导入 `hybrid_scorer` → 模块顶层导入 `deduplicator`/`portrait_engine`/`vlm_client` 等于给**每个 worker** 加一遍 imagededup/face_recognition/litellm 的 import，成本是「池代数 × worker 数」的乘法。只在装全 extras 的腿上存在（默认矩阵与开发机都看不见），实测让 extras macOS 腿 2091s 跑不完。判据用假包 + 落盘哨兵，不用计时；**「永不导入」也是绿**，须双向断言，且装配点构造必须保持无条件 |
 | 3.14 | 浮动的测试引擎 = 无人改代码也会红 | 测量引擎必须钉单版本。实测：pytest 9.2.0 删了私有 `_nodeid`，而 `pytest-benchmark` 仍读它 → `benchmark` fixture 构造即抛 `AttributeError`、基准腿 1 秒判 rc=1（run `40590781626`，仓内代码一行未变）。守卫须连「钉在坏版本上」一起拦——只查 `==` 时 `pytest==9.2.0` 照样过关。细节 → `pitfalls.md` §3.14 / `fixes.md` §4.12 |
 | 3.15 | 测试把补丁打到 stdlib 私有符号 | `subprocess._text_encoding` 是 3.11 才有的私有函数，本仓下限 3.10 → py3.10 腿 setup 期 `AttributeError`；更贵的一层是它在 3.11+ **不参与任何行为**（恒真的绿比红更贵）。修法走公开入参 + 字节层双向断言；**禁止** `raising=False` / `skipif` 把红换成静默。二阶形态：同一断言在 POSIX 抛异常、在 Windows 被 reader 线程吞成 `None`——失败形态本身平台专属。细节 → `pitfalls.md` §3.15 / `fixes.md` §4.14 |
+| 3.16 | 平台路径、耗时与清理指纹 | 快照只读，路径按字段双侧归一。先验证计时类型和原始指纹，再消除运行差异。变异对照见 `tests/test_golden_compare.py`。 |
 
 > 完整细节 → [docs/agent-context/pitfalls.md](docs/agent-context/pitfalls.md)
 
@@ -75,12 +76,22 @@
 | 4.12 | nightly Benchmark 秒退 | 区间式依赖吃到坏引擎 | 钉 `pytest==9.1.1` / `pytest-benchmark==5.3.0`（后者是 `--benchmark-compare` 与趋势序列的 join key）。判红凭证是「`pytest==9.2.0` 时其余 18 条契约全绿、只有新守卫判红」 |
 | 4.13 | nightly gh-pages 推送 | 无人推送却变红 | 平台瞬时错误被自己的残缺重试放大成红灯（run `42129078042`：`fatal error in commit_refs_rules` + 缺提交身份 + `--depth=50` 浅历史 + 失败不分类）。抽 `tools/ci/push_gh_pages.py`（完整 fetch + 显式身份 + 分类 + 有界退避 + `ls-remote` 回验），两处内联脚本与 extras sentinel 一并收口；12 条契约先全红后转绿。**平台错误本身不可根除**，只收敛影响；详见 `fixes.md` §4.13 |
 | 4.14 | §4.13 修复的二阶缺陷 | py3.10 三腿红 + 一条恒真的绿 | 根因见 §3.15。附带用只读 job 日志把 §4.13 的四条缺陷从「引用」升级为「实测」（`127600884450` 逐字命中完整链条，**内容冲突从未发生**）。契约 19→20 条；生产代码 / workflow / 阈值 / 矩阵一条未动；本轮两次翻车都记进 §3.15 |
+| 4.15 | CI #43–#46 | 路径、耗时和依赖缺失 | Windows 的 MCP 计时差异已定位。extras 有失败、主矩阵跳过 XLSX 时，工作流仍可能显示成功。须核对实际执行记录。 |
 
 > 完整细节 → [docs/agent-context/fixes.md](docs/agent-context/fixes.md)
 
 ---
 
 ## 5. 关键命令
+
+在仓库根目录安装开发依赖，运行完整本地门禁。
+
+```bash
+python -m pip install -e ".[mcp,gui,exif,heic,xlsx]" -r requirements-dev.txt
+python -m tools.verify
+```
+
+入口依次运行 Ruff 检查和格式校验、本机与 Linux 视角 mypy、文档守卫、带覆盖率的非 `e2e` 全量测试，再独立复验六份快照。两轮都须实际通过全部六项。`python -m tools.verify --golden` 单独复验一轮快照。
 
 ```bash
 make install       # pip install -r requirements-dev.txt + pre-commit install（不装 -e .、不装 extras）
@@ -92,15 +103,12 @@ make typecheck-posix # python -m mypy --platform linux（复现 CI typecheck job
 make check         # lint + format-check + typecheck + typecheck-posix
 make test          # python -m pytest tests/ -q（继承默认过滤，不含 e2e）
 make test-all      # python -m pytest tests/ -q -o addopts=（清空默认过滤）
-make verify        # check + test（不跑会改写文件的 format）
+make verify        # 委托 python -m tools.verify
 make hooks         # pre-commit run --all-files（安装 hook 用 make install）
 make dist          # pip install build twine → python -m build → twine check
 ```
 
-> 安装可编辑包与 extras 需自行执行 `pip install -e ".[mcp,gui,exif,heic]"`（`make install` 只装开发工具链）。
->
-> **覆盖率不在 `make test`/`make verify` 里**：二者不带 `--cov`，`fail_under=80` 只在 CI 生效。
-> 本地要收口须显式跑 `python -m pytest tests/ -q --cov=flashgaze --cov-report=term-missing`。
+`make test` 不带覆盖率。`make verify` 使用 `.coveragerc` 的主门槛，浏览器、重型 extras 与性能基准由独立 CI 任务覆盖。
 
 ---
 
@@ -129,13 +137,16 @@ flashgaze/                  # 源码根目录
 └── webui/                  # Web GUI（app.py 界面 + runner.py 执行层 + gallery.py；Gradio 4.21–6.x，完整实测钉 6.24.0）
 
 tests/                      # 单元测试 + fixtures（e2e 默认排除）
-├── test_coverage_gate_contract.py   # 门禁契约守卫（20 条，纯 stdlib，不 import yaml）
+├── test_coverage_gate_contract.py   # 覆盖率与 CI 分流契约
 ├── test_portrait_import_guard.py    # 可选依赖 import 期 quit() 的子进程回归用例（见 §3.11）
 ├── test_worker_import_budget.py     # spawn worker 冷启动不得加载重可选依赖（假包+落盘哨兵，见 §3.13）
 ├── test_extras_health_rules.py      # R1-R5 判定契约，子进程真实调用 tools/extras_health.py 并断言退出码（见 §3.12）
-├── test_governance_baseline.py     # 治理黄金快照（CLI JSON/CSV/XLSX + cleanup dry-run + MCP 六字段/Schema，见 §10）
-├── test_import_direction.py        # AST 依赖方向断言（分层序 + DFS 无环，见 §10）
-├── golden/                          # 黄金快照基线文件（6 份，治理行为裁判）
+├── test_governance_baseline.py     # CLI JSON/CSV/XLSX、清理预览、MCP 响应与签名
+├── golden/                         # 六份只读快照，分流见 §7
+├── golden_compare.py / test_golden_compare.py  # 字段比对与变异对照，见 §3.16
+├── test_import_direction.py        # AST 依赖分层和无环断言，见 §6a
+├── test_dup_report.py              # 重复锚点计数与错误输入
+├── test_verify.py / test_docs_consistency.py  # 门禁入口和文档守卫
 ├── factories.py                    # 测试数据工厂（ImageScore/Config 模板单一真源）
 ├── test_selection.py / test_selection_contract.py   # 入选算法全分支 + 三层等价契约（A1）
 ├── test_invocation_contract.py / test_cli_preflight.py  # 契约、环境检查与 CLI 预检
@@ -146,7 +157,8 @@ benchmarks/                 # 性能基准（pytest-benchmark，默认排除）
 pyproject.toml              # 单一配置源（PEP 621）
 .coveragerc / .coveragerc-extras  # 覆盖率门禁
 .github/actions/setup-flashgaze/  # CI 装配 composite action（C1 单一真源）
-.github/workflows/          # CI/CD（ci / security / release / extras-health / benchmark）
+.github/workflows/          # CI/CD（ci / security / release / extras-health / benchmark / dup-advisory）
+tools/verify.py             # 本地完整门禁与 CI 主矩阵的测试入口
 tools/dup_report.py         # 重复冗余锚点计数（advisory，治理前后对比）
 docs/agent-context/         # 作用域文档（architecture / pitfalls / fixes / release）
 ```
@@ -172,17 +184,20 @@ docs/agent-context/         # 作用域文档（architecture / pitfalls / fixes 
 
 | Job | 触发 | 阻塞 | 关键步骤 |
 |---|---|---|---|
-| `test` | push/PR | ✅ | 12 腿矩阵（3 OS × 4 Python），覆盖率 fail_under=80；每腿产出 `coverage-*`（只含 coverage.xml）+ `junit-*` 两个产物，并把通过/失败/错误写进 job summary |
+| `test` | push/PR | ✅ | 3 OS × 4 Python，主门槛 80%。各腿运行快测和 MCP 签名，Python 3.12 三腿加装 `xlsx`，两轮核对六份快照。保留 `coverage-*` 与 `junit-*` 产物。 |
 | `typecheck` | push/PR | ✅ | mypy strict 全量（`files = flashgaze + tests + tools/bench`） |
 | `lint` | push/PR | ✅ | ruff check + format --check |
-| `agents-md-integrity` | push/PR | ✅ | `python -m tools.check_agents_md`：AGENTS.md 1-9 节齐全 **且** `docs/agent-context/` 四篇作用域文档存在（纯 stdlib，无需装依赖） |
-| `extras` | push/PR | ✅ | 可选模块硬门槛（mcp_server 82 / webui.app 80 / xlsx_exporter 95）；总下限 50，sentinel 锁存在时抬到 60；`timeout-minutes: 40` 是**余量天花板**而非实测需求（实测 macOS 腿 job 661–882s、测试步 375–505s；起点 `40107357212`、证伪 `40174423841`、实测 `40183752144` 三号必须同时挂在 `ci.yml` 注释里，缺一判红）；ubuntu 侧修复前后无可测变化，恰因 Linux 走 fork、worker 不重导入（见 §3.13）；逐腿产出 `coverage-extras-*` + `junit-extras-*`（名字必须带 `extras` 前缀，否则与 test job 同矩阵名重名报错） |
+| `agents-md-integrity` | push/PR | ✅ | `python -m tools.check_agents_md` 要求本文件第 1–9 节齐全且非空、四篇作用域文档存在。 |
+| `extras` | push/PR | ✅ | 仅覆盖率阻塞，pytest 用例失败可见于 `junit-extras-*`。总下限 50%，锁存在时为 60%。逐模块下限见 [extras-governance.md §2.1](docs/extras-governance.md)。保留 40 分钟预算及三条取证注释，见 §4.11。 |
 | `check-strict` | push/PR | ➡️ 前置 | 读 `.github/extras-strict.lock` sentinel，输出 `strict` 供 `extras` job 决定是否把总下限加严到 60 |
 | `e2e` | push/PR | ✅ | Playwright Chromium + Firefox 双必选门禁 |
 | `e2e-webkit` | 手动 dispatch 且勾选 `run_webkit` | ❌ 非门禁 | `continue-on-error: true`，默认不触发 |
 | `audit` | PR/每日定时 | ✅ | pip-audit 依赖漏洞扫描 |
 | `benchmark` | push/PR/nightly/dispatch | ✅ | 性能回归门禁（mean ±15%）；只跑 `benchmarks/`，测试引擎 `pytest` 与测量引擎 `pytest-benchmark` **均已钉死单版本**——区间式会让 nightly 在无人改代码时换引擎（run 40590781626 的 step 8 因此 1 秒判 rc=1，见 §3.14 / §4.12）；`fullname` 是 `--benchmark-compare` 与 gh-pages 趋势序列的 join key，插件换代失配静默无痕。push 触发同一条 step 8，是本次修复最快的终验通道 |
-| `release` | 标签推送 | ✅ | preflight → build → verify → attest → publish |
+| `release` | 标签推送 | ✅ | preflight → build → verify → attest → publish。最小环境的快速测试排除 `slow`、`e2e` 和 `golden`。 |
+| `dup-report` | push/PR | ❌ 非门禁 | 单次扫描生成日志和摘要，计数只供观察。扫描失败时本次数据不可用。 |
+
+五条包含实图评分的快照标记为 `golden_cv`，主矩阵的其余九腿及 `extras`、`extras-health` 排除这组。`golden` 另包含 MCP 签名。完整腿的 `junit.xml` 与 `junit-golden.xml` 分别记录首轮和独立复验。
 
 > 另有独立 workflow `extras-health.yml`（定时 `collect` / `charts` / `weekly-report`），达到临界点时向仓库写 `.github/extras-strict.lock`，由上表 `check-strict` 消费。两点口径须记住：① `tools/extras_health.py` 用**退出码 2** 表达 critical，`Evaluate health` 步骤只容忍 rc∈{0,2}（写成 `|| true` 或步级 `continue-on-error` 会把真崩溃一起吞掉，见 §3.12）；② R1/R2/R4/R5 的判定集是 `JUDGED_MODULES`（= ci.yml 里带逐模块 `--fail-under` 的 3 个模块），`deduplicator` / `portrait_engine` 因走降级口径**只观测不判死**，代价与锁死方式见 `docs/extras-governance.md` §4。
 
@@ -206,7 +221,7 @@ docs/agent-context/         # 作用域文档（architecture / pitfalls / fixes 
 ## 9. 维护约定
 
 1. **本文件是跨会话项目上下文的导航入口**：详细内容由 `docs/agent-context/` 作用域文档承载。
-2. **保护机制**：`.pre-commit-config.yaml` 的 `agents-md-exists` hook 与 `.github/workflows/ci.yml` 的 `agents-md-integrity` job 强制本文件存在且包含必要章节（1-9 节）。
+2. **保护机制** `.pre-commit-config.yaml` 的 `agents-md-exists` 与 CI 的 `agents-md-integrity` 共用 §7 的文档守卫。
 3. **与 Qoder Memories 的关系**：本文件是**项目级静态上下文**（每次会话自动注入），Qoder Memories 是**用户级可检索记忆**（通过 SearchMemory 查询）。两者互补，不替代。
 4. **更新时机**：
    - 新增架构决策 → 更新 `docs/agent-context/architecture.md` + 本文件 §2 摘要
@@ -218,17 +233,6 @@ docs/agent-context/         # 作用域文档（architecture / pitfalls / fixes 
    - 修改发布流程 → 更新 `docs/agent-context/release.md` + 本文件 §8 摘要
 5. **入库要求（易踩）**：`docs/agent-context/` 四篇作用域文档与 `tools/check_agents_md.py` **必须纳入版本跟踪**。作用域文档存在性检查是阻塞项，但只看磁盘：文件留在工作区时本地必绿，CI 在全新 checkout 上必红。提交前用 `git ls-files docs/agent-context tools/check_agents_md.py` 复核（应为 5 条）。
    - **反向情形**：`.qoder/rules/` 与 `.qoder/` 下其余内容被 `.gitignore` 忽略（`git ls-files .qoder` 为空），是**只对本机 Agent 生效的规则目录**。在其中写的口径同步**不会进入 `main`、CI 与其他开发者都看不到**——需要跨会话/跨人一致的约束必须写进本文件或 `docs/agent-context/`，不能只落在 `.qoder/`。
+6. **一次性记录** 计划完成后把可复用结论和取证位置并入作用域文档，原件在仓库外归档。过期说法直接删除，清理失效引用。
 
----
-
-**最后更新**：2026-12-11（文档盘点与清理轮次，只改文档）。
-
-- **本轮零代码变更**：生产代码 / workflow / 阈值 / 测试矩阵 / 超时预算一条未动。动作是删掉已闭环的历史实施计划
-  （2026-11-06 那轮随 R1–R5 收口，结论与取证已并入 `fixes.md` §4.13/§4.14，归档件不再保留），并把此前散在各版
-  「最后更新」里的 CI 复盘统一收口到 `docs/agent-context/fixes.md` §4.7–§4.14 与 `pitfalls.md` §3.8–§3.15。
-- **CI 取证 run（追溯时按号查远端）**：extras 超时口径 `40107357212`（起点）/ `40174423841`（证伪）/
-  `40183752144`（实测，另有 `40186485850`、`40189037679` 同结论）；pytest 引擎事故 `40590781626`；
-  gh-pages 推送事故 `42129078042`；py3.10 私有符号事故 `42188510332` / `42198208112`，终验 `42200923304`。
-- **仍未闭环的唯一仓库设置项**：Codecov `secrets.CODECOV_TOKEN` 缺失或失效——每条腿报
-  `Token required - not valid tokenless upload`，`fail_ci_if_error: false` 使其恒绿，
-  `extras-ubuntu` / `extras-macos` 两个 flag 长期零数据。属仓库设置，不改代码绕过，也不靠放宽投递方式掩盖。
+> Codecov 上传设置为 `fail_ci_if_error: false`。曾出现 `Token required - not valid tokenless upload`，排查时核对 `CODECOV_TOKEN` 和 `extras-ubuntu` / `extras-macos` 的数据，覆盖率以本地报告和 CI 门禁为准。

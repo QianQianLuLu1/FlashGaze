@@ -12,7 +12,7 @@
 #   make typecheck-posix 以 Linux 视角运行 mypy（python -m mypy --platform linux，
 #                      复现 CI typecheck job；Windows 开发机上 win32-only 的类型错误只有它能暴露）
 #   make check         完整本地守护：lint + format-check + typecheck + typecheck-posix
-#   make verify        一键完整验证：check + test
+#   make verify        跨平台完整验证（静态、文档、覆盖率与黄金快照复验）
 #   make test          运行测试（python -m pytest tests/ -q；默认口径自动排除 e2e，见 pyproject addopts）
 #   make test-all      全量测试（-o addopts= 解除默认过滤，含 e2e；无 e2e 依赖时自动跳过）
 #   make hooks         对所有文件运行 pre-commit（等价于 CI 全量预检）
@@ -49,7 +49,8 @@ typecheck-posix:
 
 check: lint format-check typecheck typecheck-posix
 
-verify: check test
+verify:
+	python -m tools.verify
 
 # -o addopts= 清空 pyproject [tool.pytest.ini_options] addopts 的默认过滤
 # （-m "not e2e"，M-17），使 e2e 也被收集；无 e2e 依赖时 conftest importorskip
