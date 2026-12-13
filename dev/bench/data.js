@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797146662052,
+  "lastUpdate": 1797163358963,
   "repoUrl": "https://github.com/QianQianLuLu1/FlashGaze",
   "entries": {
     "Benchmark": [
@@ -5868,6 +5868,86 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.00001668801056712605",
             "extra": "mean: 408.9243000002796 usec\nrounds: 10"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "283140742+QianQianLuLu1@users.noreply.github.com",
+            "name": "QianQianLuLu1",
+            "username": "QianQianLuLu1"
+          },
+          "committer": {
+            "email": "283140742+QianQianLuLu1@users.noreply.github.com",
+            "name": "QianQianLuLu1",
+            "username": "QianQianLuLu1"
+          },
+          "distinct": true,
+          "id": "890860b41f6dcc79ef4c1593e87ad2aad5838f49",
+          "message": "docs: 同步调用契约、预检、清单恢复与评分任务说明",
+          "timestamp": "2026-12-13T20:01:29+08:00",
+          "tree_id": "dc374bfe5168d47bbc63c682109373081bc01bcb",
+          "url": "https://github.com/QianQianLuLu1/FlashGaze/commit/890860b41f6dcc79ef4c1593e87ad2aad5838f49"
+        },
+        "date": 1797163358703,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "benchmarks/test_batch_bench.py::test_score_batch_small_20",
+            "value": 15.309845944114313,
+            "unit": "iter/sec",
+            "range": "stddev: 0.004368879153064972",
+            "extra": "mean: 65.31744366666459 msec\nrounds: 3"
+          },
+          {
+            "name": "benchmarks/test_cv_engine_bench.py::test_evaluate_2000x1500",
+            "value": 13.913239158895834,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0024899228067018987",
+            "extra": "mean: 71.87398912499975 msec\nrounds: 8"
+          },
+          {
+            "name": "benchmarks/test_cv_engine_bench.py::test_evaluate_512x384",
+            "value": 237.8222945439307,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0000673433840188203",
+            "extra": "mean: 4.204820250000907 msec\nrounds: 8"
+          },
+          {
+            "name": "benchmarks/test_cv_engine_bench.py::test_compute_sharpness_inmemory",
+            "value": 3067.0682150526295,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000010668427980779509",
+            "extra": "mean: 326.04426438648363 usec\nrounds: 1842"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_decode_bgr_jpeg_2000x1500",
+            "value": 21.107554056720083,
+            "unit": "iter/sec",
+            "range": "stddev: 0.005913614528367324",
+            "extra": "mean: 47.37640360000057 msec\nrounds: 10"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_downscale_inter_area_3840",
+            "value": 49.82023990776725,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00019423242351216798",
+            "extra": "mean: 20.072163479166516 msec\nrounds: 48"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_encode_bgr_b64_2000x1500",
+            "value": 106.60402810783238,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00012831348847224306",
+            "extra": "mean: 9.380508576922416 msec\nrounds: 104"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_iter_images_scan",
+            "value": 2043.7848197079318,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000010704131446119815",
+            "extra": "mean: 489.28829999965734 usec\nrounds: 10"
           }
         ]
       }
