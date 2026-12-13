@@ -24,6 +24,7 @@ import pkgutil
 from pathlib import Path
 from types import ModuleType
 
+from flashgaze.defaults import ENV_USER_PLUGINS
 from flashgaze.plugins.base import ScoringPlugin
 from flashgaze.utils.logging import get_logger
 
@@ -37,7 +38,7 @@ def _user_plugins_enabled() -> bool:
     仅当环境变量 FLASHGAZE_USER_PLUGINS 为真值（1/true/yes/on）时返回 True。
     显式传入的 --plugin-dir 不依赖此开关（属用户明确意图）。
     """
-    raw = os.environ.get("FLASHGAZE_USER_PLUGINS", "")
+    raw = os.environ.get(ENV_USER_PLUGINS, "")
     return raw.strip().lower() in ("1", "true", "yes", "on")
 
 

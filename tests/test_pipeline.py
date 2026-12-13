@@ -1,26 +1,33 @@
-"""core/pipeline.py 编排单一真源单测（P3-4.1，三类场景）。
+"""core/pipeline.py 编排单一真源单测。
 
 mock ``make_scorer``（pipeline 命名空间注入）隔离真实评分引擎；
 异常透传契约（不包装）、frozen 契约、空图合法值契约逐项钉住。
+任务模式复用真实评分器，用请求桩与去重桩验证恢复前后的整批语义。
 """
 
 from __future__ import annotations
 
 import dataclasses
 import shutil
+import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from flashgaze.core import deduplicator, pipeline
+from flashgaze.core.factory import make_scorer
 from flashgaze.core.pipeline import (
     PreparedBatch,
     prepare,
     score_prepared,
     summary_extras,
 )
+from flashgaze.core.vlm_client import BREAKER_MIN_SAMPLE, VLM_CIRCUIT_OPEN, VLMClient
+from flashgaze.plugins.base import PluginScore, ScoringPlugin
 from flashgaze.utils.config import build_config
-from tests.factories import make_score
+from tests.factories import make_config_direct, make_score
 
 
 @pytest.fixture()
@@ -171,3 +178,161 @@ def test_prepared_batch_frozen(tmp_path: Path, config: Any) -> None:
     batch = PreparedBatch(workspace=tmp_path, images=[], config=config)
     with pytest.raises(dataclasses.FrozenInstanceError):
         batch.images = ["x"]  # type: ignore[misc]
+
+
+def test_score_prepared_reuses_scorer(sharp_img: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    config = make_config_direct(workers=1)
+    scorer = make_scorer(config)
+    batch = PreparedBatch(Path(sharp_img).parent, config, [sharp_img])
+    monkeypatch.setattr(pipeline, "make_scorer", lambda cfg: pytest.fail("重复装配"))
+    seen: list[int] = []
+    scores, _, stats = score_prepared(
+        batch, scorer=scorer, progress_callback=lambda done, total: seen.append(done)
+    )
+    assert seen == [1]
+    assert [s.path for s in scores] == [sharp_img]
+    assert stats == scorer.phase1_stats and stats is not scorer.phase1_stats
+
+
+@pytest.mark.parametrize("threshold", [None, 0.0])
+def test_task_finalizes_like_full_batch(
+    tmp_path: Path,
+    gray_img: str,
+    corrupted_img: str,
+    monkeypatch: pytest.MonkeyPatch,
+    threshold: float | None,
+) -> None:
+    """跨断点重复图占用 top 名额，插件按扫描顺序执行，阈值优先且坏图始终排除。"""
+    for name in ("a.jpg", "b.jpg", "c.jpg"):
+        shutil.copy(gray_img, tmp_path / name)
+    shutil.copy(corrupted_img, tmp_path / "bad.jpg")
+    config = make_config_direct(
+        directory=str(tmp_path),
+        workers=1,
+        top=2,
+        threshold=threshold,
+        enable_plugins=True,
+        dedup=True,
+        dedup_threshold=3,
+    )
+    batch = prepare(config.directory, config)
+    evaluated: list[str] = []
+    encoded: list[str] = []
+    distances: list[int] = []
+
+    class Bonus(ScoringPlugin):
+        def evaluate(self, img_path: str) -> PluginScore | None:
+            evaluated.append(img_path)
+            if Path(img_path).name == "c.jpg":
+                return PluginScore("bonus", 10, 1)
+            return None
+
+    class FakePHash:
+        def encode_image(self, path: str) -> str:
+            encoded.append(path)
+            return Path(path).name
+
+        def find_duplicates(
+            self, encoding_map: dict[str, str], max_distance_threshold: int
+        ) -> dict[str, list[str]]:
+            distances.append(max_distance_threshold)
+            paths = {name: path for path, name in encoding_map.items()}
+            return {paths["a.jpg"]: [paths["c.jpg"]]}
+
+    monkeypatch.setattr("flashgaze.plugins.discover_plugins", lambda directory: [Bonus()])
+    monkeypatch.setitem(sys.modules, "imagededup.methods", SimpleNamespace(PHash=FakePHash))
+    monkeypatch.setattr(deduplicator, "_IMAGEDEDUP_AVAILABLE", True)
+    monkeypatch.setattr(deduplicator, "PHash", FakePHash)
+    expected, _, _ = score_prepared(batch)
+    assert evaluated == batch.images
+    evaluated.clear()
+    encoded.clear()
+    distances.clear()
+
+    task_config = dataclasses.replace(config, workers=4)
+    task = pipeline.TaskScorer(task_config)
+    assert not task.uses_vlm
+    scored = []
+    for index, path in enumerate(batch.images):
+        if index == 2:
+            task = pipeline.TaskScorer(task_config)
+        result, elapsed, stats, outcome = task.score(path)
+        assert not result.selected and not result.deduped
+        assert elapsed >= 0 and not any(stats.values())
+        assert outcome is None
+        scored.append(result)
+    assert not evaluated and not encoded
+    task.finalize(scored)
+    assert scored == expected
+    assert evaluated == batch.images
+    assert sorted(encoded) == sorted(s.path for s in scored if not s.error)
+    assert distances == [config.dedup_threshold]
+    assert [s.file for s in scored if s.deduped] == ["a.jpg"]
+    assert [s.file for s in scored if s.selected] == (
+        ["c.jpg"] if threshold is None else ["c.jpg", "b.jpg"]
+    )
+
+
+def test_task_replays_only_vlm_samples(
+    sharp_img: str, corrupted_img: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """恢复成功、失败及无请求的记录，临界点前后不重复请求。"""
+    config = make_config_direct(
+        no_vlm=False,
+        api_key="k",
+        api_base="http://127.0.0.1",
+        vlm_provider="openai",
+        vlm_seed=42,
+        vlm_temperature=0.25,
+        vlm_breaker_threshold=2,
+    )
+    calls: list[dict[str, Any]] = []
+
+    def post(client: VLMClient, payload: dict[str, Any]) -> dict[str, Any] | None:
+        calls.append(payload)
+        if len(calls) == 2:
+            return {"choices": [{"message": {"content": '{"adjustment": 2}'}}]}
+        return None
+
+    def fail_encode(path: str) -> str:
+        raise ValueError("预检失败")
+
+    monkeypatch.setattr(VLMClient, "_post_with_retry", post)
+    task = pipeline.TaskScorer(config)
+    outcomes = [task.score(path)[3] for path in (sharp_img, sharp_img, sharp_img, corrupted_img)]
+    with monkeypatch.context() as context:
+        context.setattr("flashgaze.core.vlm_client.encode_image_b64", fail_encode)
+        failed, _, _, sample = task.score(sharp_img)
+        assert failed.vlm_error == "预检失败"
+        outcomes.append(sample)
+    assert outcomes == [False, True, False, None, None]
+    assert len(calls) == 3
+    assert summary_extras(config) == {
+        "vlm_sampling": {"provider": "openai", "seed": 42, "temperature": 0.25}
+    }
+    assert all((call["seed"], call["temperature"]) == (42, 0.25) for call in calls)
+
+    resumed = pipeline.TaskScorer(config)
+    for outcome in outcomes:
+        resumed.replay(outcome)
+    before = resumed.uses_vlm
+    assert resumed.score(sharp_img)[3] is False
+    assert before and not resumed.uses_vlm
+    result, _, _, skipped = resumed.score(sharp_img)
+    assert skipped is None and result.vlm_error == VLM_CIRCUIT_OPEN
+    assert len(calls) == 4
+
+
+def test_task_replays_failure_rate_boundary() -> None:
+    config = make_config_direct(
+        no_vlm=False,
+        api_key="k",
+        api_base="http://127.0.0.1",
+        vlm_breaker_threshold=BREAKER_MIN_SAMPLE + 1,
+    )
+    resumed = pipeline.TaskScorer(config)
+    for _ in range(BREAKER_MIN_SAMPLE - 1):
+        resumed.replay(False)
+    before = resumed.uses_vlm
+    resumed.replay(False)
+    assert before and not resumed.uses_vlm

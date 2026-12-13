@@ -7,6 +7,7 @@
   （C-01：扫描排除导出副本目录与 EXIF 备份目录）；
 - ``score_prepared``：``make_scorer`` + ``score_paths`` + 评分段计时 +
   ``phase1_stats`` 副本；
+- ``TaskScorer``：可恢复任务逐图评分、熔断回放与全量入选；
 - ``summary_extras``：``vlm_sampling`` 回显（键集合冻结 CR-6）。
 
 职责边界（spec §6.4 / design §2.5）：
@@ -31,12 +32,14 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
 from flashgaze.core.cleanup import exclusion_dirs
 from flashgaze.core.factory import make_scorer
+from flashgaze.core.hybrid_scorer import HybridScorer
+from flashgaze.core.selection import mark_selected
 from flashgaze.core.vlm_client import sampling_params_for_config
 from flashgaze.models.schemas import Config, ImageScore
 from flashgaze.utils.image_io import iter_images
@@ -61,7 +64,7 @@ class PreparedBatch:
     images: list[str] = field(default_factory=list)
 
 
-def prepare(directory: str, config: Config) -> PreparedBatch:
+def prepare(directory: str, config: Config, *, extra_exclude: Path | None = None) -> PreparedBatch:
     """扫描目录产出 PreparedBatch（resolve + iter_images + C-01 排除）。
 
     不校验目录存在性（不存在时 ``iter_images`` 返回空迭代器，空 images
@@ -70,12 +73,16 @@ def prepare(directory: str, config: Config) -> PreparedBatch:
     Args:
         directory: 待扫描目录（config.directory 同源）。
         config: 装配后的 Config。
+        extra_exclude: 除原有导出与备份目录外，本次导出的实际目标目录。
 
     Returns:
         PreparedBatch（workspace 已 resolve；images 为绝对路径字符串列表）。
     """
     ws = Path(directory).resolve()
-    images = list(iter_images(str(ws), exclude_dirs=exclusion_dirs(config, ws)))
+    excluded = exclusion_dirs(config, ws)
+    if extra_exclude is not None:
+        excluded.add(extra_exclude.resolve())
+    images = list(iter_images(str(ws), exclude_dirs=excluded))
     return PreparedBatch(workspace=ws, images=images, config=config)
 
 
@@ -83,27 +90,76 @@ def score_prepared(
     batch: PreparedBatch,
     *,
     progress_callback: ProgressCallback | None = None,
+    scorer: HybridScorer | None = None,
 ) -> tuple[list[ImageScore], int, dict[str, int]]:
     """对已扫描批次执行评分，返回 (scored, elapsed_ms, phase1_stats)。
 
     评分异常向上抛出**不包装**（含 BrisqueIntegrityError 供应链信号与
     构造期 ValueError——「异常 → 码」语义留入口层）；elapsed_ms 为
-    **评分段口径**（make_scooter 构造起至 score_paths 返回，与三入口
-    现状计时起点一致）；phase1_stats 返回副本（调用方持有不影响 scorer
-    内部状态，scorer 用后即弃）。
+    **评分段口径**（默认含 make_scorer 构造时间，直至 score_paths 返回）；
+    phase1_stats 返回副本，复用评分器时下一次调用不会重置旧结果。
 
     Args:
         batch: ``prepare`` 的产物。
         progress_callback: 透传给 ``score_paths`` 的进度回调（可 None）。
+        scorer: 可复用按 batch.config 装配的评分器，共享批级 VLM 客户端。
 
     Returns:
         (scored, elapsed_ms, phase1_stats) 三元组。
     """
     start = time.time()
-    scorer = make_scorer(batch.config)
+    if scorer is None:
+        scorer = make_scorer(batch.config)
     scored = scorer.score_paths(batch.images, progress_callback=progress_callback)
     elapsed_ms = int((time.time() - start) * 1000)
     return scored, elapsed_ms, dict(scorer.phase1_stats)
+
+
+class TaskScorer:
+    """单写者按扫描顺序逐图执行，持久化和中断策略留给任务入口。"""
+
+    def __init__(self, config: Config) -> None:
+        self._config = config
+        # 单图阶段只产出原始分。插件的批级生命周期及跨图去重留到全量收尾。
+        single = replace(config, workers=1, dedup=False, enable_plugins=False)
+        self._batch = PreparedBatch(Path(config.directory).resolve(), single)
+        self._scorer = make_scorer(single)
+
+    @property
+    def uses_vlm(self) -> bool:
+        """当前单元是否可能请求 VLM（CV 失败、编码失败仍可跳过）。"""
+        client = self._scorer.vlm_client
+        return client is not None and not client._is_breaker_open()
+
+    def score(self, path: str) -> tuple[ImageScore, int, dict[str, int], bool | None]:
+        """返回原始评分、耗时、看门狗统计和本图对熔断器贡献的样本。"""
+        client = self._scorer.vlm_client
+        # 单图串行且 score_paths 返回时已收回 VLM 线程，前后计数差只属于本图。
+        # 预检失败也可能带 vlm_error，只有客户端实际计入的结果才可回放。
+        total = client._breaker_total if client else 0
+        failures = client._breaker_failures if client else 0
+        batch = replace(self._batch, images=[path])
+        (result,), elapsed, stats = score_prepared(batch, scorer=self._scorer)
+        result.selected = result.deduped = False
+        outcome = None
+        if client is not None and client._breaker_total > total:
+            outcome = client._breaker_failures == failures
+        return result, elapsed, stats, outcome
+
+    def replay(self, outcome: bool | None) -> None:
+        """按已提交顺序恢复连续失败及失败率计数，不重发请求。"""
+        client = self._scorer.vlm_client
+        if client is not None and outcome is not None:
+            client._record_vlm_outcome(outcome)
+
+    def finalize(self, scored: list[ImageScore]) -> None:
+        """对扫描原序的全量原始分执行 score_paths 的批级后处理。"""
+        if self._config.enable_plugins:
+            self._scorer._run_plugins(scored)
+        scored.sort(key=lambda s: (-s.score, s.path))
+        mark_selected(scored, self._config)
+        if self._config.dedup:
+            self._scorer.deduplicator.mark_duplicates(scored, encodings=None)
 
 
 def summary_extras(config: Config) -> dict[str, Any] | None:

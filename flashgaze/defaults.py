@@ -95,6 +95,8 @@ ENV_ALLOW_PRIVATE_TARGETS = "FLASHGAZE_ALLOW_PRIVATE_TARGETS"
 # 一致；与 CLI --config-file 同层（逐键合并、显式传入的键优先），低于各
 # FLASHGAZE_* 值变量。不做默认路径探测，未设置即不加载。
 ENV_CONFIG_FILE = "FLASHGAZE_CONFIG_FILE"
+# 用户目录插件仅显式选择后才加载。
+ENV_USER_PLUGINS = "FLASHGAZE_USER_PLUGINS"
 
 # ── MCP 路径边界（mcp_server 允许扫描根，审查项 H-12）────
 # 逗号分隔的允许根目录列表：MCP 上传/单图评分仅允许读取这些根内的图片，
@@ -104,6 +106,10 @@ ENV_MCP_ALLOWED_ROOTS = "FLASHGAZE_MCP_ALLOWED_ROOTS"
 
 # 选取默认值
 DEFAULT_TOP = 30
+
+# 显式可恢复评分任务，隐藏目录由 iter_images 排除。
+SCORE_TASK_DIR_NAME = ".flashgaze_tasks"
+SCORE_TASK_ID_PATTERN = r"[A-Za-z0-9_-]{1,64}"
 
 # ── 清理删除护栏（core/cleanup.classify_and_delete）──────
 # 实际删除模式下，待删数量占可评分图的比例超过此值时整批拦截（一张不删），
