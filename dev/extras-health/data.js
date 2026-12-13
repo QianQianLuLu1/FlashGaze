@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797070764765,
+  "lastUpdate": 1797149531987,
   "repoUrl": "https://github.com/QianQianLuLu1/FlashGaze",
   "entries": {
     "FlashGaze Extras Coverage": [
@@ -2972,6 +2972,63 @@ window.BENCHMARK_DATA = {
             "range": "RANGE",
             "unit": "%",
             "extra": "2026-12-12T10:19:13.327184+00:00"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "QianQianLuLu1",
+            "username": "QianQianLuLu1",
+            "email": "283140742+QianQianLuLu1@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "QianQianLuLu1",
+            "username": "QianQianLuLu1",
+            "email": "283140742+QianQianLuLu1@users.noreply.github.com"
+          },
+          "id": "6992e69b8982177da084b89135861612d51608b2",
+          "message": "docs(p4): 记录 CI #43 三红根因（§4.15）与「平台可变字节」新坑（§3.16）\n\n- fixes.md §4.15：run 48959328497 的 11 红逐条归因（golden 分隔符 / ruff format /\n  mypy 10–11 条），含「windows py3.12 未复现、不声称已修」的边界声明；\n  CI 终验写入 run 49001145267（= #44，21 job = 20 success + 1 skipped，0 失败）。\n- pitfalls.md §3.16：快照由单一平台生成时，比对入口必须对**两侧**归一\n  「平台可变字节」（临时目录前缀 + 路径分隔符），且归一必须带反向对照，\n  否则退化为吞差异；顺带记「新增测试也要过 ruff/mypy」与 os.name vs sys.platform。\n\n仅文档，代码零改动。",
+          "timestamp": "2026-12-12T17:30:32Z",
+          "url": "https://github.com/QianQianLuLu1/FlashGaze/commit/6992e69b8982177da084b89135861612d51608b2"
+        },
+        "date": 1797149531136,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "flashgaze.mcp_server",
+            "value": 87.39,
+            "range": "RANGE",
+            "unit": "%",
+            "extra": "2026-12-13T08:11:55.466385+00:00"
+          },
+          {
+            "name": "flashgaze.webui.app",
+            "value": 85.77,
+            "range": "RANGE",
+            "unit": "%",
+            "extra": "2026-12-13T08:11:55.466385+00:00"
+          },
+          {
+            "name": "flashgaze.core.xlsx_exporter",
+            "value": 100,
+            "range": "RANGE",
+            "unit": "%",
+            "extra": "2026-12-13T08:11:55.466385+00:00"
+          },
+          {
+            "name": "flashgaze.core.deduplicator",
+            "value": 83.72,
+            "range": "RANGE",
+            "unit": "%",
+            "extra": "2026-12-13T08:11:55.466385+00:00"
+          },
+          {
+            "name": "flashgaze.core.portrait_engine",
+            "value": 51.11,
+            "range": "RANGE",
+            "unit": "%",
+            "extra": "2026-12-13T08:11:55.466385+00:00"
           }
         ]
       }
