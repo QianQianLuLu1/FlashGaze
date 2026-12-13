@@ -4,7 +4,7 @@ description: >-
   AI 辅助图片评分与筛选工具。当用户需要评估本地图片质量、批量打分、
   筛选高质量照片、从图片目录中选出最佳图片时使用此技能。
   支持四种工作模式：目录批量评分（CLI/MCP）、上传图片列表评分（MCP）、
-  工作空间原地清理（MCP `cleanup_workspace_images`）、CLI 工作空间清理与回滚（`flashgaze cleanup` / `flashgaze restore`）。
+  MCP 和 CLI 工作空间清理与回滚。两种通道都支持预检和导出精选，MCP 可直接复用评分结果。
   CV 客观评分（清晰度+曝光度）与 VLM 场景补偿混合评分，
   支持可选 CV 增强维度：构图（实验性）、噪点（BRISQUE）、色彩丰富度、人像专项、PHash 去重，
   全部默认关闭，按需通过 --enable-composition / --enable-noise / --enable-color / --enable-portrait / --enable-dedup 启用。
@@ -54,7 +54,7 @@ metadata:
 |---|---|---|
 | **目录评分** | 对某个目录下所有图片评分 | CLI 或 MCP `score_images` |
 | **上传评分** | 对指定路径列表的图片评分（不依赖目录结构） | MCP `score_uploaded_images` |
-| **工作空间清理（MCP）** | 评分后原地移除低分图（进 `.flashgaze_deleted/` 回收站），仅限工作空间内 | MCP `cleanup_workspace_images` |
+| **工作空间清理（MCP）** | 默认预览，实际清理默认进回收站，可按清单恢复 | `cleanup_workspace_images`、`restore_workspace_images` |
 | **工作空间清理（CLI）** | 纯命令行场景：评分后移除低分图，默认 dry-run，可回滚 | `flashgaze cleanup <目录>`；回滚 `flashgaze restore <审计清单>` |
 
 ## 前置安装
@@ -77,6 +77,23 @@ $env:FLASHGAZE_API_KEY="sk-your-key"
 # Linux / macOS
 export FLASHGAZE_API_KEY="sk-your-key"
 ```
+
+## 先读取调用契约并预检
+
+```bash
+flashgaze --contract
+flashgaze --check
+flashgaze --check score ./photos --top 30 --json --no-vlm
+flashgaze --check cleanup ./photos --apply --no-vlm
+```
+
+- `--contract` 直接返回 JSON。区分契约格式 `contract_version` 与包版本 `version`。用 `cli.commands.<子命令>.inputSchema` 校验参数对象，属性名取自解析器的目标字段，`x-flags` 给出对应命令行选项。再按 `exit_codes`、`environment`、`image`、`cleanup`、`task`、`diagnostics` 读取各项约定。
+- 用 `image` 校验完整评分记录，再用 `degradation.image` 下的各条 JSON Schema 区分图片损坏、未启用 VLM、VLM 失败和 VLM 已参与评分。补偿值为零时仍可能匹配 `vlm_applied`。
+- Windows 下通过管道读取 JSON 时，可给子进程设置 `PYTHONUTF8=1`，并按 UTF-8 解码 stdout。
+- `--check` 单用检查环境，带原命令参数时预检该调用。它不会执行评分、发出 VLM 请求、写文件或消耗 `--api-key-file -` 的 stdin。预检通过后仍需按原命令执行。
+- MCP 读取资源 `flashgaze://contract`，用 `tools/list` 获取实际输入 Schema。调用 `check_invocation(tool="score_images", arguments={"directory": "C:/photos", "top": 30, "no_vlm": True})` 检查工具参数和本地环境。本文以函数调用形式表示 MCP 客户端请求，工具返回的是 JSON 文本。
+- 进入环境检查后，读取 `details.checks`、`details.warnings`、`details.deferred`。有 `details.effective` 时可核对本次装配的评分选项。清理预检不会生成待删清单的指纹。若警告中有 `FLASHGAZE_MCP_ALLOWED_ROOTS`，先调整工作空间或恢复允许根再清理。MCP 恢复预检只检查路径与类型，需通过恢复试运行检查逐条记录。
+- 启用 VLM 却缺密钥时，预检、MCP 评分及显式加 `--json` 的常规 CLI `score` / `cleanup` 返回 `code=6`，`details.kind="missing_api_key"`、`details.retryable=false`、`details.next_action="configure_api_key_or_disable_vlm"`。先设置 `FLASHGAZE_API_KEY` 或选择纯 CV，再发起调用。避免原样重试。
 
 ## 模式一：目录评分（CLI）
 
@@ -103,6 +120,21 @@ flashgaze <图片目录路径> --top 30 --json --export
 ```bash
 flashgaze <图片目录路径> --threshold 75 --json
 ```
+
+### 长任务与超时恢复（CLI）
+
+为每批图片预先选定 ID，使用 1–64 位英文字母、数字、下划线或连字符，避开 Windows 设备保留名。任务保存在评分目录的 `.flashgaze_tasks/<ID>/`。以下示例使用纯 CV，有 VLM 配置时可在首次和续跑命令中都去掉 `--no-vlm`。
+
+```bash
+flashgaze score ./photos --task trip_01 --task-budget 45 --top 30 --no-vlm
+flashgaze score ./photos --task-status trip_01
+flashgaze score ./photos --task-result trip_01
+```
+
+1. 首行创建或续跑。输入和评分配置须一致，同一任务仅允许一个进程写入，固定串行（`--workers 1`）。`--task-budget` 是本次评分的软预算（有限正数，单位秒），至少处理一张待评图，再在图片之间检查。CV 看门狗超时会记录该图错误，有剩余图片时暂停。
+2. 执行命令（即使加 `--json`）及只读的第二行都返回 JSON 状态。读取 `task`、`state`、`completed`、`total`、`errors` 和 `vlm_degraded`。正常暂停、完成与查询成功均返回 0。`running` 时继续查询，`paused` 或 `interrupted` 时重复首行，`failed` 时检查错误日志。续跑跳过已提交图片，含已记录的错误和 VLM 降级。
+3. 若 `state=uncertain`，进程中断前的 VLM 请求可能已计费。先核实，再决定是否接受重复费用。仅在确认后才向原命令追加 `--task-retry-uncertain N`，N 取响应中的 `uncertain_index`（从 1 起）。未确认就续跑或并发写入返回 1。
+4. 第三行只读。完成前返回状态与已提交的 `images`，无 `selected` 和 `deduped`。`completed` 后返回全量插件评分、排序、入选和去重后的标准报告。插件副作用可能重复。任务模式不支持 `--output`、CSV、XLSX、EXIF、复制移动及相应输出路径。
 
 ## 模式二：上传图片评分（MCP）
 
@@ -133,88 +165,60 @@ score_single_image(image_path="C:/photos/img1.jpg", no_vlm=True)
 - **仅删除 workspace 目录内的文件**，绝不影响目录外任何资料
 - **双重路径穿越检查**：解析真实路径后用 `relative_to` 校验，防止 `../` 或符号链接逃逸
 - **默认 dry_run=True**：先试运行确认要删除哪些文件，再设 `dry_run=False`
-- **不 unlink，先进回收站**：`dry_run=False` 把每张同卷改名进 `<workspace>/.flashgaze_deleted/deleted_<UTC>_<pid>/`，并向 `<workspace>/.flashgaze_deleted_<UTC>_<pid>.jsonl` 追加审计记录（原路径 / 回收站路径 / SHA256 / 大小 / 评分）。回收站移动失败**绝不降级为直接 unlink**
-- **95% 批量护栏**：待删数占**可评分图**比例 > `CLEANUP_MAX_DELETE_RATIO`(0.95) 且评分图 ≥ `CLEANUP_GUARD_MIN_SAMPLE`(6) 张时整批拦截、一张不删（损坏图不计入分母，防止其稀释比例绕过拦截）
-- **两步确认（force ↔ 指纹强绑定）**：护栏拦截后须传 `force=True` **加上**先前 dry_run 报告 `summary.fingerprint` 的**匹配**值；只给 `force=True` 或指纹过期本身就会被拦
+- 保留默认 `recycle=True`。`dry_run=False` 时把每张同卷改名进 `<workspace>/.flashgaze_deleted/deleted_<UTC>_<pid>/`，并向 `<workspace>/.flashgaze_deleted_<UTC>_<pid>.jsonl` 追加审计记录（原路径 / 回收站路径 / SHA256 / 大小 / 评分）。回收站移动失败**绝不降级为直接 unlink**
+- `recycle=False` 直接删除且无法恢复。MCP 对该开关本身不额外要求 `force`，CLI 的 `--no-recycle` 必须与 `--force` 和匹配指纹一起使用。需要回滚时保留回收站。
+- MCP 实际删除时，未设 `force=True` 且评分记录总数不少于 6、待删数占可评分图比例超过 95%，就会整批拦截。损坏图计入记录总数，计算比例时排除。只有 CLI 支持调整最小样本量。
+- MCP 预览不检查指纹。实际强制删除时，须同时传 `force=True` 和已核对的 `confirm_fingerprint`（取自预览的 `summary.fingerprint`），指纹缺失或过期均整批拦截。CLI 预览也要求 `--force` 与 `--confirm-fingerprint` 同行。
 - **删除前再次校验**：每个文件删除前都重新检查路径边界
 
-### 使用流程
+### 从同一份评分结果导出或清理
+
+先确认工作空间位于 `FLASHGAZE_MCP_ALLOWED_ROOTS` 内，以便通过 MCP 恢复。示例使用允许根 `C:/photos`。只把可信、未经修改的评分结果应用于内容未变的同一目录。
 
 ```python
 import json
 
-# 五个 MCP 工具都返回 **JSON 字符串**（源码里 `return json.dumps(report, ...)`，
-# 返回类型注解为 `-> str`），不是 dict。直接下标会 TypeError，必须先解析。
-
-# 第一步：试运行，查看将要删除哪些文件，并记下返回的 summary.fingerprint
-report = json.loads(
-    cleanup_workspace_images(
-        workspace="C:/my-photos",
-        top=30,
-        no_vlm=True,
-        dry_run=True,  # 默认值，只报告不删除
-    )
-)
-fingerprint = report["summary"]["fingerprint"]
-
-# 第二步：人工核对 details.blocked_files / pending_delete 后实际删除
-#   常规批次（未触发 95% 护栏）直接删除即可：
-cleanup_workspace_images(
-    workspace="C:/my-photos",
-    top=30,
-    no_vlm=True,
-    dry_run=False,
-)
-
-#   被护栏拦截过（第一次返回 status="blocked" / code=1 / summary.force_required=true）
-#   才需要 force + 指纹同行；缺指纹或指纹来自过期清单 → 再次 blocked，一张不删：
-cleanup_workspace_images(
-    workspace="C:/my-photos",
-    top=30,
-    no_vlm=True,
-    dry_run=False,
-    force=True,
-    confirm_fingerprint=fingerprint,
-)
+workspace = "C:/photos"
+options = {"top": 30, "no_vlm": True}
+report = json.loads(score_images(directory=workspace, **options))
+if report["code"] != 0:
+    raise RuntimeError(report["details"] or report["message"])
+reuse = dict(options, scored=report["images"], trust_scored=True)
 ```
 
-> Agent 注意：`force=True` 单独调用**不会**成功删除，它自己就是被拦的那一步。拿到 `blocked`
-> 后正确做法是重跑 `dry_run=True` 取新指纹，再 `force` + `confirm_fingerprint` 同行。
+`export_selected_images` 和 `cleanup_workspace_images` 共用预评分的信任规则。省略 `scored` 时全部重算。提供 `scored` 且保留默认 `trust_scored=False` 时只复用损坏标记，其余图重新评分。设为 `True` 时按路径复用已有分数，新增图片补评，再按当前 `threshold` 或 `top` 重算入选，去重标记的副本不入选。分数须为 `[0, 100]` 内的有限数值。清理的 `summary.scored_source` 依次为 `engine`、`engine_with_caller_errors`、`caller`。导出传入 `scored` 时也返回这一来源标记。
 
-### 阈值模式
+**导出分支** 默认复制入选图片到工作空间内的 `./精选`。先检查 `code` 和 `summary.export_failed`，部分失败时查看 `details.failures`。清理清单不能撤销导出移动。
 
 ```python
-cleanup_workspace_images(
-    workspace="C:/my-photos",
-    threshold=75.0,  # 分数低于 75 的图片将被删除
-    no_vlm=True,
-    dry_run=False,
-)
+exported = json.loads(export_selected_images(directory=workspace, **reuse))
 ```
 
-### 预评分复用（scored）与来源可信度（C-09）
-
-`cleanup_workspace_images` 接受可选的 `scored` 参数（ImageScore 列表，通常来自先前的 `score_images` 调用），但其分数**默认不被信任**：仅复用损坏标记（error 非 None 的图归入 unevaluated、不重解码），分数一律重算——防止被注入提示词的 Agent 伪造预评分（想保留的打高分、想删的打低分）逐图指定删除集合。
+**清理分支** 先预览，核对 `details.deleted_files`、`details.blocked_files` 和 `summary.fingerprint`。保留 `recycle=True`，确认后再执行第二次调用。
 
 ```python
-# prior_scores 取自先前评分报告的 images 数组——报告是 JSON 字符串，须先解析：
-#   prior_scores = json.loads(score_images(directory="C:/my-photos", no_vlm=True))["images"]
-
-# 默认（安全）：传入 scored 仅复用损坏标记，分数重算
-# → summary.scored_source == "engine_with_caller_errors"
-cleanup_workspace_images(workspace="C:/my-photos", top=30, scored=prior_scores)
-
-# 显式信任复用（需要与先前评分报告保持决策一致时）：
-# → summary.scored_source == "caller"；scored 中分数须为有限值且落在 [0, 100]，
-#   任一违反整体拒绝执行（code=4），不会静默钳制
-cleanup_workspace_images(workspace="C:/my-photos", top=30, scored=prior_scores, trust_scored=True)
+preview = json.loads(cleanup_workspace_images(workspace=workspace, **reuse))
 ```
 
-实际口径始终以 `summary.scored_source` 透明标注：`engine`（全量重算）/ `caller`（信任复用）/ `engine_with_caller_errors`（仅复用损坏标记）。
+```python
+result = json.loads(cleanup_workspace_images(workspace=workspace, dry_run=False, **reuse))
+```
 
-### 返回结构
+若实际清理返回 `status="blocked"`，`details.kind` 标明 `force_required` 或 `confirm_required`，按 `details.next_action="review_dry_run_and_confirm_fingerprint"` 重跑预览并人工核对。只有确认可以放行时，才在实际调用中一并传入 `force=True` 和 `confirm_fingerprint=preview["summary"]["fingerprint"]`。单独强制或传入旧指纹都会被拦截。阈值模式可把评分和后续调用的 `top=30` 一并换成 `threshold=75.0`。
 
-工具返回标准**六字段** Schema 的 **JSON 字符串**（须 `json.loads` 后才是 dict，与其他 MCP 工具一致）；清理类工具 `images` 恒为 `null`，逐项明细在 `details` **里**，不是顶层键：
+**回滚分支** 清理成功或部分失败后，保存 `summary.delete_manifest` 并检查 `summary.audit_failed`。若为 `true`，清单可能缺失或不完整，需先核对回收站。将有效清单原样传给 `restore_workspace_images`，默认预览每条记录和冲突。恢复拒绝覆盖同名文件。
+
+```python
+manifest = result["summary"]["delete_manifest"]
+if manifest:
+    plan = json.loads(restore_workspace_images(manifest=manifest))
+```
+
+核对预览结果后调用 `restore_workspace_images(manifest=manifest, dry_run=False)`。检查 `summary.restored`、`summary.failed` 和 `details.failed`。任一条目失败时返回 `status="partial"`、`code=5`，按 `details.failed[].kind` 逐项处理，例如 `target_exists` 表示原位置已有同名文件。
+
+### 清理返回结构
+
+MCP 工具返回六个顶层字段的 JSON 字符串。清理和恢复工具的 `images` 为 `null`，明细在 `details` 中。以下示例仅展示清理报告结构，省略明细数组内容并缩短指纹。
 
 ```json
 {
@@ -236,7 +240,7 @@ cleanup_workspace_images(workspace="C:/my-photos", top=30, scored=prior_scores, 
     "confirm_required": false,
     "recycle": true,
     "delete_manifest": "C:/my-photos/.flashgaze_deleted_2026-10-17T091200Z_1234.jsonl",
-    "audit_failed": 0,
+    "audit_failed": false,
     "vlm_applied": 0,
     "vlm_degraded": 0,
     "delete_failures": 0,
@@ -245,8 +249,8 @@ cleanup_workspace_images(workspace="C:/my-photos", top=30, scored=prior_scores, 
   },
   "images": null,
   "details": {
-    "kept_images": [...],
-    "deleted_files": ["img_001.jpg", "img_002.jpg"],
+    "kept_images": [],
+    "deleted_files": [],
     "blocked_files": [],
     "unevaluated_files": []
   }
@@ -256,7 +260,7 @@ cleanup_workspace_images(workspace="C:/my-photos", top=30, scored=prior_scores, 
 - `details.blocked_files` 列出被安全检查拦截的文件（路径在工作空间外、非普通文件、删除失败等），格式为 `"<路径> (<原因>)"`。
 - `summary.force_required=true` → 95% 护栏整批拦截；`summary.confirm_required=true` → `force` 缺指纹或指纹不符。两者本次都**一张未删**，待删项全在 `blocked_files`。
 - `dry_run=True` 时读 `summary.fingerprint`（待删清单指纹）与 `details.deleted_files`（此时装的是**待删**列表）。
-- `summary.delete_manifest` 仅在确有实际删除时非 `null`；它是 `flashgaze restore` 的回滚输入。
+- `summary.delete_manifest` 仅在确有实际删除时非 `null`。回收站模式下，它是 MCP `restore_workspace_images` 或 CLI `flashgaze restore` 的输入。
 
 **护栏拦截（非成功收场）**：`status="blocked"`、`code=1`，六字段结构不变，`summary` 与 `details.blocked_files` 完整可读。等价 CLI 用退出码 `1`。
 
@@ -269,19 +273,18 @@ cleanup_workspace_images(workspace="C:/my-photos", top=30, scored=prior_scores, 
 
 ## 模式四：工作空间清理（CLI）
 
-纯命令行用户也能用：把工作空间清理能力暴露为 `flashgaze cleanup` 子命令，
-复用与 MCP 完全相同的评分 + 删除 + 安全校验逻辑（代码唯一来源 `flashgaze/core/cleanup.py`）。
+`flashgaze cleanup` 和 MCP 共用 `flashgaze/core/cleanup.py` 的分类、删除与回收逻辑。
 
 > 兼容垫片：`flashgaze <目录> [flags]` 等价 `flashgaze score <目录> [flags]`，
 > 原有目录评分入口零改动；显式 `flashgaze cleanup <目录>` 才进入清理模式。
 
-### 安全保证（与 MCP 一致）
+### CLI 安全保证
 
 - **仅删除 workspace 目录内的文件**，绝不影响目录外任何资料
 - **双重路径穿越检查**：解析真实路径后用 `relative_to` 校验，防止 `../` 或符号链接逃逸
 - **默认 `--dry-run`**：只报告待删文件列表，**绝不默认删除**
 - **`--apply` 不 unlink**：每张同卷改名进 `<目录>/.flashgaze_deleted/deleted_<UTC>_<pid>/`，并落 JSONL 审计清单 `<目录>/.flashgaze_deleted_<UTC>_<pid>.jsonl`；移动失败绝不降级为直接删除。唯一直接删除出口是 `--no-recycle`，且必须配 `--force`
-- **95% 批量护栏**：待删占可评分图 > `CLEANUP_MAX_DELETE_RATIO`(0.95) 且评分图 ≥ `CLEANUP_GUARD_MIN_SAMPLE`(6) 张 → 整批拦截、一张不删、退出码 `1`
+- 实际删除时，若评分记录总数达到 `--guard-min-sample`（默认 6），且待删占可评分图的比例超过 95%，比例护栏会整批拦截，退出码为 `1`
 - **两步确认**：`--force` 必须与 dry_run 报告 `summary.fingerprint` 的匹配值（`--confirm-fingerprint`）同行；单独 `--force` **在评分开始前**就被拒（退出码 `1`），不白烧 VLM 算力
 - **删除前再次校验**：每个文件删除前都重新 `stat`，拒绝符号链接/设备文件/目录（TOCTOU）
 
@@ -293,15 +296,15 @@ cleanup_workspace_images(workspace="C:/my-photos", top=30, scored=prior_scores, 
 flashgaze cleanup <图片目录路径> --top 30 --no-vlm --dry-run --json
 
 # 第二步：人工核对后实际删除（进回收站，可回滚）
-flashgaze cleanup <图片目录路径> --top 30 --no-vlm --apply
+flashgaze cleanup <图片目录路径> --top 30 --no-vlm --apply --json
 
-# 仅当第一步返回「护栏拦截」（退出码 1）时，才需要 force + 指纹同行：
+# 若实际删除被比例护栏拦截，重跑试运行并人工核对后再放行
 flashgaze cleanup <图片目录路径> --top 30 --no-vlm \
-    --apply --force --confirm-fingerprint <第一步的 summary.fingerprint>
+    --apply --json --force --confirm-fingerprint <最新试运行的 summary.fingerprint>
 
-# 删错了？按审计清单整批回滚（先加 --dry-run 预览）
-flashgaze restore <图片目录路径>/.flashgaze_deleted_<UTC>_<pid>.jsonl --dry-run
-flashgaze restore <图片目录路径>/.flashgaze_deleted_<UTC>_<pid>.jsonl
+# 使用实际清理返回的 summary.delete_manifest，先预览，再按确认结果恢复
+flashgaze restore <清单> --dry-run --json
+flashgaze restore <清单> --json
 ```
 
 ### 阈值模式
@@ -327,14 +330,14 @@ flashgaze cleanup <图片目录路径> --top 30 --no-vlm --json
 |---|---|
 | `flashgaze <目录>` / `flashgaze score <目录>` | 目录评分（默认模式） |
 | `flashgaze cleanup <目录>` | 工作空间清理（默认 `--dry-run`） |
-| `flashgaze restore <清单>` | 按 cleanup 写出的 JSONL 审计清单整批回滚（位置参数，无 `--json`） |
+| `flashgaze restore <清单>` | 按清理清单恢复，默认执行。加 `--json` 输出 `summary`、`restored` 和 `failed` |
 | `--dry-run` / `--apply`（cleanup，互斥） | 试运行（默认） vs 实际移除（进回收站，非 unlink） |
 | `--force`（cleanup） | 越过 95% 批量护栏；**必须**与 `--confirm-fingerprint` 同行，单独使用退出码 `1` |
-| `--confirm-fingerprint FP`（cleanup） | 带 `--json` 的 dry_run 报告里 `summary.fingerprint` 的待删清单指纹（人类可读报告只打印 `<指纹>` 占位符）；缺失/过期即整批拦截 |
+| `--confirm-fingerprint FP`（cleanup） | 来自已核对的 `--dry-run --json` 报告的 `summary.fingerprint`。强制删除时缺失或过期即整批拦截 |
 | `--no-recycle`（cleanup） | 直接删除、不进回收站（无回滚点），须配 `--force` |
 | `--guard-min-sample N`（评分组共用） | 护栏启用所需最少评分图数（默认 6 = `CLEANUP_GUARD_MIN_SAMPLE`，下限 1）；声明在评分参数组里，故 `score` 也接受该旗，但它只对删除护栏生效；护栏不可经配置关闭 |
 | `--dry-run`（restore） | 只报告将恢复哪些文件，不实际移动 |
-| `--json`（cleanup） | 结构化结果输出到 stdout |
+| `--json`（cleanup） | 默认将清理报告输出到 stdout。搭配 `--output` 时只在文件写入失败时回退到 stdout |
 | `--output PATH`（cleanup） | 报告写入文件（需搭配 --json） |
 
 ## MCP Server 配置
@@ -355,7 +358,7 @@ flashgaze cleanup <图片目录路径> --top 30 --no-vlm --json
 }
 ```
 
-`env` 字段可选：`FLASHGAZE_MCP_ALLOWED_ROOTS` 为逗号分隔的允许扫描根（上传/单图评分可读取的目录白名单）；未配置时默认仅限服务器启动目录内的图片。
+`FLASHGAZE_MCP_ALLOWED_ROOTS` 为上传评分、单图评分和清理恢复指定允许根，多个目录用逗号分隔。未配置时默认为服务器启动目录。恢复使用允许根内的 `.flashgaze_deleted_*.jsonl` 清单，记录中的工作空间必须与清单所在目录一致。
 
 ### MCP 工具列表
 
@@ -364,8 +367,10 @@ flashgaze cleanup <图片目录路径> --top 30 --no-vlm --json
 | `score_images` | 对目录下所有图片批量评分 |
 | `score_single_image` | 评分单张图片 |
 | `score_uploaded_images` | 对上传的图片路径列表评分 |
-| `export_selected_images` | 评分后复制/移动高分图到目标目录 |
-| `cleanup_workspace_images` | 工作空间原地清理：删除低分图，保留高分图 |
+| `check_invocation` | 预检工具名和参数，不执行目标操作 |
+| `export_selected_images` | 复制或移动入选图，支持 `scored`、`trust_scored` |
+| `cleanup_workspace_images` | 预览或实际清理低分图，默认进回收站 |
+| `restore_workspace_images` | 按清单恢复，默认 `dry_run=True` 只预览 |
 
 ## 返回码
 
@@ -376,27 +381,29 @@ flashgaze cleanup <图片目录路径> --top 30 --no-vlm --json
 | 2 | API 调用失败（保留码：非致命时降级为 0——VLM 失败回退纯 CV） |
 | 3 | 目录无效或无图片 |
 | 4 | 图片处理错误（单图损坏/不支持等评分阶段失败，降级为 `error` 字段；BRISQUE 模型完整性校验失败终止整批时也返回本码） |
-| 5 | 导出/删除失败（含部分失败：① 存在未能导出的入选图，CLI 退出码 5 / MCP `status="partial"`，见 `summary.export_failed` 与 `details.failures`；② 实际删除时存在删除失败的低分图，CLI 退出码 5 / MCP `status="partial"`，见 `summary.delete_failures` 与 `details.delete_failures`） |
+| 5 | 导出、输出、任务读写、删除或恢复失败，含部分失败。MCP `status="partial"` 时分别查 `details.failures`、`details.delete_failures` 或 `details.failed` |
 | 6 | 配置错误（缺 API Key 且未 --no-vlm） |
 | 7 | EXIF 写入失败（见 `summary.exif_failed`） |
 | 8 | 未预期的内部错误（`main` 兜底：stderr 单行「未预期的内部错误（类型）: 信息」，无 traceback；堆栈需 `--verbose`） |
 
 ## Agent 调用要点
 
-1. **stdout 取 JSON，stderr 取日志**：两个流互不污染，Agent 可靠解析
-2. **先判返回码**：`returncode == 0` 才解析 stdout
-3. **设超时**：大批量建议 `timeout=600` 秒
+1. CLI 日志和进度走 stderr。需要结构化报告时用 `--json`，任务模式自动输出 JSON。`score --json --output PATH` 同时打印报告，`cleanup --json --output PATH` 成功写文件后不打印。
+2. 检查进程退出码，并解析 JSON 模式下非空的 stdout。清理被拦截（1）、部分删除或恢复失败（5）仍可有报告。导出失败（5）或 EXIF 写入失败（7）时评分报告本身仍可能是 `code=0`。MCP 同时看 `status` 和 `code`，读到 `details.retryable=false` 时先按 `details.next_action` 处置。
+3. 大批量用 `--task`，通过 `Popen.wait(timeout=...)` 限制调用方等待时间，超时后保留子进程并用 `--task-status` 查询。持续读取或重定向输出流，避免管道写满导致阻塞。
 4. **可复现**：`--no-vlm` 模式下同一张图多次评分完全一致
 5. **降级健壮**：单张图片损坏不中断，该图 `error` 字段记录原因，整体仍返回 0
 6. **清理模式先 dry_run**：MCP 设 `dry_run=True` 确认待删文件列表，再 `dry_run=False` 执行；
    CLI 等价写法是 `flashgaze cleanup <目录> --dry-run` 先确认、`--apply` 再删除（CLI 默认即 dry-run，绝不默认删除）
-7. **VLM 字段可能为空**：`vlm_reason` / `vlm_provider` 在 `--no-vlm` 或 VLM 失败时为空串，解析时需容错
+7. `vlm_applied=true` 表示 VLM 参与评分，补偿可以为零。`vlm_error` 非空表示降级为纯 CV，含熔断跳过。未启用 VLM 时两者分别为 `false` 和空串。
 8. **多 VLM 提供商路由**：全部 provider 默认走内置 pin-IP 直连层，无需额外依赖，litellm 缺失不影响默认路径；仅 opt-in LiteLLM 后端需要 `pip install -e ".[vlm-multi]"`
 
 ## CLI 选项速查
 
 | 选项 | 说明 |
 |---|---|
+| `--contract` | 输出 JSON 调用契约，单独使用 |
+| `--check` | 检查环境，或放在原参数之前预检具体命令 |
 | `--top N` | 选前 N 张（默认 30） |
 | `--threshold SCORE` | 分数阈值（替代 --top） |
 | `--export` | 复制高分图到 ./精选/ |
@@ -413,11 +420,11 @@ flashgaze cleanup <图片目录路径> --top 30 --no-vlm --json
 | `--enable-color` | 启用色彩丰富度评分（HSV 直方图分布） |
 | `--enable-portrait` | 启用人像专项评分（需 face_recognition） |
 | `cleanup <目录>` | CLI 工作空间清理子命令，默认 `--dry-run`；`--apply` 才移除（进回收站，可回滚） |
-| `--dry-run` / `--apply` | cleanup 专用（互斥）：试运行（默认） vs 实际移除 |
-| `--force` + `--confirm-fingerprint` | cleanup 专用：仅在 95% 护栏拦截时使用，**两者必须同行**（指纹取自带 `--json` 的 dry_run 报告 `summary.fingerprint`）；单独 `--force` 退出码 1 |
+| `--dry-run` / `--apply` | cleanup 的预览与实际移除开关，互斥。restore 也接受 `--dry-run` |
+| `--force` + `--confirm-fingerprint` | cleanup 比例护栏放行或 `--no-recycle` 需要这两项。指纹取自 `--dry-run --json` 报告的 `summary.fingerprint`，单独 `--force` 退出码 1 |
 | `--no-recycle` | cleanup 专用：跳过回收站直接删除（无回滚点），须配 `--force` |
 | `--guard-min-sample N` | 声明在评分参数组（`score` 亦接受），但只对 cleanup 的 95% 删除护栏生效；默认 6 = `CLEANUP_GUARD_MIN_SAMPLE`，下限 1 |
-| `restore <清单>` | 按 cleanup 写出的 `.flashgaze_deleted_<UTC>_<pid>.jsonl` 整批回滚；支持 `--dry-run` |
+| `restore <清单>` | 按清理清单整批回滚，支持 `--dry-run` 和 `--json` |
 | `--enable-dedup` | 启用 PHash 图片去重（需 imagededup） |
 | `--dedup-threshold N` | PHash 汉明距离阈值（默认 8，越小越严格） |
 | `--weights JSON` | 自定义权重 JSON，可选 key：composition/noise/color |
@@ -485,6 +492,7 @@ export FLASHGAZE_CONFIG_FILE=/path/to/config.json
 - `FLASHGAZE_API_BASE_ALLOWLIST`：逗号分隔的主机后缀。**一旦提供即整体替换内置官方域名清单，不是追加**（内置清单为 `dashscope.aliyuncs.com`、`dashscope-intl.aliyuncs.com`、`api.openai.com`、`api.anthropic.com`、`localhost`、`host.docker.internal`；值为空或全非法时才回落这六项）。因此只加一个自托管域名而不把仍需覆盖的官方域名一并列出，那六个官方端点会反过来开始告警。匹配口径为「主机相等，或以 `.条目` 结尾」，因此 `dashscope.aliyuncs.com.evil.com` **不会**误命中。
 - `FLASHGAZE_ALLOW_UNTRUSTED_API_BASE=1`：声明当前端点已确认为可信，非白名单端点不再告警（自托管 / 自建网关场景）。
 - 私网/回环主机在 `provider=ollama` 或 `FLASHGAZE_ALLOW_PRIVATE_TARGETS=true` 下免白名单校验（仍走 pin-IP 直连与 SSRF 防护）。
+- `FLASHGAZE_ALLOW_PRIVATE_TARGETS` 和 `FLASHGAZE_ALLOW_UNTRUSTED_API_BASE` 仅在取值为 `1`、`true`、`yes` 或 `on` 时覆盖配置文件，忽略大小写。设为 `false` 或 `0` 不会关闭配置文件中已开启的选项。
 - Agent 调用 CLI 传密钥时优先用 `--api-key-file PATH`（`-` 表示从 stdin 读取），避免密钥进入进程命令行；它与 `--api-key` 互斥（同时提供时退出码 1）。
 
 ### 降级行为

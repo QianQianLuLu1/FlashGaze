@@ -24,7 +24,10 @@
 - **混合评分引擎**：CV 层（清晰度+曝光度）→ VLM 层（场景补偿）→ 混合评分器（最终分）
 - **可选 CV 增强**：构图（实验性）/ BRISQUE 噪点 / 色彩丰富度 / 人像专项 / PHash 去重（全部默认关闭）
 - **三入口一致性**：CLI + MCP Server + Web GUI，配置优先级链统一
-- **清理安全护栏**：默认 dry-run；实际删除先同卷改名进 `.flashgaze_deleted/` 回收站并落 JSONL 审计清单（可 `flashgaze restore <清单>` 回滚），**绝不裸 unlink**（唯一例外 `--no-recycle`，须配 `--force`）；`--force` 必须配 dry_run 清单指纹 `--confirm-fingerprint`（两步确认）；95% 批量删除比例护栏（`--guard-min-sample`，默认 6，不可经配置关闭）；路径边界校验，绝不影响目录外文件
+- **调用契约与预检** 见架构 §2.7。CLI 用 `--contract`、`--check`，MCP 用 `flashgaze://contract`、`check_invocation` 和 `tools/list`。MCP 导出与清理都可复用 `scored`，默认不信任传入分数。
+- **CLI 可恢复评分**通过 `score --task ID` 显式启用。每个任务串行逐图提交，续跑跳过已提交项，最后全量入选与去重。VLM 回执不确定时禁止自动重试（详见架构 §2.6）。
+- **清理安全护栏** 默认试运行，实际清理默认同卷移入 `.flashgaze_deleted/` 并写 JSONL 清单。保持工作空间边界、95% 比例护栏和强制删除的指纹确认。CLI `--no-recycle` 需要 `--force` 和指纹，MCP `recycle=False` 本身不额外要求 `force`，这两种直接删除都不可回滚。
+- **清理恢复** 复用 `restore_from_manifest`。CLI `flashgaze restore <清单>` 默认实际恢复，支持 `--dry-run` 和 `--json`。MCP `restore_workspace_images` 默认预览，清单须位于允许根内。
 
 > 完整细节 → [docs/agent-context/architecture.md](docs/agent-context/architecture.md)
 
@@ -108,11 +111,14 @@ flashgaze/                  # 源码根目录
 ├── __init__.py             # 唯一版本源（__version__）
 ├── __main__.py             # python -m flashgaze 入口
 ├── defaults.py             # 默认配置 + FLASHGAZE_CONFIG_FILE
-├── mcp_server.py           # MCP Server（5 个工具；评分编排经 core/pipeline 薄壳化）
+├── mcp_server.py           # MCP Server（7 个工具和 flashgaze://contract 资源）
 ├── cli/                    # CLI 入口（parser.py 参数面 + entry.py 子命令 score/cleanup/restore + progress.py）
+│   └── contract.py          # 从解析器、模型及常量生成 CLI 与 MCP 共用的调用契约
 ├── core/                   # 核心评分逻辑（cv_engine / vlm_client / hybrid_scorer / cleanup 等）
 │   ├── selection.py        # 入选算法唯一实现（A1：threshold/top/deduped 单一真源）
-│   └── pipeline.py         # 评分编排单一真源（A2/A3：prepare/score_prepared/summary_extras）
+│   ├── pipeline.py         # 评分编排单一真源（prepare/score_prepared/summary_extras/TaskScorer）
+│   ├── preflight.py        # CLI 与 MCP 共用的本地环境检查和错误处置建议
+│   └── score_task.py       # CLI 评分任务的持久化、进度查询与恢复
 ├── models/                 # 数据模型（options.py::ScoringOptions）
 ├── plugins/                # 插件发现器
 ├── utils/                  # 工具函数（atomic_write / config / image_io / logging / net_guard）
@@ -132,6 +138,9 @@ tests/                      # 单元测试 + fixtures（e2e 默认排除）
 ├── golden/                          # 黄金快照基线文件（6 份，治理行为裁判）
 ├── factories.py                    # 测试数据工厂（ImageScore/Config 模板单一真源）
 ├── test_selection.py / test_selection_contract.py   # 入选算法全分支 + 三层等价契约（A1）
+├── test_invocation_contract.py / test_cli_preflight.py  # 契约、环境检查与 CLI 预检
+├── test_mcp_stdio.py               # MCP 标准输入输出通道端到端验证
+├── test_score_task.py / test_score_task_e2e.py      # 可恢复评分协议与跨进程中断、超时回归
 └── test_pipeline.py                # 评分编排单一真源单测（A2/A3）
 benchmarks/                 # 性能基准（pytest-benchmark，默认排除）
 pyproject.toml              # 单一配置源（PEP 621）
@@ -148,12 +157,12 @@ docs/agent-context/         # 作用域文档（architecture / pitfalls / fixes 
 
 1. **先锁行为再抽取**：公共函数抽取遵循「锁行为（黄金快照 + characterization）→ 抽实现 → 委托 → 留别名 shim → 删旧码」五步法；委托前先交付等价性契约测试（同输入同输出断言）。
 2. **错误语义留调用方**：公共模块只返回事实（bool/Path/None/异常透传），不抛业务异常、不写日志、不 sys.exit、不映射退出码——「异常→码」「拒绝文案」「告警抑制口径」全部留入口层。
-3. **冻结契约零触碰**：CLI 子命令语义 / MCP 5 工具签名与六字段 Schema / ExitCode 数值 / MANIFEST_COLUMNS / stdout-stderr 分工是字节级冻结契约，改动须同步 CHANGELOG 与黄金快照。
+3. **冻结契约零触碰**：CLI 子命令语义 / MCP 工具签名与六字段 Schema / ExitCode 数值 / MANIFEST_COLUMNS / stdout-stderr 分工是字节级冻结契约，改动须同步调用契约、CHANGELOG 与黄金快照。
 4. **utils 不得 import core**：分层序 defaults(0)→models(1)→utils(2)→plugins(3)→core(4)→入口层(5)，`tests/test_import_direction.py` AST 断言 + DFS 无环自动守护。
 5. **别名 shim 保留一个发版周期**：委托收敛后的旧私有名（`is_within_directory` / `_reselect` 等）保留别名，删除前置条件为相关契约测试先解除引用。
 6. **spawn worker 导入链红线**：`hybrid_scorer` 的模块顶层不得新增重可选依赖导入；新公共模块若被入口层导入则安全，被 worker 链引用必须按需导入（§3.13）。
 7. **入口旋钮单一真源**：三入口评分旋钮经 `knobs_for(entry)` 声明，`tests/test_entry_contract.py` 双向差集断言（漏接与多接均判红）。
-8. **评分编排单一真源**：目录评分的「扫描→评分」编排走 `core/pipeline.py`（prepare/score_prepared）；入口只保留参数守卫与错误语义映射。
+8. **评分编排单一真源**：目录评分的「扫描→评分」编排走 `core/pipeline.py`（prepare/score_prepared，可恢复任务用 TaskScorer）；入口只保留参数守卫与错误语义映射。
 9. **报告文本形态冻结**：stdout JSON 报告统一经 `Exporter.dump_report_text`（indent=2 形态是黄金快照的字节依据）；`_error` 单行 dumps 是另一冻结形态，不得互相混用。
 10. **测试数据走工厂**：`tests/factories.py` 的 `make_score`/`make_config_direct` 是 ImageScore/Config 测试构造模板；新测试不再手写逐字段构造（schema 映射契约测试例外）。
 

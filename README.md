@@ -29,6 +29,7 @@ Hybrid CV + VLM engine for scoring and filtering photos on your machine, designe
 | Architecture | [How It Works](#how-it-works) | [工作原理](#工作原理) |
 | Install | [Installation](#installation) | [安装](#安装) |
 | Usage | [Quick Start](#quick-start) | [快速开始](#快速开始) |
+| Contract | [Invocation contract and preflight](#invocation-contract-and-preflight) | [调用契约与预检](#调用契约与预检) |
 | CLI | [CLI Options](#cli-options) | [CLI 选项](#cli-选项) |
 | Cleanup | [CLI Options: cleanup and restore](#cli-options-cleanup-and-restore) | [CLI 选项：cleanup 与 restore](#cli-选项cleanup-与-restore) |
 | MCP | [MCP Server](#mcp-server) | [MCP Server](#mcp-server-1) |
@@ -60,7 +61,7 @@ Picking the best shots from a folder of hundreds is tedious. FlashGaze automates
 - **Score explainability** — every VLM adjustment carries a ≤20-character `vlm_reason` and a `vlm_provider` tag in CSV/JSON output
 - **Scene-based scoring** — `--scene auto/portrait/landscape/still_life` applies differentiated prompts for each scene type
 - **Reproducible** — same image, same score, every run in `--no-vlm` mode (10/10 consistency verified); with VLM enabled, sampling is fixed by default (`temperature=0`, `seed=42` where the provider supports it) and echoed in `summary.vlm_sampling` — provider-side determinism at `temperature=0` is best-effort, not bit-for-bit guaranteed
-- **Agent-friendly** — stdout carries clean JSON, stderr carries logs, standard exit codes, safe to call via `subprocess`
+- **Agent-friendly** — inspect the JSON contract, check an invocation offline, and read JSON results separately from logs on stderr
 - **Zero-cost mode** — `--no-vlm` runs entirely offline with no API key required
 - **MCP Server built-in** — callable directly from Claude Code, TRAE, Cursor, Codex, and any MCP-compatible tool
 - **Graceful degradation** — a corrupted image gets `score=0` with an `error` field; VLM failure falls back to CV-only; neither interrupts the batch
@@ -155,22 +156,19 @@ flashgaze ./photos --top 30 --json --export
 # Threshold mode (score >= 75 selected)
 flashgaze ./photos --threshold 75 --json --csv
 
-# Workspace cleanup — dry-run first (reports only, deletes nothing).
-# --json is required here: the pending-delete list fingerprint lives only in the JSON
-# summary, the human-readable report just prints a `<fingerprint>` placeholder.
+# Review pending_delete and summary.fingerprint before applying.
 flashgaze cleanup ./photos --top 30 --no-vlm --dry-run --json
 
-# Workspace cleanup — actually delete low-score images. Nothing is unlinked: each file is
-# renamed into ./photos/.flashgaze_deleted/deleted_<UTC>_<pid>/ and one JSONL audit line
-# (original path / recycle path / SHA256 / size / score) is appended to the manifest
-flashgaze cleanup ./photos --top 30 --no-vlm --apply
+# After confirmation, recycle low-scoring images and save summary.delete_manifest.
+flashgaze cleanup ./photos --top 30 --no-vlm --apply --json
 
-# Only when the batch guard blocks (>95% of scoreable images would go): take the
-# fingerprint from the `--json` dry-run report and pass it back together with --force
-flashgaze cleanup ./photos --top 30 --no-vlm --apply --force --confirm-fingerprint <summary.fingerprint>
+# Only if the ratio guard blocked cleanup, preview and confirm the list again.
+# Substitute its summary.fingerprint for FINGERPRINT.
+flashgaze cleanup ./photos --top 30 --no-vlm --apply --json --force --confirm-fingerprint FINGERPRINT
 
-# Roll a batch back from its audit manifest (add --dry-run to preview the restore plan)
-flashgaze restore ./photos/.flashgaze_deleted_2026-10-17T091200Z_1234.jsonl
+# To roll back, replace MANIFEST with summary.delete_manifest. Preview first.
+flashgaze restore MANIFEST --dry-run --json
+flashgaze restore MANIFEST --json
 ```
 
 <details>
@@ -205,6 +203,60 @@ flashgaze restore ./photos/.flashgaze_deleted_2026-10-17T091200Z_1234.jsonl
 ```
 
 </details>
+
+### Resumable directory scoring
+
+Choose an ID before starting. Repeat the first command with the same inputs and scoring options to resume. Omit `--no-vlm` on every run to use your configured VLM.
+
+```bash
+flashgaze score ./photos --task trip_01 --task-budget 45 --top 30 --no-vlm
+flashgaze score ./photos --task-status trip_01
+flashgaze score ./photos --task-result trip_01
+```
+
+- **Storage and concurrency.** IDs match `[A-Za-z0-9_-]{1,64}` excluding Windows device names. Each task under `./photos/.flashgaze_tasks/<ID>/` has one writer and scores images serially. For a comparable one-shot run, use `--workers 1`. A second writer exits with code 1. Use a new ID if the inputs or scoring settings change.
+- **Retention.** Keep the whole task directory for recovery. It contains the SQLite checkpoint and the final `report.json`. Queries need no API key. A resume checks the ordered image paths, file contents and effective scoring settings before issuing requests.
+- **Timing.** `--task-budget` sets a positive, finite number of seconds per scoring run. The first pending image starts even with a tiny budget. The CLI checks the budget between images, so an in-flight call can overrun it. A CV watchdog timeout commits the image error and pauses if more images remain.
+- **Progress.** Both `--task` (even with `--json`) and the read-only `--task-status` print JSON with `task`, `state`, `total`, `completed`, `errors` and `vlm_degraded`. Check `state` even on exit 0, which includes successful reads, pauses and completion. Poll while `running`, resume after `paused` or `interrupted`, and inspect stderr on `failed`. Resuming skips committed images, including recorded errors and VLM fallbacks.
+- **Uncertain charges.** If the process dies during a VLM call, the provider may have charged for an uncommitted result. When `state` is `uncertain`, an ordinary resume exits with code 1. To accept a possible extra charge, append `--task-retry-uncertain N` to the original command, with N set to the one-based `uncertain_index`.
+- **Results.** Once `completed`, `--task-result` returns the standard JSON report after global plugin scoring, ranking, selection and deduplication. Earlier reads return status and committed `images` without `selected` or `deduped`. Third-party plugin side effects may repeat. Task mode rejects `--output`, CSV, XLSX, EXIF, image copy/move and their destination options.
+
+When a caller has a shorter timeout, keep the process alive and query its status. Redirect stdout to avoid blocking on an unread pipe and reap the child when it exits.
+
+```python
+import subprocess
+
+cmd = ["flashgaze", "score", "./photos"]
+args = ["--task", "trip_01", "--task-budget", "45", "--top", "30", "--no-vlm"]
+proc = subprocess.Popen(cmd + args, stdout=subprocess.DEVNULL)
+while proc.poll() is None:
+    try:
+        proc.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        subprocess.run(cmd + ["--task-status", "trip_01"], check=True)
+if proc.returncode:
+    raise SystemExit(proc.returncode)
+subprocess.run(cmd + ["--task-result", "trip_01"], check=True)
+```
+
+## Invocation contract and preflight
+
+```bash
+flashgaze --contract
+flashgaze --check
+flashgaze --check score ./photos --top 30 --json --no-vlm
+flashgaze --check cleanup ./photos --apply --no-vlm
+```
+
+`--contract` prints the contract itself as JSON. Use `contract_version` for the contract format and `version` for FlashGaze. Validate only supplied arguments against `cli.commands.<command>.inputSchema` (JSON Schema 2020-12). Keys are parser destination names. For example, `{"directory":"./photos","no_vlm":true}` maps to `./photos --no-vlm` via `x-flags`. Use `--check` for rules that depend on the effective configuration. MCP clients can read the same contract at `flashgaze://contract` and use `tools/list` for the live tool schemas.
+
+For JSON over a pipe on Windows, set `PYTHONUTF8=1` in the child process environment and decode stdout as UTF-8.
+
+Run `--check` alone for a local environment check, or put it before the intended arguments to validate that invocation. In MCP, call `check_invocation(tool="score_images", arguments={"directory": "./photos", "top": 30, "no_vlm": True})`. Preflight does not score images, contact the VLM, or modify files. It leaves stdin untouched for `--api-key-file -`. When present, `details.checks` reports local capabilities, `details.warnings` flags possible degradation or risks, and `details.deferred` lists checks that require execution. Run a separate cleanup preview to obtain the pending list and its fingerprint. MCP restore preflight checks the manifest path and file type. A restore preview checks individual records and conflicts.
+
+Preflight and MCP tools return JSON with `status`, `code`, `message`, `summary`, `images` and `details`. A missing VLM key returns code 6 with `details.kind="missing_api_key"`, `details.retryable=false` and `details.next_action="configure_api_key_or_disable_vlm"`. Set `FLASHGAZE_API_KEY` or disable VLM before retrying. Ordinary CLI `score` and `cleanup` with an explicit `--json` emit this error on stdout and keep the diagnostic on stderr.
+
+**Read the process exit code even when stdout contains JSON.** A score report can have `code=0` while export or EXIF write-back failed (exit 5 or 7). A cleanup report can describe a blocked batch (1) or a partial deletion (5). Parse the report when present. With `--json --output PATH`, scoring also prints the report, while cleanup prints it only if writing the file fails. Logs and progress go to stderr.
 
 ## CLI Options
 
@@ -259,9 +311,9 @@ The table above is the `score` surface. `flashgaze cleanup` shares the scoring k
 | `--dry-run` | Report only, delete nothing — **the default** (mutually exclusive with `--apply`) |
 | `--apply` | Actually remove low-score images. Nothing is unlinked: each file is renamed into `<workspace>/.flashgaze_deleted/deleted_<UTC>_<pid>/` and an audit line (original path / recycle path / SHA256 / size / score) is appended to `<workspace>/.flashgaze_deleted_<UTC>_<pid>.jsonl` |
 | `--force` | Bypass the 95% batch-deletion guard. **Must** be paired with `--confirm-fingerprint`; `--force` on its own is rejected with exit code 1 **before scoring starts** (no VLM cost is burned on an input that cannot pass) |
-| `--confirm-fingerprint FP` | The `summary.fingerprint` of the pending-delete list, taken from an earlier **`--json`** dry-run report (the human-readable report prints only a `<fingerprint>` placeholder). Missing or stale → the whole batch is blocked, nothing is deleted, exit code 1 (`status="blocked"` over MCP) |
+| `--confirm-fingerprint FP` | Pair `--force` with `summary.fingerprint` from the reviewed `--dry-run --json` report. A missing or stale fingerprint when forcing deletion blocks the whole batch with exit code 1 (`status="blocked"` over MCP) |
 | `--no-recycle` | Delete in place instead of moving to the recycle bin — no rollback point, therefore requires `--force` |
-| `--guard-min-sample N` | Fewest scored images before the ratio guard engages (default 6 = `CLEANUP_GUARD_MIN_SAMPLE`, floored at 1). Declared in the shared scoring group, so `score` accepts it too, though it only constrains the deletion guard. The guard cannot be switched off by configuration. Bypassing it is the only path that needs `--force` **plus** a matching fingerprint — the flag itself needs neither |
+| `--guard-min-sample N` | Fewest scored images before the ratio guard engages (default 6 = `CLEANUP_GUARD_MIN_SAMPLE`, floored at 1). Declared in the shared scoring group, so `score` accepts it too, though it only constrains the deletion guard. Changing this setting cannot disable the guard. `--force` always requires a matching fingerprint |
 
 `flashgaze restore` rolls one cleanup batch back from its audit manifest:
 
@@ -269,7 +321,8 @@ The table above is the `score` surface. `flashgaze cleanup` shares the scoring k
 |---|---|
 | `MANIFEST` (positional) | The `.flashgaze_deleted_<UTC>_<pid>.jsonl` written by `cleanup --apply` |
 | `--dry-run` | Report which files would be moved back; move nothing |
-| `--verbose`, `--version` | Same as `score` (no `--json` on this subcommand) |
+| `--json` | Print `summary`, `restored` and `failed` as JSON. A missing manifest returns a six-field error with code 1. Without `--dry-run`, the CLI performs the restore |
+| `--verbose`, `--version` | Same as `score` |
 
 Both the recycle directory and the manifest start with `.`, so `iter_images` skips them: a deleted batch is never re-picked-up by a later `score` / `export` / `cleanup` run.
 
@@ -343,10 +396,11 @@ flashgaze ./landscapes --scene landscape --top 30 --json
 
 ## Explainability
 
-Every VLM-adjusted image carries two extra fields in both JSON and CSV output:
+Use these JSON and CSV fields to distinguish a VLM result from a fallback.
 
 - `vlm_reason` — a ≤20-character Chinese reason from the VLM (e.g. `背景虚化`, `逆光剪影`, `技术失误`). Empty string when `--no-vlm` or VLM failure.
 - `vlm_provider` — the provider that produced the adjustment (e.g. `qwen`, `openai`). Empty string when `--no-vlm` or VLM failure.
+- `vlm_applied=true` means the VLM contributed, even if `vlm_adjustment` is zero. A non-empty `vlm_error` marks fallback to CV, including a circuit breaker skip. Cleanup reports count these cases in `summary.vlm_applied` and `summary.vlm_degraded`.
 
 ```json
 {
@@ -375,7 +429,7 @@ All four enhancement dimensions are **off by default** and degrade gracefully wh
 
 ## Optional Features
 
-Every optional capability is off by default and degrades gracefully when its dependency is missing. Install only what you need:
+Install the extras you need. Missing CV enhancements can reduce the available metrics. Requesting EXIF or XLSX output without the required dependency returns code 6.
 
 | Extra | Install | Enable | What it adds | Details |
 |---|---|---|---|---|
@@ -426,8 +480,19 @@ FlashGaze ships with a built-in MCP Server. After installing with `pip install -
 | `score_images` | Batch-score all images in a directory |
 | `score_single_image` | Score a single image with detailed metrics |
 | `score_uploaded_images` | Score a list of image paths (no directory structure needed) |
-| `export_selected_images` | Score and copy/move high-score images to a target directory |
-| `cleanup_workspace_images` | Score and delete low-score images in-place (with `dry_run` safety) |
+| `check_invocation` | Check a tool name and its arguments without executing the tool |
+| `export_selected_images` | Copy or move selected images, optionally reusing scores |
+| `cleanup_workspace_images` | Preview a cleanup or move low-scoring images to the recycle bin |
+| `restore_workspace_images` | Preview or restore a cleanup batch from its manifest |
+
+**From scoring to export or rollback in MCP**
+
+1. Choose a workspace under `FLASHGAZE_MCP_ALLOWED_ROOTS` so that MCP can restore the batch. Cleanup preflight lists this variable in `details.warnings` if the workspace is outside the allowed roots. Call `score_images(directory="./photos", top=30, no_vlm=True)`. Parse the JSON text and keep the `images` array.
+2. To export, call `export_selected_images(directory="./photos", top=30, no_vlm=True, scored=images, trust_scored=True)`. Use this trust setting only with an unmodified report from a trusted source and unchanged files. Check `summary.scored_source` when supplying `scored`. Export and cleanup both recompute selection with the current `threshold` or `top`, scoring new files as needed. By default, passing `scored` reuses only error markers and recalculates scores.
+3. To clean up, call `cleanup_workspace_images(workspace="./photos", top=30, no_vlm=True, scored=images, trust_scored=True)` with the same trusted report. Review `details.deleted_files` and `summary.fingerprint`. Once confirmed, repeat with `dry_run=False` and keep `recycle=True`. Save `summary.delete_manifest` and check `summary.audit_failed` even on partial failure.
+4. Pass the non-null manifest path to `restore_workspace_images(manifest=path)` to preview. Review the results before repeating with `dry_run=False`. Restore refuses to overwrite existing files. Check `details.failed` for `status="partial"` and `code=5`. Restore covers recycled images with audit records, excluding export moves and permanent deletions.
+
+**Permanent deletion is irreversible.** MCP accepts `recycle=False` without a separate force requirement for that option. CLI `--no-recycle` requires `--force` and a matching fingerprint. Keep recycling enabled for rollback.
 
 Once configured, you can ask your AI assistant directly:
 
@@ -442,9 +507,10 @@ The `cleanup_workspace_images` tool enforces strict safety boundaries:
 - Double path-traversal checks: resolved path validated via `relative_to` against workspace root
 - `dry_run=True` by default — reports what would be deleted without actually deleting
 - Re-validates each file's path boundary before deletion
-- Batch-deletion guardrail: if more than 95% of the scoreable images would be deleted (with at least 6 images scored in total), the whole batch is blocked — **nothing is deleted** and every candidate is listed in `details.blocked_files`. The ratio is computed over scoreable images only: corrupted images (evaluation errors) count toward neither numerator nor denominator, so they cannot dilute the ratio and slip past the guardrail
+- MCP blocks unforced deletion when the batch contains at least 6 records and more than 95% of scoreable images would be removed. Corrupt images count toward the 6 records and are excluded from the ratio. Only CLI honors `--guard-min-sample` or `cleanup_guard_min_sample` in the config file.
+- MCP previews skip both the ratio and fingerprint checks. CLI requires `--confirm-fingerprint` whenever `--force` is present, even for a preview.
 
-**Programmatic convention (guardrail blocked):** when the guardrail fires, the tool returns a non-zero result — `status="blocked"`, `code=1`, `summary.force_required=true`. The response keeps the standard six-field schema, so `summary` and `details.blocked_files` stay readable. Recovery is **two-step**: re-run with `dry_run=True`, review the pending list, then pass `force=True` **together with the matching `confirm_fingerprint`** copied from that report's `summary.fingerprint`. `force=True` on its own — or paired with a fingerprint from a stale list — is *itself* blocked (`status="blocked"`, `code=1`, nothing deleted), because the fingerprint is what proves a human reviewed this exact batch. Only a force call with a matching fingerprint returns `status="success"`, `code=0`. The CLI equivalent (`flashgaze cleanup`) signals the same condition with **exit code `1`** and an error log. In other words: CLI encodes it in the process exit code, MCP encodes it in `status`/`code` of the JSON payload.
+A blocked batch returns `status="blocked"`, `code=1` and `details.blocked_files`. The ratio guard sets `summary.force_required=true`. A missing or stale fingerprint on a forced deletion sets `summary.confirm_required=true`. Both leave every image in place. Preview again with `dry_run=True`, review the list and obtain confirmation before passing `force=True` together with `confirm_fingerprint` from `summary.fingerprint`. A matching fingerprint allows the operation to proceed. Check for partial failures afterward.
 
 **Programmatic convention (delete failures):** if an individual image cannot be deleted — it is open in another program, read-only, or on a different volume than the recycle bin — the tool returns `status="partial"`, `code=5`, with the count in `summary.delete_failures` and per-item `{path, reason}` in `details.delete_failures`. The remaining images are still processed normally, and the low-score images that failed to delete stay on disk (the recycle-bin move is never downgraded to a plain `unlink`). `summary.delete_failures` is explicitly `0` when every deletion succeeds. The CLI equivalent (`flashgaze cleanup`) signals the same condition with **exit code `5`**.
 
@@ -514,7 +580,7 @@ npx skills add QianQianLuLu1/FlashGaze
 ```
 
 <details>
-<summary><b>Calling FlashGaze from Python</b></summary>
+<summary><b>One-shot scoring from Python</b></summary>
 
 ```python
 import subprocess, json
@@ -538,6 +604,8 @@ if result.returncode == 0:
 
 Priority order: **CLI args** > **environment variables** > **config file** > **defaults**
 
+`FLASHGAZE_ALLOW_PRIVATE_TARGETS` and `FLASHGAZE_ALLOW_UNTRUSTED_API_BASE` override the config file only for `1`, `true`, `yes` or `on` (case-insensitive). If a file enables either option, change it in the file to turn it off. Setting the environment variable to `false` or `0` leaves the file setting in effect.
+
 <details>
 <summary><b>Environment Variables</b></summary>
 
@@ -553,7 +621,7 @@ Priority order: **CLI args** > **environment variables** > **config file** > **d
 | `FLASHGAZE_DEDUP_THRESHOLD` | PHash hamming-distance threshold for dedup (`--enable-dedup`); lower is stricter | `8` |
 | `FLASHGAZE_ALLOW_PRIVATE_TARGETS` | **SSRF escape hatch**: set `true` to allow the VLM endpoint to resolve to a private/link-local/reserved/multicast address (e.g. self-hosted qwen/openai-compatible). Default `false` keeps the guard on for public-cloud providers. `ollama` auto-allows private targets, so this is only needed for non-ollama self-hosting. | `false` |
 | `FLASHGAZE_API_BASE_ALLOWLIST` | **Endpoint allowlist**: comma-separated host suffixes. Supplying a value **replaces the built-in official-domain list outright — it does not extend it** (defaults: `dashscope.aliyuncs.com`, `dashscope-intl.aliyuncs.com`, `api.openai.com`, `api.anthropic.com`, `localhost`, `host.docker.internal`; an empty/invalid value falls back to those defaults). Adding one self-hosted host therefore silences only that host and starts warning on the six official ones — list all seven to keep both. Matching is exact-host or `.suffix`, so `dashscope.aliyuncs.com.evil.com` does **not** match. | built-in official domains |
-| `FLASHGAZE_MCP_ALLOWED_ROOTS` | **Allowed scan roots for MCP upload/single-image scoring**: comma-separated directories whose images `score_uploaded_images` / `score_single_image` may read. Paths outside the roots are rejected before any file access; there is no switch to disable the boundary. | MCP server startup directory |
+| `FLASHGAZE_MCP_ALLOWED_ROOTS` | Comma-separated roots for `score_uploaded_images`, `score_single_image` and `restore_workspace_images`. Keep the workspace under an allowed root if you plan to restore a cleanup batch over MCP. | MCP server startup directory |
 | `FLASHGAZE_ALLOW_UNTRUSTED_API_BASE` | Set `1`/`true`/`yes`/`on` to declare the current `api_base` trusted — silences the non-allowlist warning for self-hosted / custom gateways. | unset |
 | `FLASHGAZE_TIMEOUT` | Request timeout (seconds) | `30` |
 | `FLASHGAZE_WORKERS` | Worker concurrency (process pool for CV scoring, thread pool for VLM calls) | `4` |
@@ -579,7 +647,7 @@ See `config.example.json` for the file-based config format. The `weights` field 
 | `2` | API failure *(reserved — VLM failure degrades to CV-only)* |
 | `3` | Invalid directory or no images found |
 | `4` | Image processing error — scoring-stage failure; single-image failures degrade to an `error` field, and this code is also emitted when the BRISQUE model integrity check aborts the run (see notes below) |
-| `5` | Export failure or partial export — some selected images could not be exported (disk full / permission denied / source deleted externally / export target is a regular file). Exports and manifests are still emitted; the `--json` report exposes `summary.export_failed` plus per-item `summary.export.failures`. Takes precedence over code `7` when both apply |
+| `5` | Export, output, task I/O, deletion or restore failure, including partial failure. Inspect `summary.export_failed` and `summary.export.failures` for partial exports, or `summary.failed` and `failed` in CLI restore reports. Export failures take precedence over code `7` |
 | `6` | Configuration error (missing API key, etc.) |
 | `7` | EXIF write-back failure — at least one image failed to update; the run still emits exports/manifests, and the JSON report exposes `summary.exif_failed` plus per-item `summary.exif.failures` |
 | `8` | Unexpected internal error — an exception escaped a subcommand's own handling. The error type and message are logged as a single line on stderr (`未预期的内部错误（<type>）: <msg>`); the process never prints a traceback (the stack trace is emitted at DEBUG level, i.e. only with `--verbose`) |
@@ -590,7 +658,7 @@ See `config.example.json` for the file-based config format. The `weights` field 
 >
 > `1` is also returned when `--exif --no-exif-backup` is used without `--force`: an in-place rewrite of the originals with no rollback point is a dangerous operation and must be confirmed explicitly.
 >
-> `1` is also returned when `flashgaze cleanup` is blocked by the batch-deletion guardrail (nothing deleted; re-run with `--force`). The MCP equivalent reports `status="blocked"` / `code=1` — see [Workspace Cleanup Safety](#mcp-server).
+> `1` is also returned when the batch deletion guard blocks `flashgaze cleanup`. Review the `--dry-run --json` result and use `--apply --force --confirm-fingerprint <summary.fingerprint>` only after confirming that batch. The MCP equivalent reports `status="blocked"` / `code=1` — see [Workspace Cleanup Safety](#mcp-server).
 >
 > `5` is returned when `flashgaze score --export` could not export every selected image (previously such partial failures silently exited 0); the MCP equivalent (`export_selected_images`) reports `status="partial"` / `code=5`, with the failure count in `summary.export_failed` and per-item reasons in `details.failures`. With zero failures the CLI still returns `0`, and MCP keeps `status="success"` with an explicit `summary.export_failed=0`.
 >
@@ -769,7 +837,7 @@ twine check --strict dist/*
 - **评分可解释性** — 每次 VLM 补偿都附带 ≤20 字的 `vlm_reason` 与 `vlm_provider` 标识，写入 CSV/JSON 输出
 - **场景化评分** — `--scene auto/portrait/landscape/still_life` 针对不同场景使用差异化提示词
 - **可复现** — `--no-vlm` 模式下同一张图连续运行 10 次分数完全一致；启用 VLM 时默认固定采样参数（`temperature=0`，provider 协议支持时注入 `seed=42`）并回显在报告 `summary.vlm_sampling` 中——服务端在 temperature=0 下的确定性为 best-effort，不承诺逐位一致
-- **Agent 友好** — stdout 输出干净 JSON，stderr 输出日志，标准返回码，可通过 `subprocess` 稳定调用
+- **Agent 调用** — 可读取 JSON 契约、离线预检参数与环境，JSON 结果与 stderr 日志分开读取
 - **零成本模式** — `--no-vlm` 完全离线运行，无需 API Key
 - **内置 MCP Server** — 可被 Claude Code、TRAE、Cursor、Codex 等所有支持 MCP 的工具直接调用
 - **优雅降级** — 损坏图片标记 `score=0` 并附带 `error` 字段；VLM 调用失败回退为纯 CV；两者均不中断批处理
@@ -866,21 +934,18 @@ flashgaze ./photos --top 30 --json --export
 # 阈值模式（分数 >= 75 入选）
 flashgaze ./photos --threshold 75 --json --csv
 
-# 工作空间清理 —— 先试运行（只报告，不删除任何文件）。
-# 这里必须带 --json：待删清单指纹只存在于 JSON 的 summary 里，
-# 人类可读报告在护栏拦截时只打印 `<指纹>` 占位符，拿不到真实值。
+# 先试运行，核对 pending_delete 和 summary.fingerprint
 flashgaze cleanup ./photos --top 30 --no-vlm --dry-run --json
 
-# 确认无误后实际删除低分图。不会 unlink 任何文件：每张先同卷改名进
-# ./photos/.flashgaze_deleted/deleted_<UTC>_<pid>/，并向审计清单
-# ./photos/.flashgaze_deleted_<UTC>_<pid>.jsonl 追加一行（原路径 / 回收站路径 / SHA256 / 大小 / 评分）
-flashgaze cleanup ./photos --top 30 --no-vlm --apply
+# 确认后将低分图移入回收站，保存 summary.delete_manifest
+flashgaze cleanup ./photos --top 30 --no-vlm --apply --json
 
-# 仅当 95% 批量护栏拦截时需要：从带 --json 的 dry_run 报告取 summary.fingerprint，与 --force 同行回填
-flashgaze cleanup ./photos --top 30 --no-vlm --apply --force --confirm-fingerprint <summary.fingerprint>
+# 仅当比例护栏拦截时，重新试运行并核对清单，用最新的 summary.fingerprint 替换 FINGERPRINT
+flashgaze cleanup ./photos --top 30 --no-vlm --apply --json --force --confirm-fingerprint FINGERPRINT
 
-# 按审计清单整批回滚（加 --dry-run 可先预览恢复计划）
-flashgaze restore ./photos/.flashgaze_deleted_2026-10-17T091200Z_1234.jsonl
+# 要回滚时，用 summary.delete_manifest 的路径替换 MANIFEST。先预览，确认后再恢复
+flashgaze restore MANIFEST --dry-run --json
+flashgaze restore MANIFEST --json
 ```
 
 <details>
@@ -915,6 +980,60 @@ flashgaze restore ./photos/.flashgaze_deleted_2026-10-17T091200Z_1234.jsonl
 ```
 
 </details>
+
+### 可恢复的目录评分
+
+启动前选好任务 ID。续跑时保持输入和评分参数一致，重复第一条命令即可。若要使用已配置的 VLM，首次和续跑都去掉 `--no-vlm`。
+
+```bash
+flashgaze score ./photos --task trip_01 --task-budget 45 --top 30 --no-vlm
+flashgaze score ./photos --task-status trip_01
+flashgaze score ./photos --task-result trip_01
+```
+
+- **保存与并发**　ID 须匹配 `[A-Za-z0-9_-]{1,64}`，排除 Windows 设备保留名。任务保存在 `./photos/.flashgaze_tasks/<ID>/`，同一任务只允许一个进程写入，固定串行评分。与单次运行对比时请用 `--workers 1`。第二个写入进程返回 1。输入或评分设置变化时换新 ID。
+- **任务文件**　请保留整个任务目录，其中包含 SQLite 进度记录和最终的 `report.json`。查询无需 API Key。续跑会在发出请求前核对有序图片路径、文件内容和生效的评分配置。
+- **时间预算**　`--task-budget` 指定本次评分的秒数，须为有限正数。即使预算很小也先处理第一张待评图，再在图片之间检查预算，正在执行的请求可能超过预算。CV 看门狗超时时先记录该图错误，仍有余图则暂停。
+- **进度**　`--task`（含搭配 `--json` 时）和只读的 `--task-status` 都输出 JSON 状态，含 `task`、`state`、`total`、`completed`、`errors`、`vlm_degraded`。成功读取、正常暂停和完成均返回 0，须看 `state` 判断进度。`running` 时继续查询，`paused` 或 `interrupted` 时可续跑，`failed` 时检查错误日志。续跑跳过已提交项，含已记录的单图错误和 VLM 降级。
+- **计费不确定**　进程在 VLM 调用期间被终止，服务商可能已计费而本地尚未提交结果。`uncertain` 状态下直接续跑返回 1。仅在接受可能重复计费后，才在原命令追加 `--task-retry-uncertain N`，N 取 `uncertain_index`（从 1 起）。
+- **读取结果**　`completed` 后，`--task-result` 返回经全量插件评分、排序、入选和去重的标准 JSON 报告。此前只返回状态和已提交的 `images`，省略 `selected` 与 `deduped`。第三方插件的外部副作用可能重复。任务模式拒绝 `--output`、CSV、XLSX、EXIF、复制移动及对应输出路径。
+
+调用方等待超时时，可保留评分进程并查询状态。示例重定向 stdout 以免未读取的管道堵塞进程。调用方需在子进程退出后回收它。
+
+```python
+import subprocess
+
+cmd = ["flashgaze", "score", "./photos"]
+args = ["--task", "trip_01", "--task-budget", "45", "--top", "30", "--no-vlm"]
+proc = subprocess.Popen(cmd + args, stdout=subprocess.DEVNULL)
+while proc.poll() is None:
+    try:
+        proc.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        subprocess.run(cmd + ["--task-status", "trip_01"], check=True)
+if proc.returncode:
+    raise SystemExit(proc.returncode)
+subprocess.run(cmd + ["--task-result", "trip_01"], check=True)
+```
+
+## 调用契约与预检
+
+```bash
+flashgaze --contract
+flashgaze --check
+flashgaze --check score ./photos --top 30 --json --no-vlm
+flashgaze --check cleanup ./photos --apply --no-vlm
+```
+
+`--contract` 直接输出 JSON 契约。`contract_version` 标识契约格式，`version` 标识 FlashGaze 版本。用 `cli.commands.<子命令>.inputSchema`（JSON Schema 2020-12）校验显式提供的参数。属性名取自解析器的目标字段名，例如 `{"directory":"./photos","no_vlm":true}` 可按 `x-flags` 映射到 `./photos --no-vlm`。再用 `--check` 检查依赖实际配置的条件。MCP 客户端可读取同一份 `flashgaze://contract` 资源，通过 `tools/list` 获取当前工具的输入 Schema。
+
+Windows 下通过管道读取 JSON 时，可给子进程设置 `PYTHONUTF8=1`，并按 UTF-8 解码 stdout。
+
+单独运行 `--check` 检查本地环境，放在原命令参数前可预检这次调用。MCP 中可调用 `check_invocation(tool="score_images", arguments={"directory": "./photos", "top": 30, "no_vlm": True})`。预检不评分、不请求 VLM、不改动文件，遇到 `--api-key-file -` 也不会读取 stdin。预检进入环境检查后，可通过 `details.checks`、`details.warnings` 和 `details.deferred` 查看本地能力、风险或降级警告、留待执行时验证的项目。获取待删清单和指纹还需单独试运行清理。MCP 恢复预检只检查清单路径与文件类型，逐项记录和冲突需通过恢复预览检查。
+
+预检和 MCP 工具返回的 JSON 含 `status`、`code`、`message`、`summary`、`images` 和 `details`。启用 VLM 却缺少密钥时，返回码为 6，`details.kind="missing_api_key"`、`details.retryable=false`、`details.next_action="configure_api_key_or_disable_vlm"`。配置 `FLASHGAZE_API_KEY` 或禁用 VLM 后再调用。常规 CLI `score` 和 `cleanup` 显式传入 `--json` 时也会在 stdout 输出这份错误信息，stderr 保留诊断日志。
+
+**即使 stdout 有 JSON，也要检查进程退出码。** 评分报告可能是 `code=0`，但导出或 EXIF 写入失败，进程退出码为 5 或 7。清理被拦截（1）或部分删除失败（5）时也可能有报告，收到后应一并解析。使用 `--json --output PATH` 时，评分会同时输出到 stdout，清理只在文件写入失败时回退到 stdout。日志和进度走 stderr。
 
 ## CLI 选项
 
@@ -969,9 +1088,9 @@ flashgaze restore ./photos/.flashgaze_deleted_2026-10-17T091200Z_1234.jsonl
 | `--dry-run` | 只报告、不删除——**默认行为**（与 `--apply` 互斥） |
 | `--apply` | 实际移除低分图。不 unlink 任何文件：每张同卷改名进 `<工作空间>/.flashgaze_deleted/deleted_<UTC>_<pid>/`，并向 `<工作空间>/.flashgaze_deleted_<UTC>_<pid>.jsonl` 追加一条审计记录（原路径 / 回收站路径 / SHA256 / 大小 / 评分） |
 | `--force` | 越过 95% 批量删除护栏。**必须**与 `--confirm-fingerprint` 同行；单独使用会在**评分开始前**就以退出码 1 被拒（不在必然被拦的输入上白烧 VLM 算力） |
-| `--confirm-fingerprint FP` | 来自先前**带 `--json` 的** dry_run 报告 `summary.fingerprint` 的待删清单指纹（人类可读报告在拦截时只打印 `<指纹>` 占位符，取不到真实值）。缺失或过期 → 整批拦截、一张不删、退出码 1（MCP 侧 `status="blocked"`） |
+| `--confirm-fingerprint FP` | 与 `--force` 一起使用，取自已核对的 `--dry-run --json` 报告的 `summary.fingerprint`。强制删除时缺失或过期会整批拦截，退出码 1（MCP 侧 `status="blocked"`） |
 | `--no-recycle` | 直接删除而不进回收站（无回滚点），因此必须配 `--force` |
-| `--guard-min-sample N` | 护栏启用所需的最少评分图数（默认 6 = `CLEANUP_GUARD_MIN_SAMPLE`，下限钳到 1）。声明在共用的评分参数组里，故 `score` 也接受该旗，但它只约束删除护栏。护栏**不可经配置关闭**；只有「护栏拦截后放行」这条路径需要 `--force` + 匹配指纹，该旗本身不需要 |
+| `--guard-min-sample N` | 护栏启用所需的最少评分图数（默认 6 = `CLEANUP_GUARD_MIN_SAMPLE`，下限钳到 1）。声明在共用的评分参数组里，故 `score` 也接受该旗，但它只约束删除护栏。护栏不可经配置关闭。使用 `--force` 时必须提供匹配的指纹 |
 
 `flashgaze restore` 按审计清单整批回滚一次清理：
 
@@ -979,7 +1098,8 @@ flashgaze restore ./photos/.flashgaze_deleted_2026-10-17T091200Z_1234.jsonl
 |---|---|
 | `MANIFEST`（位置参数） | `cleanup --apply` 写出的 `.flashgaze_deleted_<UTC>_<pid>.jsonl` |
 | `--dry-run` | 只报告将恢复哪些文件，不实际移动 |
-| `--verbose`、`--version` | 与 `score` 一致（本子命令无 `--json`） |
+| `--json` | 输出含 `summary`、`restored`、`failed` 的 JSON。清单不存在时返回六字段错误，码为 1。CLI 未加 `--dry-run` 时实际恢复 |
+| `--verbose`、`--version` | 与 `score` 一致 |
 
 回收站目录与审计清单都以 `.` 开头，`iter_images` 会整体跳过：已删批次不会被后续 `score` / `export` / `cleanup` 二次拾取。
 
@@ -1053,10 +1173,11 @@ flashgaze ./landscapes --scene landscape --top 30 --json
 
 ## 评分可解释性
 
-每张经 VLM 补偿的图片在 JSON 与 CSV 输出中都会附带两个新字段：
+通过 JSON 和 CSV 中的逐图字段判断 VLM 是否参与了评分。
 
 - `vlm_reason` — VLM 返回的 ≤20 字中文理由（如 `背景虚化`、`逆光剪影`、`技术失误`）。`--no-vlm` 模式或 VLM 失败时为空串。
 - `vlm_provider` — 产生该补偿的提供商标识（如 `qwen`、`openai`）。`--no-vlm` 模式或 VLM 失败时为空串。
+- `vlm_applied=true` 表示 VLM 参与评分，即使 `vlm_adjustment` 恰好为零。`vlm_error` 非空表示降级为纯 CV，含熔断跳过。清理报告的 `summary.vlm_applied` 和 `summary.vlm_degraded` 分别统计这两类图片。
 
 ```json
 {
@@ -1085,7 +1206,7 @@ flashgaze ./landscapes --scene landscape --top 30 --json
 
 ## 可选功能
 
-所有可选能力默认关闭，依赖缺失时优雅降级。按需安装：
+按需安装扩展。缺少 CV 增强依赖时部分指标会降级，要求输出 EXIF 或 XLSX 却缺少相应依赖时返回码为 6。
 
 | Extra | 安装 | 启用 | 新增能力 | 详见 |
 |---|---|---|---|---|
@@ -1136,8 +1257,19 @@ FlashGaze 内置 MCP Server。安装 `pip install -e ".[mcp]"` 后，在 AI 工�
 | `score_images` | 对目录下所有图片批量评分 |
 | `score_single_image` | 评分单张图片，返回详细指标 |
 | `score_uploaded_images` | 对指定路径列表的图片评分（不依赖目录结构） |
-| `export_selected_images` | 评分后复制/移动高分图到目标目录 |
-| `cleanup_workspace_images` | 评分后原地删除低分图（含 `dry_run` 安全模式） |
+| `check_invocation` | 预检工具名与参数，不执行目标操作 |
+| `export_selected_images` | 复制或移动入选图片，可复用预评分 |
+| `cleanup_workspace_images` | 预览清理，或把低分图移入回收站 |
+| `restore_workspace_images` | 按清理清单预览或实际恢复 |
+
+**在 MCP 内完成评分、导出或清理与回滚**
+
+1. 选择 `FLASHGAZE_MCP_ALLOWED_ROOTS` 内的工作空间，确保 MCP 可以回滚。工作空间越界时，清理预检会在 `details.warnings` 中列出该变量名。调用 `score_images(directory="./photos", top=30, no_vlm=True)`，解析返回的 JSON 文本并保留 `images` 数组。
+2. 导出时调用 `export_selected_images(directory="./photos", top=30, no_vlm=True, scored=images, trust_scored=True)`。仅在图片未改变且原始报告来源可信、未经修改时启用信任复用。传入 `scored` 后可查 `summary.scored_source`。导出和清理都会按当前 `threshold` 或 `top` 重算入选，并给新增图片补评分。默认传入 `scored` 只复用损坏标记，分数重新计算。
+3. 清理时用同一份可信报告调用 `cleanup_workspace_images(workspace="./photos", top=30, no_vlm=True, scored=images, trust_scored=True)`，核对 `details.deleted_files` 和 `summary.fingerprint`。确认后加 `dry_run=False` 再调用，保留 `recycle=True`。即使部分失败也要保存 `summary.delete_manifest`，检查 `summary.audit_failed`。
+4. 将非空清单路径传给 `restore_workspace_images(manifest=path)`，默认只预览。核对后加 `dry_run=False` 实际恢复，遇到同名文件会拒绝覆盖。若 `status="partial"`、`code=5`，查看 `details.failed`。回滚仅适用于有审计记录的回收站图片，无法撤销导出移动或永久删除。
+
+**直接删除不可恢复。** MCP 对 `recycle=False` 这个选项本身没有额外的强制确认要求。CLI 的 `--no-recycle` 需要 `--force` 和匹配的指纹。需要回滚时请保留回收站。
 
 配置完成后，直接对 AI 助手说：
 
@@ -1152,9 +1284,10 @@ FlashGaze 内置 MCP Server。安装 `pip install -e ".[mcp]"` 后，在 AI 工�
 - 双重路径穿越检查：解析真实路径后通过 `relative_to` 校验是否在工作空间内
 - 默认 `dry_run=True`（CLI 为 `--dry-run`），只报告待删文件列表，不实际删除；CLI 需显式 `--apply` 才真正删除
 - 每个文件删除前再次校验路径边界
-- 批量删除比例护栏：待删比例超过可评分图的 95% 且已评分图总数不少于 6 时整批拦截——**一张不删**，全部候选进入 `details.blocked_files`。比例按可评分图口径计算：损坏图（评分失败，error 非 None）既不计入分子也不计入分母，不会稀释比例绕过护栏
+- MCP 实际删除时，未设 `force=True` 且评分记录总数不少于 6、待删数占可评分图比例超过 95%，就会整批拦截。损坏图计入记录总数，计算比例时排除。只有 CLI 可通过 `--guard-min-sample` 或配置文件中的 `cleanup_guard_min_sample` 调整最小样本量。
+- MCP 预览不检查比例或指纹。CLI 只要带 `--force` 就需要提供 `--confirm-fingerprint`，预览时也一样。
 
-**程序化约定（护栏拦截）**：护栏触发时工具返回非 0 结果——`status="blocked"`、`code=1`、`summary.force_required=true`；响应仍是标准六字段结构，`summary` 与 `details.blocked_files` 完整可读。恢复路径是**两步**：先以 `dry_run=True` 重取并核对清单，再把 `force=True` 与**该报告 `summary.fingerprint` 完全匹配**的 `confirm_fingerprint` 一并传入。单给 `force=True`（或配一个来自过期清单的指纹）本身就会被拦截——`status="blocked"`、`code=1`、一张不删；指纹正是「人工核对过这一批」的证明。只有 force 与指纹匹配的那次调用才返回 `status="success"`、`code=0`。等价 CLI（`flashgaze cleanup`）用**进程退出码 `1`** 表达同一状态并打印错误日志。即：CLI 以退出码表达，MCP 以 JSON 的 `status`/`code` 表达。
+拦截返回 `status="blocked"`、`code=1` 和 `details.blocked_files`。比例超限时 `summary.force_required=true`，强制删除时指纹缺失或过期则 `summary.confirm_required=true`。这两种情况都不会删除任何图片。先用 `dry_run=True` 重新预览，人工核对并确认后，把 `summary.fingerprint` 作为 `confirm_fingerprint` 与 `force=True` 一起传入。指纹匹配后允许执行，仍须检查有无部分失败。
 
 **程序化约定（删除失败）**：个别图片删除失败（文件被其它程序占用、只读属性、与回收站跨卷）时，工具返回 `status="partial"`、`code=5`，`summary.delete_failures` 给出未删除张数、`details.delete_failures` 给出逐项 `{path, reason}`；其余图片照常处理，删除失败的低分图仍留在磁盘上（回收站移动绝不降级为直接 `unlink`）。全部删除成功时 `summary.delete_failures` 显式为 `0`。等价 CLI（`flashgaze cleanup`）用**进程退出码 `5`** 表达同一状态。
 
@@ -1222,7 +1355,7 @@ npx skills add QianQianLuLu1/FlashGaze
 ```
 
 <details>
-<summary><b>从 Python 调用 FlashGaze</b></summary>
+<summary><b>从 Python 调用单次评分</b></summary>
 
 ```python
 import subprocess, json
@@ -1246,6 +1379,8 @@ if result.returncode == 0:
 
 优先级：**CLI 参数** > **环境变量** > **配置文件** > **默认值**
 
+`FLASHGAZE_ALLOW_PRIVATE_TARGETS` 和 `FLASHGAZE_ALLOW_UNTRUSTED_API_BASE` 仅在取值为 `1`、`true`、`yes` 或 `on` 时覆盖配置文件，忽略大小写。设为 `false` 或 `0` 时文件中的设置仍然生效。若文件已开启对应选项，请在文件中关闭。
+
 <details>
 <summary><b>环境变量</b></summary>
 
@@ -1261,7 +1396,7 @@ if result.returncode == 0:
 | `FLASHGAZE_DEDUP_THRESHOLD` | 去重（`--enable-dedup`）PHash 汉明距离阈值，越小越严格 | `8` |
 | `FLASHGAZE_ALLOW_PRIVATE_TARGETS` | **SSRF 逃生通道**：设为 `true` 可放行 VLM 端点解析到私网/链路本地/保留/组播地址（如自托管的 qwen/openai 兼容端点）。默认 `false`，对公网云 provider 维持防护。`ollama` 已默认放行私网目标，故此变量仅用于非 ollama 的自托管场景。 | `false` |
 | `FLASHGAZE_API_BASE_ALLOWLIST` | **端点白名单**：逗号分隔的主机后缀。**一旦提供即整体替换内置官方域名清单，不是追加**（默认清单：`dashscope.aliyuncs.com`、`dashscope-intl.aliyuncs.com`、`api.openai.com`、`api.anthropic.com`、`localhost`、`host.docker.internal`；值为空或非法时回落这六项）。只想加一个自托管域名而不再列出官方域名，六项官方端点就会开始告警——需一并列出才两者兼得。匹配口径为「主机相等或以 `.条目` 结尾」，故 `dashscope.aliyuncs.com.evil.com` **不会**误命中。 | 内置官方域名 |
-| `FLASHGAZE_MCP_ALLOWED_ROOTS` | **MCP 上传/单图评分的允许扫描根**：逗号分隔的目录白名单，`score_uploaded_images` / `score_single_image` 仅允许读取这些目录内的图片，越界路径在做任何文件访问前即被拒绝；无关闭边界的开关。 | MCP 服务器启动目录 |
+| `FLASHGAZE_MCP_ALLOWED_ROOTS` | `score_uploaded_images`、`score_single_image` 和 `restore_workspace_images` 的允许根目录，多个目录用逗号分隔。计划在 MCP 中回滚时，先确保工作空间位于允许根内。 | MCP 服务器启动目录 |
 | `FLASHGAZE_ALLOW_UNTRUSTED_API_BASE` | 设为 `1`/`true`/`yes`/`on` 表示已确认当前 `api_base` 可信，非白名单端点不再告警（自托管 / 自建网关场景）。 | 未设置 |
 | `FLASHGAZE_TIMEOUT` | 请求超时（秒） | `30` |
 | `FLASHGAZE_WORKERS` | 并发工作进程数（CV 评分走进程池，VLM 调用走线程池） | `4` |
@@ -1287,7 +1422,7 @@ if result.returncode == 0:
 | `2` | API 调用失败 *（保留码 — VLM 失败已降级为纯 CV）* |
 | `3` | 目录无效或无图片 |
 | `4` | 图片处理错误——评分阶段失败；单图失败降级为 `error` 字段，BRISQUE 模型完整性校验失败终止整批时也返回本码（见下方说明） |
-| `5` | 导出失败或部分失败——存在未能导出的入选图（磁盘满 / 权限不足 / 源文件被外部删除 / 导出目标是普通文件）。导出与清单照常产出，`--json` 报告暴露 `summary.export_failed` 与逐项 `summary.export.failures`；与码 `7` 同时成立时本码优先 |
+| `5` | 导出、输出、任务读写、删除或恢复失败，含部分失败。部分导出失败时查 `summary.export_failed` 和 `summary.export.failures`，CLI 恢复报告查 `summary.failed` 和 `failed`。导出失败与码 `7` 同时成立时本码优先 |
 | `6` | 配置错误（缺 API Key 等） |
 | `7` | EXIF 写入失败——至少一张图未成功写入；导出/清单照常产出，JSON 报告暴露 `summary.exif_failed` 与逐项 `summary.exif.failures` |
 | `8` | 未预期的内部错误——子命令抛出了未被自身收敛的异常。错误类型与信息以单行日志写入 stderr（`未预期的内部错误（<类型>）: <msg>`），进程绝不打印 traceback（堆栈仅在 DEBUG 级别输出，即需 `--verbose`） |
