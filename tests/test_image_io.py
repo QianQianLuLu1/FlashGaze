@@ -14,11 +14,11 @@ import tracemalloc
 import types
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, NoReturn, cast
 
 import numpy as np
 import pytest
-from PIL import Image, ImageOps
+from PIL import Image, ImageFile, ImageOps
 
 from flashgaze.utils import image_io
 from flashgaze.utils.image_io import ImageReadError, decode_bgr, iter_images
@@ -288,11 +288,8 @@ _BOMB_SIDE = 10000  # 10000×10000 = 1 亿像素，审查报告指定的亚阈�
 def _bmp_header(width: int, height: int) -> bytes:
     """构造仅含头部、却声明巨大尺寸的 BMP——解压炸弹的最小形态。
 
-    文件本体仅 94 字节，头部却声明 width×height 个像素：Pillow 的
-    `Image.open` 只读头部即可拿到 size，因此能在不分配任何像素缓冲的
-    前提下验证「解码前预检」。末尾附 40 字节伪像素数据（不足一行），
-    一旦预检失效，解码必然失败——但那时数百 MB 缓冲已经分配出去了，
-    正是本次要杜绝的情形。
+    文件本体仅 94 字节。Pillow 只读头部即可拿到尺寸。末尾的 40 字节
+    不足一行，解码时是否报错取决于 ImageFile.LOAD_TRUNCATED_IMAGES。
     """
     return (
         b"BM"
@@ -311,7 +308,7 @@ def _bmp_header(width: int, height: int) -> bytes:
         + struct.pack("<I", 0)  # biYPelsPerMeter
         + struct.pack("<I", 0)  # biClrUsed
         + struct.pack("<I", 0)  # biClrImportant
-        + b"\x00" * 40  # 伪像素数据（远不足一行，解码必失败）
+        + b"\x00" * 40
     )
 
 
@@ -378,17 +375,32 @@ def test_pixel_budget_env_override_raises_limit(
 def test_pixel_budget_env_zero_disables_project_limit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """置 0 关闭项目上限：预检不再生效，交由 Pillow 自带阈值处理。"""
-    from flashgaze.utils import image_io
+    """置 0 后，一亿像素的真实文件头能通过预检并到达 Pillow 像素加载阶段。"""
+
+    def stop_at_load(image: Image.Image) -> NoReturn:
+        assert image.size == (_BOMB_SIDE, _BOMB_SIDE)
+        raise OSError("已到达像素加载阶段")
 
     monkeypatch.setenv("FLASHGAZE_MAX_IMAGE_PIXELS", "0")
-    assert image_io.max_image_pixels() <= 0
+    assert image_io.max_image_pixels() == 0
+    # 只读真实文件头，在分配数百 MB 之前截停。截断图开关不影响这个判据。
+    monkeypatch.setattr(ImageFile.ImageFile, "load", stop_at_load)
     bomb = tmp_path / "bomb.bmp"
     bomb.write_bytes(_bmp_header(_BOMB_SIDE, _BOMB_SIDE))
-    with pytest.raises(ImageReadError) as exc:
+    with pytest.raises(ImageReadError, match="图片解码失败: 已到达像素加载阶段"):
         decode_bgr(str(bomb))
-    # 关闭后不再由项目预检拦截（此处因文件截断而解码失败）
-    assert "尺寸超限" not in str(exc.value)
+
+
+def test_truncated_bmp_rejected_in_strict_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """face_recognition 导入会全局允许截断图，单独验证严格解码时的真实错误。"""
+    monkeypatch.setattr(ImageFile, "LOAD_TRUNCATED_IMAGES", False)
+    truncated = tmp_path / "truncated.bmp"
+    truncated.write_bytes(_bmp_header(32, 32))
+    with pytest.raises(ImageReadError, match="图片解码失败") as exc:
+        decode_bgr(str(truncated))
+    assert isinstance(exc.value.__cause__, OSError)
 
 
 def test_oversized_image_skipped_by_scorer_and_batch_continues(

@@ -47,7 +47,7 @@
 | 3.8 | 静态门禁的平台盲区 | lint/typecheck 跑 ubuntu：`EXE001` 在 NTFS 恒不可见（`tools/*.py` 勿加 shebang）；mypy 按运行平台解析 typeshed，须 `--platform linux` 才看得见 CI 那一面。ruff/mypy/types-requests 已钉死单版本 |
 | 3.9 | 测试桩的原语选择 | 挂起用 `Event().wait(30/120)` 而非 `sleep(1e9)`（py3.10 Win/macOS 立即抛错）；验 workers 必钉 `os.cpu_count`；只读目标语义分平台、须互为反向 skipif；PTY 合流须 `raw_decode`；权重归一化用 `math.fsum` |
 | 3.10 | 排队好图被连带判死 | `future.running()` 进 call_queue 即为真 → 看门狗 deadline 从入队起算；真实池下非确定性。产品缺口已知未修，强断言由确定性假池用例钉住 |
-| 3.11 | 人像依赖导入失败 | `face_recognition` 的 `quit()` 可能污染 CLI 输出或阻塞在关闭 stdin。CI 单独约束 setuptools 并验证导入，非 CI 环境仍可能受影响。 |
+| 3.11 | 人像依赖与全局状态 | 导入失败时 `quit()` 可能污染 CLI 输出或阻塞在关闭 stdin。导入成功会打开 Pillow 截断图开关，像素预算与截断解码应分开验证。 |
 | 3.12 | 脚本用退出码表达级别，调用方把非零当失败 | `tools/extras_health.py` 用 `rc=2` 表达 critical，`extras-health.yml` 的 `Evaluate health` 步骤未兜非零码 → 步骤红 → 写锁/建 Issue/关 Issue 三处（无 `if: always()`）整批 skipped ⇒ **R4 熔断被自己的退出码第二次掐断**。须逐值放行（只容忍 2），不可写成 `\|\| true` 或步级 `continue-on-error`（那会把真崩溃也吞掉） |
 | 3.13 | 模块级导入被 spawn worker 逐个重付 | worker 按 `module+qualname` 重导入 `hybrid_scorer` → 模块顶层导入 `deduplicator`/`portrait_engine`/`vlm_client` 等于给**每个 worker** 加一遍 imagededup/face_recognition/litellm 的 import，成本是「池代数 × worker 数」的乘法。只在装全 extras 的腿上存在（默认矩阵与开发机都看不见），实测让 extras macOS 腿 2091s 跑不完。判据用假包 + 落盘哨兵，不用计时；**「永不导入」也是绿**，须双向断言，且装配点构造必须保持无条件 |
 | 3.14 | 浮动的测试引擎 = 无人改代码也会红 | 测量引擎必须钉单版本。实测：pytest 9.2.0 删了私有 `_nodeid`，而 `pytest-benchmark` 仍读它 → `benchmark` fixture 构造即抛 `AttributeError`、基准腿 1 秒判 rc=1（run `40590781626`，仓内代码一行未变）。守卫须连「钉在坏版本上」一起拦——只查 `==` 时 `pytest==9.2.0` 照样过关。细节 → `pitfalls.md` §3.14 / `fixes.md` §4.12 |

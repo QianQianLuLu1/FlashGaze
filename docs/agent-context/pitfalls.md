@@ -142,7 +142,7 @@ Neumaier 补偿求和，3.10/3.11 仍是朴素左折叠；叠加两次归一化�
   排期与兼容性评估。**勿用「把 `PER_IMAGE_TIMEOUT_SEC` 调大」当作修复**——那是同代共享
   deadline 的结构问题，翻倍阈值不改变结构，只让 12 条腿一起付墙钟。
 
-## 3.11 人像依赖导入失败会污染输出或阻塞 MCP
+## 3.11 人像依赖导入与进程全局状态
 
 `face_recognition_models` 0.3.0 [导入 `pkg_resources`](https://github.com/ageitgey/face_recognition_models/blob/master/face_recognition_models/__init__.py)，[setuptools 82.0.0 已移除该模块](https://setuptools.pypa.io/en/latest/history.html#v82-0-0)。安装了模型包也可能导入失败。上游 `face_recognition` 会打印提示并调用 `quit()`，其行为取决于输入流。
 
@@ -150,6 +150,8 @@ Neumaier 补偿求和，3.10/3.11 仍是朴素左折叠；叠加两次归一化�
 - **MCP stdio**　`quit()` 可能先阻塞在关闭 stdin，尚未抛出 `SystemExit`，见 [fixes.md §4.16](fixes.md)。真实通道测试保留 90 秒时限。
 
 仅 CI 的两条 extras 工作流通过 [共享依赖清单](../../.github/requirements-extras.txt) 限制 `setuptools<82` 并预检真实导入。产品依赖和运行逻辑未变，非 CI 环境缺少 `pkg_resources` 时仍有上述风险。
+
+导入成功后，[上游代码](https://github.com/ageitgey/face_recognition/blob/master/face_recognition/api.py) 会把 Pillow 的 `ImageFile.LOAD_TRUNCATED_IMAGES` 设为 `True`。[CI #49 的 Ubuntu](https://github.com/QianQianLuLu1/FlashGaze/actions/runs/49288188693/job/151653024040) 和 [macOS](https://github.com/QianQianLuLu1/FlashGaze/actions/runs/49288188693/job/151653024049) 都因此读入了原本预期报错的截断 BMP。验证关闭像素预算时，用真实的一亿像素文件头，在加载像素前截停。另用小图和测试局部的严格模式验证截断错误。
 
 ## 3.12 脚本用退出码表达级别，步骤把非零一律当失败 ⇒ 自愈链路自我断电
 
