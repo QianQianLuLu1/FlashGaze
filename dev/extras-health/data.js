@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797149531987,
+  "lastUpdate": 1797238002275,
   "repoUrl": "https://github.com/QianQianLuLu1/FlashGaze",
   "entries": {
     "FlashGaze Extras Coverage": [
@@ -3029,6 +3029,63 @@ window.BENCHMARK_DATA = {
             "range": "RANGE",
             "unit": "%",
             "extra": "2026-12-13T08:11:55.466385+00:00"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "QianQianLuLu1",
+            "username": "QianQianLuLu1",
+            "email": "283140742+QianQianLuLu1@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "QianQianLuLu1",
+            "username": "QianQianLuLu1",
+            "email": "283140742+QianQianLuLu1@users.noreply.github.com"
+          },
+          "id": "c5b90fb1ed58bc4ddb7f4581e396d3db023d913c",
+          "message": "test(mcp): 为真实 stdio 会话设置失败时限并记录服务端阻塞堆栈",
+          "timestamp": "2026-12-13T13:05:59Z",
+          "url": "https://github.com/QianQianLuLu1/FlashGaze/commit/c5b90fb1ed58bc4ddb7f4581e396d3db023d913c"
+        },
+        "date": 1797238001343,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "flashgaze.mcp_server",
+            "value": 89.44,
+            "range": "RANGE",
+            "unit": "%",
+            "extra": "2026-12-14T08:46:24.637301+00:00"
+          },
+          {
+            "name": "flashgaze.webui.app",
+            "value": 85.77,
+            "range": "RANGE",
+            "unit": "%",
+            "extra": "2026-12-14T08:46:24.637301+00:00"
+          },
+          {
+            "name": "flashgaze.core.xlsx_exporter",
+            "value": 100,
+            "range": "RANGE",
+            "unit": "%",
+            "extra": "2026-12-14T08:46:24.637301+00:00"
+          },
+          {
+            "name": "flashgaze.core.deduplicator",
+            "value": 86.05,
+            "range": "RANGE",
+            "unit": "%",
+            "extra": "2026-12-14T08:46:24.637301+00:00"
+          },
+          {
+            "name": "flashgaze.core.portrait_engine",
+            "value": 51.11,
+            "range": "RANGE",
+            "unit": "%",
+            "extra": "2026-12-14T08:46:24.637301+00:00"
           }
         ]
       }
