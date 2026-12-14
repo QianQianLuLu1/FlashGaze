@@ -9,8 +9,8 @@
   且 source 覆盖全部 5 个可选模块（tools/extras_health.py 的 MODULES 与
   夜间 extras-health 任务依赖该 source 清单）。
 - ``.github/workflows/ci.yml``：test job 安装 mcp/gui/exif/heic 轻量 extras
-  （纳入主门禁的模块才能在主矩阵被真实度量）；extras job 不得有 job 级
-  ``continue-on-error``（否则门禁失败被吞掉，回到「只报告不设门」）；
+  （纳入主门禁的模块才能在主矩阵被真实度量）；extras 的 pytest 与覆盖率
+  各自阻塞，安装后先检查人像模型包能否导入；
   覆盖率硬门禁步骤必须存在且无条件执行（不受 sentinel 锁条件化）；
   test job 必须逐腿产出 junit 并上传（否则产物只有 coverage.xml，腿挂了
   也查不出是失败/报错/未跑）；extras 投递给 Codecov 的 flag 名必须与
@@ -346,23 +346,27 @@ def test_windows_summary_can_report_chinese_failures_from_both_rounds(tmp_path: 
     assert "2 tests, 2 failed" in summary.read_text(encoding="utf-8")
 
 
-def test_ci_extras_job_has_no_job_level_continue_on_error() -> None:
-    """extras job 不得有 job 级 continue-on-error（会吞掉门禁失败 = 零门禁）。
-
-    步级 continue-on-error（pytest 步骤）允许保留：可选模块测试自身不稳定
-    不阻塞，但覆盖率门禁步骤必须真实失败。
-    """
+def test_ci_extras_blocks_test_and_coverage_failures() -> None:
+    """CI #48 两个平台的 stdio 会话都失败，覆盖率达标仍让任务变绿。"""
     extras_job = _job_section(_read_text(CI_YML), "  extras:", "  e2e:")
-    job_level = re.search(r"^    continue-on-error:", extras_job, re.MULTILINE)
-    assert job_level is None, (
-        "ci.yml extras job 仍存在 job 级 continue-on-error —— 门禁失败会被吞掉，"
-        "回到「只报告不设门」（M-12 复发）"
-    )
-    step_level = re.search(r"^ {8}continue-on-error:", extras_job, re.MULTILINE)
-    assert step_level is not None, (
-        "pytest 步骤的步级 continue-on-error: true 丢失——可选模块测试自身不稳定"
-        "应仅由该步级开关兜底，而非 job 级开关"
-    )
+    assert not re.search(r"^\s*continue-on-error:", extras_job, re.MULTILINE)
+    step = _step_block(extras_job, "- name: Run tests with coverage")
+    assert "python -m pytest tests/" in step and "--junitxml=junit.xml" in step
+    assert "||" not in step and "if:" not in step
+
+
+def test_extras_check_models_before_opening_stdio() -> None:
+    """模型导入失败会使 face_recognition 调用 quit()，阻塞在 MCP 的 stdin 上。"""
+    for workflow in (
+        _job_section(_read_text(CI_YML), "  extras:", "  e2e:"),
+        _read_text(EXTRAS_HEALTH_YML),
+    ):
+        install = _step_block(workflow, "- name: Install dependencies (with safe extras)")
+        assert "python -m pip install -r .github/requirements-extras.txt" in install
+        assert 'python -c "import face_recognition_models"' in install
+        assert "continue-on-error:" not in install and "||" not in install
+    requirements = _read_text(REPO_ROOT / ".github" / "requirements-extras.txt")
+    assert "setuptools<82" in requirements.splitlines()
 
 
 def test_ci_extras_job_has_unconditional_hard_floor_gate() -> None:

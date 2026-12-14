@@ -47,7 +47,7 @@
 | 3.8 | 静态门禁的平台盲区 | lint/typecheck 跑 ubuntu：`EXE001` 在 NTFS 恒不可见（`tools/*.py` 勿加 shebang）；mypy 按运行平台解析 typeshed，须 `--platform linux` 才看得见 CI 那一面。ruff/mypy/types-requests 已钉死单版本 |
 | 3.9 | 测试桩的原语选择 | 挂起用 `Event().wait(30/120)` 而非 `sleep(1e9)`（py3.10 Win/macOS 立即抛错）；验 workers 必钉 `os.cpu_count`；只读目标语义分平台、须互为反向 skipif；PTY 合流须 `raw_decode`；权重归一化用 `math.fsum` |
 | 3.10 | 排队好图被连带判死 | `future.running()` 进 call_queue 即为真 → 看门狗 deadline 从入队起算；真实池下非确定性。产品缺口已知未修，强断言由确定性假池用例钉住 |
-| 3.11 | 可选依赖探测漏 `SystemExit` | `except ImportError` 挡不住 `face_recognition` import 期的 `quit()`（`SystemExit` 不是 `ImportError`）→ 收集阶段打死 session、覆盖率无数据、门禁假报「不达标」。**订正**：兜住 `SystemExit` 只解决「进程被打死」；上游那句 `print()` 仍会落在 CLI 子进程 stdout **头部**（进程活、rc=0、JSON 完整），严格 `json.loads(stdout)` 的调用方全数解析失败 → 探测块还须 `redirect_stdout/stderr` 静默吞掉 |
+| 3.11 | 人像依赖导入失败 | `face_recognition` 的 `quit()` 可能污染 CLI 输出或阻塞在关闭 stdin。CI 单独约束 setuptools 并验证导入，非 CI 环境仍可能受影响。 |
 | 3.12 | 脚本用退出码表达级别，调用方把非零当失败 | `tools/extras_health.py` 用 `rc=2` 表达 critical，`extras-health.yml` 的 `Evaluate health` 步骤未兜非零码 → 步骤红 → 写锁/建 Issue/关 Issue 三处（无 `if: always()`）整批 skipped ⇒ **R4 熔断被自己的退出码第二次掐断**。须逐值放行（只容忍 2），不可写成 `\|\| true` 或步级 `continue-on-error`（那会把真崩溃也吞掉） |
 | 3.13 | 模块级导入被 spawn worker 逐个重付 | worker 按 `module+qualname` 重导入 `hybrid_scorer` → 模块顶层导入 `deduplicator`/`portrait_engine`/`vlm_client` 等于给**每个 worker** 加一遍 imagededup/face_recognition/litellm 的 import，成本是「池代数 × worker 数」的乘法。只在装全 extras 的腿上存在（默认矩阵与开发机都看不见），实测让 extras macOS 腿 2091s 跑不完。判据用假包 + 落盘哨兵，不用计时；**「永不导入」也是绿**，须双向断言，且装配点构造必须保持无条件 |
 | 3.14 | 浮动的测试引擎 = 无人改代码也会红 | 测量引擎必须钉单版本。实测：pytest 9.2.0 删了私有 `_nodeid`，而 `pytest-benchmark` 仍读它 → `benchmark` fixture 构造即抛 `AttributeError`、基准腿 1 秒判 rc=1（run `40590781626`，仓内代码一行未变）。守卫须连「钉在坏版本上」一起拦——只查 `==` 时 `pytest==9.2.0` 照样过关。细节 → `pitfalls.md` §3.14 / `fixes.md` §4.12 |
@@ -76,7 +76,8 @@
 | 4.12 | nightly Benchmark 秒退 | 区间式依赖吃到坏引擎 | 钉 `pytest==9.1.1` / `pytest-benchmark==5.3.0`（后者是 `--benchmark-compare` 与趋势序列的 join key）。判红凭证是「`pytest==9.2.0` 时其余 18 条契约全绿、只有新守卫判红」 |
 | 4.13 | nightly gh-pages 推送 | 无人推送却变红 | 平台瞬时错误被自己的残缺重试放大成红灯（run `42129078042`：`fatal error in commit_refs_rules` + 缺提交身份 + `--depth=50` 浅历史 + 失败不分类）。抽 `tools/ci/push_gh_pages.py`（完整 fetch + 显式身份 + 分类 + 有界退避 + `ls-remote` 回验），两处内联脚本与 extras sentinel 一并收口；12 条契约先全红后转绿。**平台错误本身不可根除**，只收敛影响；详见 `fixes.md` §4.13 |
 | 4.14 | §4.13 修复的二阶缺陷 | py3.10 三腿红 + 一条恒真的绿 | 根因见 §3.15。附带用只读 job 日志把 §4.13 的四条缺陷从「引用」升级为「实测」（`127600884450` 逐字命中完整链条，**内容冲突从未发生**）。契约 19→20 条；生产代码 / workflow / 阈值 / 矩阵一条未动；本轮两次翻车都记进 §3.15 |
-| 4.15 | CI #43–#46 | 路径、耗时和依赖缺失 | Windows 的 MCP 计时差异已定位。extras 有失败、主矩阵跳过 XLSX 时，工作流仍可能显示成功。须核对实际执行记录。 |
+| 4.15 | CI #43–#46 | 路径、耗时和依赖缺失 | Windows 的 MCP 计时差异已定位。主矩阵曾跳过 XLSX，须核对两轮快照的执行记录。 |
+| 4.16 | CI #47–#48 | extras 超时和漏报 | MCP 评分曾因人像依赖导入而挂起。保留真实 stdio 90 秒时限，pytest 失败直接阻断 push / PR。 |
 
 > 完整细节 → [docs/agent-context/fixes.md](docs/agent-context/fixes.md)
 
@@ -188,7 +189,7 @@ docs/agent-context/         # 作用域文档（architecture / pitfalls / fixes 
 | `typecheck` | push/PR | ✅ | mypy strict 全量（`files = flashgaze + tests + tools/bench`） |
 | `lint` | push/PR | ✅ | ruff check + format --check |
 | `agents-md-integrity` | push/PR | ✅ | `python -m tools.check_agents_md` 要求本文件第 1–9 节齐全且非空、四篇作用域文档存在。 |
-| `extras` | push/PR | ✅ | 仅覆盖率阻塞，pytest 用例失败可见于 `junit-extras-*`。总下限 50%，锁存在时为 60%。逐模块下限见 [extras-governance.md §2.1](docs/extras-governance.md)。保留 40 分钟预算及三条取证注释，见 §4.11。 |
+| `extras` | push/PR | ✅ | 与夜间共用 `.github/requirements-extras.txt` 并预检真实导入。pytest 失败或[覆盖率不达标](docs/extras-governance.md)均阻塞。保留 `junit-extras-*`、40 分钟预算及三条取证注释，见 §4.11。 |
 | `check-strict` | push/PR | ➡️ 前置 | 读 `.github/extras-strict.lock` sentinel，输出 `strict` 供 `extras` job 决定是否把总下限加严到 60 |
 | `e2e` | push/PR | ✅ | Playwright Chromium + Firefox 双必选门禁 |
 | `e2e-webkit` | 手动 dispatch 且勾选 `run_webkit` | ❌ 非门禁 | `continue-on-error: true`，默认不触发 |
@@ -197,7 +198,7 @@ docs/agent-context/         # 作用域文档（architecture / pitfalls / fixes 
 | `release` | 标签推送 | ✅ | preflight → build → verify → attest → publish。最小环境的快速测试排除 `slow`、`e2e` 和 `golden`。 |
 | `dup-report` | push/PR | ❌ 非门禁 | 单次扫描生成日志和摘要，计数只供观察。扫描失败时本次数据不可用。 |
 
-五条包含实图评分的快照标记为 `golden_cv`，主矩阵的其余九腿及 `extras`、`extras-health` 排除这组。`golden` 另包含 MCP 签名。完整腿的 `junit.xml` 与 `junit-golden.xml` 分别记录首轮和独立复验。
+五条包含实图评分的快照标记为 `golden_cv`，主矩阵的其余九腿及 `extras`、`extras-health` 排除这组。`golden` 另包含 MCP 签名。完整腿的 `junit.xml` 与 `junit-golden.xml` 分别记录首轮和独立复验。 夜间 `extras-health` 在 pytest 失败后继续采集，用于趋势和告警。
 
 > 另有独立 workflow `extras-health.yml`（定时 `collect` / `charts` / `weekly-report`），达到临界点时向仓库写 `.github/extras-strict.lock`，由上表 `check-strict` 消费。两点口径须记住：① `tools/extras_health.py` 用**退出码 2** 表达 critical，`Evaluate health` 步骤只容忍 rc∈{0,2}（写成 `|| true` 或步级 `continue-on-error` 会把真崩溃一起吞掉，见 §3.12）；② R1/R2/R4/R5 的判定集是 `JUDGED_MODULES`（= ci.yml 里带逐模块 `--fail-under` 的 3 个模块），`deduplicator` / `portrait_engine` 因走降级口径**只观测不判死**，代价与锁死方式见 `docs/extras-governance.md` §4。
 

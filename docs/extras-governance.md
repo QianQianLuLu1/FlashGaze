@@ -5,9 +5,9 @@
 
 ## 1. 为什么要治理可选模块
 
-主 CI 的 `test` 门禁（`fail_under=80`）只 `omit` 依赖重型/可选包的 **3 个模块**（`core.xlsx_exporter`、`core.deduplicator`、`core.portrait_engine`）；`mcp_server`、`webui/app`（含 `exif_writer`）自 2026-09 起随主矩阵加装 `mcp,gui,exif,heic` 轻量 extras 纳入主门禁（M-12 修复；缺依赖时对应测试跳过、门禁失真，实测仅装 `mcp` 时总覆盖率 79.31% 不达标，故其运行依赖一并进主矩阵）。这 3 个重依赖模块由 `extras` job **硬门槛**强制：`.coveragerc-extras` `fail_under=50` 总下限 + `ci.yml` 逐模块下限，覆盖率不达标**阻塞合并**。
+主矩阵 80% 总门槛涵盖 `mcp_server`、`webui/app` 和 `exif_writer`，排除 `xlsx_exporter`、`deduplicator` 和 `portrait_engine`。`extras` 另按 §2.1 度量五个模块，push / PR 的 pytest 失败或覆盖率不达标均阻断。夜间 `extras-health` 在用例失败后保留 JUnit 采集和告警。
 
-`extras` 与 `extras-health` 的 pytest 步骤允许失败，须从 JUnit 核对用例结果。两者排除 `golden_cv`，保留签名和轻量对照。主矩阵中 Python 3.12 的三个系统同时安装 HEIC 和 XLSX 依赖，负责两轮完整快照，详见 [CI #43–#46 复核](agent-context/fixes.md)。
+两条 extras 工作流从 [同一依赖清单](../.github/requirements-extras.txt) 安装，先验证 `face_recognition_models` 能导入。`setuptools<82` 只约束 CI 测试环境。缺少 `pkg_resources` 可能阻塞 MCP 的标准输入，见 [CI #47–#48 复核](agent-context/fixes.md)。两条工作流均排除 `golden_cv`，保留签名和轻量对照。主矩阵的 Python 3.12 三个系统负责两轮完整快照。
 
 ## 2. 三道防线总览
 
@@ -15,7 +15,7 @@
 |---|---|---|---|
 | 可视化 | Codecov `extras-*` flag（informational）+ gh-pages 趋势图 + 每周 Issue 摘要 | 否 | 每次 PR / 每日 / 每周一 |
 | 告警 | `extras-health.yml` 判定命中 → 自动建/更新清理 Issue（标签 `extras-health`） | 否 | nightly |
-| 硬门槛 | `extras` job `Coverage gate (hard floors)`：5 模块总下限 50% + 逐模块下限（M-12） | **是（始终）** | 每次 PR |
+| 硬门槛 | `extras` 通过导入预检、pytest、5 模块总下限 50% 和逐模块下限 | **是（始终）** | push / PR |
 | 加严升级 | 临界命中 → 写 `.github/extras-strict.lock` → `ci.yml` 读锁后 strict 步骤把总下限抬到 60 | **是（临时）** | nightly |
 
 定时治理线通过单一事实 `.github/extras-strict.lock` 解耦：定时任务**写锁**，`ci.yml` 的 `check-strict` job **读锁**，互不耦合、可独立演进；硬门槛防线不依赖锁，`tests/test_coverage_gate_contract.py` 锁定其配置契约防退化。
@@ -30,7 +30,7 @@
 | `flashgaze/webui/app.py` | 85.77% | **80** | |
 | `flashgaze/core/xlsx_exporter.py` | 100% | **95** | |
 | `flashgaze/core/deduplicator.py` | 52.33% | 不设逐模块下限 | 本地缺 `imagededup`，52.33% 只是降级路径口径（CI run 40107357212 的 ubuntu extras 腿真装 imagededup 后实测 **83.72%**）。夜间治理按 §4 方向② **只观测不判死** |
-| `flashgaze/core/portrait_engine.py` | 47.62% | 不设逐模块下限 | 本地缺 `face_recognition`（torch/dlib 过重），同上。CI 侧虽装了 `.[portrait]`，但 py3.12 venv 无 `pkg_resources` → import 期 `quit()` 被守卫兜住后仍走降级路径，实测 **47.62%**（与本地数字巧合相同，见 §4 口径冲突）；夜间同样**只观测** |
+| `flashgaze/core/portrait_engine.py` | 47.62% | 不设逐模块下限 | 历史基线来自缺少 `face_recognition` 的降级路径。CI 预检模型导入后仍只观测其覆盖率。 |
 
 - **实测环境**：本地 Python 3.12.10，extras 口径全量测试激活（`--cov-config=.coveragerc-extras`，source 为上表 5 个模块）。门禁本身也做过实证：逐模块 `coverage report --fail-under` 全部 EXIT=0，反例 `--fail-under=99` 时 `mcp_server` 与 `webui.app` 均 EXIT=2，证明门槛真实生效而非只报告。
 - **主矩阵安装集后续已扩围**：这批下限冻结于主矩阵只装 `.[mcp]` 之时；2026-09 起 `ci.yml` 的 `test` job 实装 `.[mcp,gui,exif,heic]`（见 §1）。扩围只改变主门禁哪些模块被真实考核，不影响上表逐模块下限的数值。
@@ -97,10 +97,7 @@
 >   portrait 的降级口径会让「锁一旦写上就永远解不掉」，自愈机制形同虚设。
 >   由 `tests/test_extras_health_rules.py::test_recovery_only_needs_judged_modules` 钉住。
 > - **R3 不受影响**：用例持续失败是平台无关的质量信号，仍对全部测试生效。
-> - **代价（须知情）**：dedup / portrait 真实跌破 60% 甚至 50% 都不再自动告警、开 Issue
->   或加锁，需人工看趋势图。方向①（extras 腿补 `setuptools` 让 `face_recognition` 真跑起来，
->   从根上脱离降级口径）仍是更彻底的解，但它改变 CI 侧的**测量口径**、且会翻转
->   `tests/test_portrait.py` 的双向 skipif 判定，风险独立评估，不与本次红灯收口混做。
+> - **观测边界** 预检模型导入不改变 `JUDGED_MODULES`。dedup 和 portrait 的覆盖率仍进入总量和趋势图，单项下滑不单独触发加锁。
 >
 > **同时修掉的管道缺陷**：`tools/extras_health.py` 用退出码 2 表达 critical，而
 > `Evaluate health` 步骤未兜非零码 → 步骤判红 → 下方「写锁 / 建 Issue / 关 Issue」三处
@@ -117,7 +114,7 @@
 | 其它 | 脚本崩溃 / 输入异常 | 步骤判红，需查脚本或输入文件 |
 
 
-**升级为阻塞合并的闭环：**
+**严格模式如何加严覆盖率门槛**
 
 ```
 nightly 采集 → extras_health.py 判定
@@ -132,7 +129,7 @@ nightly 采集 → extras_health.py 判定
    └─ recovered → git rm .github/extras-strict.lock → extras 恢复基础硬门槛
 ```
 
-锁文件由定时任务自动提交/删除，**零人工值守**。开发者在锁存在期间只需把可选模块覆盖率修回 ≥70%（或修复持续失败用例），`extras-health.yml` 下一轮 nightly 即自动清锁。
+定时任务按上表 R5 的恢复条件自动清锁。
 
 **推送健壮性（防并发冲突）**：写/清锁为幂等直推默认分支——已锁不重写、已清不重删，避免重复提交；推送被拒（评测期间分支被其他提交推进）时自动 `fetch + rebase` 后线性退避重试（最多 5 次），彻底失败则步骤报错、交由下一轮 nightly 自愈，告警 Issue 不受影响。同工作流并发（nightly 与手动触发）由工作流级 `concurrency` 组排队串行化。趋势数据推送（本工作流与 benchmark.yml 共写 `gh-pages`）同样采用手动推送 + 同款重试；两者写不同目录，不产生内容冲突。若仓库未来对默认分支启用"必须经 PR 合并"的强制保护，机器人直推会被拒，届时需改走 PR 方案。
 
@@ -150,7 +147,14 @@ nightly 采集 → extras_health.py 判定
 
 ### 5.2 开发者日常规范
 
-- **改可选模块时运行 extras 本地校验** `pip install -e ".[cv-enhanced,dedup,vlm-multi,gui,exif,xlsx,portrait,mcp]" -r requirements-dev.txt && python -m pytest tests/ -v -m "not e2e and not golden_cv" --cov=flashgaze --cov-config=.coveragerc-extras`。
+在仓库根目录用独立虚拟环境复现 CI 的 extras 测试。逐模块门槛见 §2.1。
+
+```bash
+python -m pip install -r .github/requirements-extras.txt
+python -c "import face_recognition_models"
+python -m pytest tests/ -v -m "not e2e and not golden_cv" --cov=flashgaze --cov-config=.coveragerc-extras
+```
+
 - **关注每周摘要 Issue**：趋势下滑或新增告警时优先处理，避免在 R4 临界后被锁阻塞。
 - **dependabot / 升级后**：重型依赖（gradio、mcp、face_recognition）版本变动可能拉低覆盖率或引入失败，留意 `extras-health` Issue。
 - **被锁阻塞时**：不要手动删除 `.github/extras-strict.lock`（会被下一轮 nightly 重写），而是修复可选模块质量使其回到 R5 恢复条件，等待自动清锁（最长一个 nightly 周期）。

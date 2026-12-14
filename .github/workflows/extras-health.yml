@@ -2,11 +2,10 @@ name: extras-health
 
 # ── 可选模块长期健康度监控与治理（旁路定时流水线）─────────────────────────
 # 职责：定时采集 5 个可选模块的覆盖率与测试通过率 → 判定劣化 → 可视化趋势
-#       → 告警/建 Issue → 临界时写/清 sentinel 标记（交由 ci.yml 升级为阻塞合并）。
+#       → 告警/建 Issue → 临界时写入严格模式标记，恢复时清除。
 # 设计要点：
-#  - 不阻塞日常 PR；主 test 门禁与 extras job 默认 continue-on-error 均不变。
-#  - 通过仓库内单一事实 .github/extras-strict.lock 与 ci.yml 解耦：本工作流写锁，
-#    ci.yml 的 check-strict job 读锁翻转 extras 的 continue-on-error。
+#  - 夜间采集保留测试失败供 R3 追踪。日常 CI 独立检查 pytest 和覆盖率。
+#  - 本工作流写 .github/extras-strict.lock，ci.yml 读锁加严覆盖率总下限。
 #  - 趋势图镜像 benchmark.yml：用 github-action-benchmark 渲染到 gh-pages dev/extras-health/。
 #  - 每周摘要评论到固定 tracking Issue（EXTRAS_HEALTH_ISSUE 环境变量，编号 #11，见 docs/extras-governance.md）。
 
@@ -54,9 +53,8 @@ jobs:
       - name: Install dependencies (with safe extras)
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[cv-enhanced,dedup,vlm-multi,gui,exif,xlsx,portrait]"
-          pip install "mcp>=1.2.0,<2.0.0"
-          pip install -r requirements-dev.txt
+          python -m pip install -r .github/requirements-extras.txt
+          python -c "import face_recognition_models"
 
       - name: Run extras tests with coverage + junit
         continue-on-error: true   # 采集阶段不因测试失败而中断；失败会记入 junit 并触发 R3

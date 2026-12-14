@@ -679,7 +679,8 @@ Bare `pytest` uses `testpaths = ["tests"]` and `-m "not e2e"` from `pyproject.to
 **CI coverage and snapshots**
 
 - The 12 OS/Python combinations run the comparison tests, dependency and duplicate-counter checks, and MCP signature snapshot. Ubuntu, Windows and macOS on Python 3.12 also install `xlsx` and run the five image-based snapshots (`golden_cv`). Each of these three jobs repeats all six snapshots and uploads both `junit.xml` and `junit-golden.xml` in its `junit-*` artifact.
-- The main matrix installs `mcp,gui,exif,heic`. The 80% floor in `.coveragerc` includes `mcp_server`, `webui/app` and `exif_writer`. Each `coverage-*` artifact contains `coverage.xml`. The `extras` job measures optional modules separately with [its own coverage floors](docs/extras-governance.md). Check `junit-extras-*` for individual test failures, which can coexist with passing coverage. Both `extras` and `extras-health` exclude `golden_cv`.
+- The main matrix installs `mcp,gui,exif,heic`. The 80% floor in `.coveragerc` includes `mcp_server`, `webui/app` and `exif_writer`. Each `coverage-*` artifact contains `coverage.xml`.
+- Push and PR jobs fail on either pytest failures or [insufficient extras coverage](docs/extras-governance.md). Nightly `extras-health` continues collecting results after test failures. Both exclude `golden_cv`, install the [CI extras requirements](.github/requirements-extras.txt) and check that `face_recognition_models` imports successfully. Outside CI, missing `pkg_resources` can still [block MCP scoring](docs/agent-context/pitfalls.md).
 - `requirements-dev.txt` pins coverage and the static analysis tools. Linux sees execution bits and platform-specific types that Windows can miss. See [platform pitfalls](docs/agent-context/pitfalls.md) §§3.7–3.8 and 3.16.
 
 ### Web GUI test layers
@@ -1460,7 +1461,8 @@ python -m tools.verify
 **CI 覆盖率与快照**
 
 - 12 个操作系统与 Python 版本组合均运行比对器、依赖方向、锚点计数测试和 MCP 签名快照。Ubuntu、Windows、macOS 的 Python 3.12 任务另装 `xlsx`，运行五项含实图评分的快照（`golden_cv`）。这三个任务还会复验全部六项，`junit-*` 产物中分别保存 `junit.xml` 与 `junit-golden.xml`。
-- 主矩阵安装 `mcp,gui,exif,heic`。`.coveragerc` 的 80% 总门槛涵盖 `mcp_server`、`webui/app` 和 `exif_writer`。各 `coverage-*` 产物只含 `coverage.xml`。可选模块由 `extras` 按[独立的覆盖率下限](docs/extras-governance.md)检查。覆盖率通过时仍可能有用例失败，须核对 `junit-extras-*`。`extras` 与 `extras-health` 都排除 `golden_cv`。
+- 主矩阵安装 `mcp,gui,exif,heic`。`.coveragerc` 的 80% 总门槛涵盖 `mcp_server`、`webui/app` 和 `exif_writer`。各 `coverage-*` 产物只含 `coverage.xml`。
+- push 和 PR 的 `extras` 在 pytest 失败或[覆盖率不达标](docs/extras-governance.md)时阻断，夜间 `extras-health` 在用例失败后继续采集。两者均排除 `golden_cv`，共用 [CI 依赖清单](.github/requirements-extras.txt) 并验证 `face_recognition_models` 能实际导入。非 CI 环境缺少 `pkg_resources` 时仍可能[阻塞 MCP 评分](docs/agent-context/pitfalls.md)。
 - `requirements-dev.txt` 固定覆盖率和静态检查工具版本。Linux 能检查 Windows 上不可见的可执行位及部分平台类型差异，详见[平台陷阱](docs/agent-context/pitfalls.md) §3.7–§3.8、§3.16。
 
 ### Web GUI 测试分层

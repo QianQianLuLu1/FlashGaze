@@ -690,3 +690,9 @@
 [CI #46 · Windows Python 3.10](https://github.com/QianQianLuLu1/FlashGaze/actions/runs/49107054384/job/151057964890)（`890860b`）首轮唯一失败用例仍是 MCP 成功响应的 `elapsed_ms` 从 `0` 变成 `1`。随后 `Summarize leg test outcome` 用 cp1252 输出中文又触发 `UnicodeEncodeError`，摘要输出须使用 UTF-8。
 
 验收时同时核对 pytest 退出码、JUnit 实际执行的用例和覆盖率。完整快照需要两轮独立的执行记录，分工见 [AGENTS.md §7](../../AGENTS.md)。
+
+## 4.16 CI #47–#48 的 extras 超时与漏报
+
+[CI #47](https://github.com/QianQianLuLu1/FlashGaze/actions/runs/49108360409) 的两条 extras 腿都在进度 67% 时耗尽 40 分钟。[#48 macOS](https://github.com/QianQianLuLu1/FlashGaze/actions/runs/49113270743/job/151079985955) 和 [Ubuntu](https://github.com/QianQianLuLu1/FlashGaze/actions/runs/49113270743/job/151079985978) 均显示成功，日志却各有 `1 failed, 1395 passed`。第三次 `CallToolRequest` 调用 `score_images` 时，线程栈停在 `face_recognition/api.py:13` → `<frozen _sitebuiltins>:23`，`quit()` 在等待关闭 stdin。环境中的 setuptools 84.2.1 已缺少模型包依赖的 `pkg_resources`。
+
+两条 extras 工作流共用依赖清单并预检真实导入，详见 [pitfalls.md §3.11](pitfalls.md)。push / PR 的 pytest 失败直接阻断，夜间继续采集 JUnit。真实 stdio 用例时限仍为 90 秒。

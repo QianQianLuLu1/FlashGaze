@@ -1,0 +1,5 @@
+# 从仓库根目录安装。只约束 extras 测试环境，不改变产品依赖或隔离构建。
+-r ../requirements-dev.txt
+-e .[cv-enhanced,dedup,vlm-multi,gui,exif,xlsx,portrait,mcp]
+# face_recognition_models 0.3.0 依赖 pkg_resources。待上游移除该导入后解除。
+setuptools<82

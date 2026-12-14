@@ -142,48 +142,14 @@ Neumaier 补偿求和，3.10/3.11 仍是朴素左折叠；叠加两次归一化�
   排期与兼容性评估。**勿用「把 `PER_IMAGE_TIMEOUT_SEC` 调大」当作修复**——那是同代共享
   deadline 的结构问题，翻倍阈值不改变结构，只让 12 条腿一起付墙钟。
 
-## 3.11 可选依赖的 import 守卫：`SystemExit` 不是 `ImportError`
+## 3.11 人像依赖导入失败会污染输出或阻塞 MCP
 
-- **事实**：上游 `face_recognition` 在 `face_recognition_models` 导入失败时（Python 3.12 的
-  venv 不再自带 setuptools，`pkg_resources` 因此缺失；PEP 660 的 build isolation 只把
-  setuptools 装进隔离环境、**不进目标 venv**）打印一句 `pip install git+https://…` 提示后
-  直接调用 `quit()`。`quit()` 抛的是 `SystemExit`，它继承自 `BaseException`、**不是**
-  `ImportError`，因此 `except ImportError` 形式的依赖探测完全拦不住它。
-- **后果（CI）**：异常沿 `portrait_engine → hybrid_scorer → factory → cleanup →
-  tests/test_cleanup.py` 一路上抛，在 pytest **收集阶段**打死整个 session（exit 3，
-  `INTERNALERROR`）。extras 腿的测试步骤带 `continue-on-error: true`，于是 INTERNALERROR
-  被吞、`.coverage`/`coverage.xml` 根本没生成，硬门禁四条命令的第一条只打
-  `No data to report.` + exit 1 —— 在日志里与「覆盖率低于 floor」**长得一模一样**。
-  `Upload coverage artifact` 的 `if-no-files-found: warn` 再放行一次，所以
-  `coverage-extras-*` 产物从未存在过（跨最近 5 次 run 核实）。
-- **后果（产品）**：装了 `.[portrait]` 而 venv 无 setuptools 的用户，`python -m flashgaze
-  score` 会在 import 期被第三方包判死；`SystemExit(None)` 的**退出码是 0**，stdout 只有那句
-  pip 提示、没有任何 JSON —— 直接违反 CLI「stdout 只输出 JSON」契约（§4.7 ⑥ 同一契约）。
-  「退出码 0 即成功」的判据在这条链路上是无效的，`tests/test_portrait_import_guard.py`
-  的第二条用例专门把这个陷阱钉住。
-- **正确写法**：可选依赖的模块级探测必须 `except (ImportError, SystemExit)`
-  （见 `flashgaze/core/portrait_engine.py`）。`flashgaze/core/deduplicator.py` 同为
-  `except ImportError`，但 imagededup 无 import 期 `quit()` 的已知触发点，**暂不改动**；
-  新增可选依赖探测时若上游包会在 import 期做退出/打印之类动作，一律并列 `SystemExit`。
-- **复现要点**：本地 Windows 装不上 dlib/face_recognition，无法原样复现；
-  `tests/test_portrait_import_guard.py` 用子进程在 `PYTHONPATH` 前置一个「import 即
-  `raise SystemExit`」的假包复现，既确定性又不污染 `tests/test_portrait.py` 的双向 skipif。
-- **订正（2026-10-25，兜住 `SystemExit` ≠ stdout 洁净）**：上条「后果（产品）」写的是一句
-  「stdout 只有那句 pip 提示、没有任何 JSON」。这只在**没兜住** SystemExit 时成立；`dcf8c59`
-  把守卫改成 `except (ImportError, SystemExit)` 之后，进程活了、退出码仍是 0、JSON 也完整，
-  但那句 `print()` 留在 stdout 的**头部**——形态变成「提示 + JSON」而不是「只有提示」。
-  CI run 40107357212 的 extras 腿第一次真跑到收集之后的阶段，就暴露出 4 条用例集体报
-  `JSONDecodeError: Expecting value: line 1 column 1 (char 0)`（`TestStreamingPopen` 三条 +
-  `test_cli_e2e_10_runs_identical_json`）：它们是唯一「子进程跑 CLI + 严格 `json.loads(stdout)`」
-  的组合，而 `TestPtyTerminal` 用容错 `_extract_json` 反而全绿，`tests/test_cli_e2e.py` 因
-  `pytestmark = e2e` 被默认口径全程去选——三条旁证合起来才把范围收到这一条链上。
-  关键是 `portrait_engine` 由 `hybrid_scorer` 模块级导入，所以 **CLI 每次启动都会执行探测块**。
-- **正确写法（补）**：探测块不仅要兜异常，还要 `contextlib.redirect_stdout/redirect_stderr`
-  把第三方 import 期的打印整段吞掉。不要改成投给 logger：`set_verbose` 在
-  `flashgaze/cli/entry.py:58` 才生效、晚于模块级探测，而 WARNING 级默认输出又会在
-  `--json 2>&1` 合流时重新污染 JSON。`dcf8c59` 新增的守卫用例当时还把「提示出现在 stdout」
-  写成断言（`UPSTREAM_HINT in result.stdout`），等于把污染钉住——非空洞性凭证因此改成
-  独立落盘的哨兵文件，断言方向翻为 `not in stdout`。
+`face_recognition_models` 0.3.0 [导入 `pkg_resources`](https://github.com/ageitgey/face_recognition_models/blob/master/face_recognition_models/__init__.py)，[setuptools 82.0.0 已移除该模块](https://setuptools.pypa.io/en/latest/history.html#v82-0-0)。安装了模型包也可能导入失败。上游 `face_recognition` 会打印提示并调用 `quit()`，其行为取决于输入流。
+
+- **CLI**　`quit()` 可触发 `SystemExit(None)`，退出码为 0。仅捕获异常仍可能在 JSON 前留下提示，CI `40107357212` 就有四条解析失败。`portrait_engine` 捕获 `ImportError` 和 `SystemExit` 并重定向标准输出与错误流。`tests/test_portrait_import_guard.py` 用假包和独立哨兵验证探测确实发生且输出干净。
+- **MCP stdio**　`quit()` 可能先阻塞在关闭 stdin，尚未抛出 `SystemExit`，见 [fixes.md §4.16](fixes.md)。真实通道测试保留 90 秒时限。
+
+仅 CI 的两条 extras 工作流通过 [共享依赖清单](../../.github/requirements-extras.txt) 限制 `setuptools<82` 并预检真实导入。产品依赖和运行逻辑未变，非 CI 环境缺少 `pkg_resources` 时仍有上述风险。
 
 ## 3.12 脚本用退出码表达级别，步骤把非零一律当失败 ⇒ 自愈链路自我断电
 
