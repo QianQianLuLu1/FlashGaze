@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797233346464,
+  "lastUpdate": 1797251990458,
   "repoUrl": "https://github.com/QianQianLuLu1/FlashGaze",
   "entries": {
     "Benchmark": [
@@ -6193,6 +6193,86 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.000010427494219307777",
             "extra": "mean: 494.4868999999131 usec\nrounds: 10"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "283140742+QianQianLuLu1@users.noreply.github.com",
+            "name": "QianQianLuLu1",
+            "username": "QianQianLuLu1"
+          },
+          "committer": {
+            "email": "283140742+QianQianLuLu1@users.noreply.github.com",
+            "name": "QianQianLuLu1",
+            "username": "QianQianLuLu1"
+          },
+          "distinct": true,
+          "id": "d4e5ce8aee7aad5345297f3256f7c9cab6ad4275",
+          "message": "ci(extras): 预检人像模型依赖并阻断 pytest 失败",
+          "timestamp": "2026-12-14T20:37:56+08:00",
+          "tree_id": "7348ae614c45541b198a2cb19d55bf31124a9b91",
+          "url": "https://github.com/QianQianLuLu1/FlashGaze/commit/d4e5ce8aee7aad5345297f3256f7c9cab6ad4275"
+        },
+        "date": 1797251989793,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "benchmarks/test_batch_bench.py::test_score_batch_small_20",
+            "value": 16.402312509554527,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0005105830231998903",
+            "extra": "mean: 60.96701299999552 msec\nrounds: 3"
+          },
+          {
+            "name": "benchmarks/test_cv_engine_bench.py::test_evaluate_2000x1500",
+            "value": 14.396383605403868,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00273944400464359",
+            "extra": "mean: 69.46188900000116 msec\nrounds: 8"
+          },
+          {
+            "name": "benchmarks/test_cv_engine_bench.py::test_evaluate_512x384",
+            "value": 229.40943501927524,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000055496924142706464",
+            "extra": "mean: 4.359018625001099 msec\nrounds: 8"
+          },
+          {
+            "name": "benchmarks/test_cv_engine_bench.py::test_compute_sharpness_inmemory",
+            "value": 3062.526966175169,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00001244513661030139",
+            "extra": "mean: 326.52773707619417 usec\nrounds: 1799"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_decode_bgr_jpeg_2000x1500",
+            "value": 21.268430477456373,
+            "unit": "iter/sec",
+            "range": "stddev: 0.006480509695563178",
+            "extra": "mean: 47.018044000000714 msec\nrounds: 10"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_downscale_inter_area_3840",
+            "value": 49.53117676273949,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00025939095275449517",
+            "extra": "mean: 20.189304299999264 msec\nrounds: 50"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_encode_bgr_b64_2000x1500",
+            "value": 106.59060653347322,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00013437321033753707",
+            "extra": "mean: 9.381689742857075 msec\nrounds: 105"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_iter_images_scan",
+            "value": 2017.418797371238,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000008329878931840464",
+            "extra": "mean: 495.6829000022367 usec\nrounds: 10"
           }
         ]
       }
