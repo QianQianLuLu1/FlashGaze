@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797167230619,
+  "lastUpdate": 1797233346464,
   "repoUrl": "https://github.com/QianQianLuLu1/FlashGaze",
   "entries": {
     "Benchmark": [
@@ -6108,6 +6108,91 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.000013502364017097114",
             "extra": "mean: 648.3592999998677 usec\nrounds: 10"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "QianQianLuLu1",
+            "username": "QianQianLuLu1",
+            "email": "283140742+QianQianLuLu1@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "QianQianLuLu1",
+            "username": "QianQianLuLu1",
+            "email": "283140742+QianQianLuLu1@users.noreply.github.com"
+          },
+          "id": "c5b90fb1ed58bc4ddb7f4581e396d3db023d913c",
+          "message": "test(mcp): 为真实 stdio 会话设置失败时限并记录服务端阻塞堆栈",
+          "timestamp": "2026-12-13T13:05:59Z",
+          "url": "https://github.com/QianQianLuLu1/FlashGaze/commit/c5b90fb1ed58bc4ddb7f4581e396d3db023d913c"
+        },
+        "date": 1797233346053,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "benchmarks/test_batch_bench.py::test_score_batch_small_20",
+            "value": 15.913697176962803,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0008977690388666449",
+            "extra": "mean: 62.83894866666391 msec\nrounds: 3"
+          },
+          {
+            "name": "benchmarks/test_batch_bench.py::test_score_batch_full_100_2000x1500",
+            "value": 0.3761769009394046,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0035389346550636514",
+            "extra": "mean: 2.658323776666665 sec\nrounds: 3"
+          },
+          {
+            "name": "benchmarks/test_cv_engine_bench.py::test_evaluate_2000x1500",
+            "value": 13.862734673874247,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0019301658174421612",
+            "extra": "mean: 72.13583925000044 msec\nrounds: 8"
+          },
+          {
+            "name": "benchmarks/test_cv_engine_bench.py::test_evaluate_512x384",
+            "value": 244.3726029720796,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00007731742506815269",
+            "extra": "mean: 4.092111749999461 msec\nrounds: 8"
+          },
+          {
+            "name": "benchmarks/test_cv_engine_bench.py::test_compute_sharpness_inmemory",
+            "value": 3074.291625546478,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00000826131115268784",
+            "extra": "mean: 325.2781849614682 usec\nrounds: 1822"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_decode_bgr_jpeg_2000x1500",
+            "value": 21.18002631597114,
+            "unit": "iter/sec",
+            "range": "stddev: 0.006856837506318235",
+            "extra": "mean: 47.214294499999454 msec\nrounds: 10"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_downscale_inter_area_3840",
+            "value": 49.161277243199066,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00048179634143232696",
+            "extra": "mean: 20.341212760869418 msec\nrounds: 46"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_encode_bgr_b64_2000x1500",
+            "value": 106.16795638927273,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0002583241372885313",
+            "extra": "mean: 9.419037852941479 msec\nrounds: 102"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_iter_images_scan",
+            "value": 2022.298265131343,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000010427494219307777",
+            "extra": "mean: 494.4868999999131 usec\nrounds: 10"
           }
         ]
       }
