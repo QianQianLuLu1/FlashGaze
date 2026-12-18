@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797548405079,
+  "lastUpdate": 1797634585182,
   "repoUrl": "https://github.com/QianQianLuLu1/FlashGaze",
   "entries": {
     "FlashGaze Extras Coverage": [
@@ -3371,6 +3371,63 @@ window.BENCHMARK_DATA = {
             "range": "RANGE",
             "unit": "%",
             "extra": "2026-12-17T22:59:55.219628+00:00"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "QianQianLuLu1",
+            "username": "QianQianLuLu1",
+            "email": "283140742+QianQianLuLu1@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "QianQianLuLu1",
+            "username": "QianQianLuLu1",
+            "email": "283140742+QianQianLuLu1@users.noreply.github.com"
+          },
+          "id": "fc444f9b9e147241580c2599f2ae2b33cd0a8db0",
+          "message": "test(image-io): 分开验证像素预算与截断图解码，隔离人像库全局设置",
+          "timestamp": "2026-12-14T13:04:36Z",
+          "url": "https://github.com/QianQianLuLu1/FlashGaze/commit/fc444f9b9e147241580c2599f2ae2b33cd0a8db0"
+        },
+        "date": 1797634584309,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "flashgaze.mcp_server",
+            "value": 89.44,
+            "range": "RANGE",
+            "unit": "%",
+            "extra": "2026-12-18T22:55:57.017072+00:00"
+          },
+          {
+            "name": "flashgaze.webui.app",
+            "value": 85.77,
+            "range": "RANGE",
+            "unit": "%",
+            "extra": "2026-12-18T22:55:57.017072+00:00"
+          },
+          {
+            "name": "flashgaze.core.xlsx_exporter",
+            "value": 100,
+            "range": "RANGE",
+            "unit": "%",
+            "extra": "2026-12-18T22:55:57.017072+00:00"
+          },
+          {
+            "name": "flashgaze.core.deduplicator",
+            "value": 86.05,
+            "range": "RANGE",
+            "unit": "%",
+            "extra": "2026-12-18T22:55:57.017072+00:00"
+          },
+          {
+            "name": "flashgaze.core.portrait_engine",
+            "value": 62.22,
+            "range": "RANGE",
+            "unit": "%",
+            "extra": "2026-12-18T22:55:57.017072+00:00"
           }
         ]
       }
