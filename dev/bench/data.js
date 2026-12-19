@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797630152082,
+  "lastUpdate": 1797713976102,
   "repoUrl": "https://github.com/QianQianLuLu1/FlashGaze",
   "entries": {
     "Benchmark": [
@@ -6778,6 +6778,91 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.000006649983881345423",
             "extra": "mean: 293.69040000233326 usec\nrounds: 10"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "QianQianLuLu1",
+            "username": "QianQianLuLu1",
+            "email": "283140742+QianQianLuLu1@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "QianQianLuLu1",
+            "username": "QianQianLuLu1",
+            "email": "283140742+QianQianLuLu1@users.noreply.github.com"
+          },
+          "id": "fc444f9b9e147241580c2599f2ae2b33cd0a8db0",
+          "message": "test(image-io): 分开验证像素预算与截断图解码，隔离人像库全局设置",
+          "timestamp": "2026-12-14T13:04:36Z",
+          "url": "https://github.com/QianQianLuLu1/FlashGaze/commit/fc444f9b9e147241580c2599f2ae2b33cd0a8db0"
+        },
+        "date": 1797713975693,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "benchmarks/test_batch_bench.py::test_score_batch_small_20",
+            "value": 21.009267418976886,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0008355095220010262",
+            "extra": "mean: 47.598042333296085 msec\nrounds: 3"
+          },
+          {
+            "name": "benchmarks/test_batch_bench.py::test_score_batch_full_100_2000x1500",
+            "value": 0.4412609045645021,
+            "unit": "iter/sec",
+            "range": "stddev: 0.005745461797922526",
+            "extra": "mean: 2.266232946666643 sec\nrounds: 3"
+          },
+          {
+            "name": "benchmarks/test_cv_engine_bench.py::test_evaluate_2000x1500",
+            "value": 19.184420684957754,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000714329606787891",
+            "extra": "mean: 52.125629249992755 msec\nrounds: 8"
+          },
+          {
+            "name": "benchmarks/test_cv_engine_bench.py::test_evaluate_512x384",
+            "value": 263.57417720231825,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00002283908773820561",
+            "extra": "mean: 3.7939983750092665 msec\nrounds: 8"
+          },
+          {
+            "name": "benchmarks/test_cv_engine_bench.py::test_compute_sharpness_inmemory",
+            "value": 2403.989335161071,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00001932562208005635",
+            "extra": "mean: 415.97522309016335 usec\nrounds: 1793"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_decode_bgr_jpeg_2000x1500",
+            "value": 30.06589738157172,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0031676575692333227",
+            "extra": "mean: 33.260274500003106 msec\nrounds: 10"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_downscale_inter_area_3840",
+            "value": 66.64730400915883,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00018386955453996264",
+            "extra": "mean: 15.00435786363658 msec\nrounds: 66"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_encode_bgr_b64_2000x1500",
+            "value": 128.9531055542898,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0003314235491958461",
+            "extra": "mean: 7.754757015750937 msec\nrounds: 127"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_iter_images_scan",
+            "value": 3276.6569974519716,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000009499128960119564",
+            "extra": "mean: 305.18909998136223 usec\nrounds: 10"
           }
         ]
       }
