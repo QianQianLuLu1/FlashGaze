@@ -1,0 +1,28 @@
+[
+  {
+    "schema_version": 2,
+    "run_id": "50687814093",
+    "timestamp": "2026-12-20T22:34:24.569491+00:00",
+    "modules": {
+      "flashgaze.mcp_server": 90.29,
+      "flashgaze.webui.app": 85.77,
+      "flashgaze.core.xlsx_exporter": 100.0,
+      "flashgaze.core.deduplicator": 86.05,
+      "flashgaze.core.portrait_engine": 62.22
+    },
+    "branch": {
+      "flashgaze.mcp_server": 90.71,
+      "flashgaze.webui.app": 81.25,
+      "flashgaze.core.xlsx_exporter": 100.0,
+      "flashgaze.core.deduplicator": 86.84,
+      "flashgaze.core.portrait_engine": 50.0
+    },
+    "failures": [],
+    "pytest_outcome": "success",
+    "coverage_valid": true,
+    "junit_valid": true,
+    "active_alerts": [],
+    "valid": true,
+    "decision": "ok"
+  }
+]
