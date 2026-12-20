@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797713976102,
+  "lastUpdate": 1797769948708,
   "repoUrl": "https://github.com/QianQianLuLu1/FlashGaze",
   "entries": {
     "Benchmark": [
@@ -6863,6 +6863,86 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.000009499128960119564",
             "extra": "mean: 305.18909998136223 usec\nrounds: 10"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "283140742+QianQianLuLu1@users.noreply.github.com",
+            "name": "QianQianLuLu1",
+            "username": "QianQianLuLu1"
+          },
+          "committer": {
+            "email": "283140742+QianQianLuLu1@users.noreply.github.com",
+            "name": "QianQianLuLu1",
+            "username": "QianQianLuLu1"
+          },
+          "distinct": true,
+          "id": "d2d74a68266e81d1857007c470e9dc61a94a0723",
+          "message": "fix: 校验 MCP 目录边界、持久化夜间健康历史并修复排队图片误超时\n\n统一预检、评分和导出的允许根校验。夜间任务回读确认历史后更新锁和专用告警。阶段一按子进程实际开工时间计算单图时限，限量派发并回收挂起进程。",
+          "timestamp": "2026-12-20T20:30:45+08:00",
+          "tree_id": "01f1df1e4dbe78ed28a9c765cf68059a49d39e19",
+          "url": "https://github.com/QianQianLuLu1/FlashGaze/commit/d2d74a68266e81d1857007c470e9dc61a94a0723"
+        },
+        "date": 1797769948180,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "benchmarks/test_batch_bench.py::test_score_batch_small_20",
+            "value": 11.463417291235608,
+            "unit": "iter/sec",
+            "range": "stddev: 0.002659121349192757",
+            "extra": "mean: 87.23402233333626 msec\nrounds: 3"
+          },
+          {
+            "name": "benchmarks/test_cv_engine_bench.py::test_evaluate_2000x1500",
+            "value": 12.70487544672235,
+            "unit": "iter/sec",
+            "range": "stddev: 0.001596398072523725",
+            "extra": "mean: 78.70994124999342 msec\nrounds: 8"
+          },
+          {
+            "name": "benchmarks/test_cv_engine_bench.py::test_evaluate_512x384",
+            "value": 211.32801084364803,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0000585519917420744",
+            "extra": "mean: 4.731980375000333 msec\nrounds: 8"
+          },
+          {
+            "name": "benchmarks/test_cv_engine_bench.py::test_compute_sharpness_inmemory",
+            "value": 2456.0750035383503,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000019140845285772753",
+            "extra": "mean: 407.15368975269394 usec\nrounds: 1415"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_decode_bgr_jpeg_2000x1500",
+            "value": 20.82199566993242,
+            "unit": "iter/sec",
+            "range": "stddev: 0.007023501487871809",
+            "extra": "mean: 48.026136200000735 msec\nrounds: 10"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_downscale_inter_area_3840",
+            "value": 46.09342353361565,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00037721091067515584",
+            "extra": "mean: 21.69506891304583 msec\nrounds: 46"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_encode_bgr_b64_2000x1500",
+            "value": 96.74417299930711,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00028300620624215994",
+            "extra": "mean: 10.336539855554525 msec\nrounds: 90"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_iter_images_scan",
+            "value": 1489.9445874731068,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00005666000027231452",
+            "extra": "mean: 671.1658999989822 usec\nrounds: 10"
           }
         ]
       }
