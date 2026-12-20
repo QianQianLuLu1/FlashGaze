@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797718735562,
+  "lastUpdate": 1797806079496,
   "repoUrl": "https://github.com/QianQianLuLu1/FlashGaze",
   "entries": {
     "FlashGaze Extras Coverage": [
@@ -3485,6 +3485,63 @@ window.BENCHMARK_DATA = {
             "range": "RANGE",
             "unit": "%",
             "extra": "2026-12-19T22:18:43.792064+00:00"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "QianQianLuLu1",
+            "username": "QianQianLuLu1",
+            "email": "283140742+QianQianLuLu1@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "QianQianLuLu1",
+            "username": "QianQianLuLu1",
+            "email": "283140742+QianQianLuLu1@users.noreply.github.com"
+          },
+          "id": "d2d74a68266e81d1857007c470e9dc61a94a0723",
+          "message": "fix: 校验 MCP 目录边界、持久化夜间健康历史并修复排队图片误超时\n\n统一预检、评分和导出的允许根校验。夜间任务回读确认历史后更新锁和专用告警。阶段一按子进程实际开工时间计算单图时限，限量派发并回收挂起进程。",
+          "timestamp": "2026-12-20T12:30:45Z",
+          "url": "https://github.com/QianQianLuLu1/FlashGaze/commit/d2d74a68266e81d1857007c470e9dc61a94a0723"
+        },
+        "date": 1797806079001,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "flashgaze.mcp_server",
+            "value": 90.29,
+            "range": "RANGE",
+            "unit": "%",
+            "extra": "2026-12-20T22:34:24.569491+00:00"
+          },
+          {
+            "name": "flashgaze.webui.app",
+            "value": 85.77,
+            "range": "RANGE",
+            "unit": "%",
+            "extra": "2026-12-20T22:34:24.569491+00:00"
+          },
+          {
+            "name": "flashgaze.core.xlsx_exporter",
+            "value": 100,
+            "range": "RANGE",
+            "unit": "%",
+            "extra": "2026-12-20T22:34:24.569491+00:00"
+          },
+          {
+            "name": "flashgaze.core.deduplicator",
+            "value": 86.05,
+            "range": "RANGE",
+            "unit": "%",
+            "extra": "2026-12-20T22:34:24.569491+00:00"
+          },
+          {
+            "name": "flashgaze.core.portrait_engine",
+            "value": 62.22,
+            "range": "RANGE",
+            "unit": "%",
+            "extra": "2026-12-20T22:34:24.569491+00:00"
           }
         ]
       }
