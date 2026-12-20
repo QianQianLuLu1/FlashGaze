@@ -70,6 +70,16 @@ runpy.run_module("flashgaze.mcp_server", run_name="__main__", alter_sys=True)
             return data
 
         directory = str(workspace)
+        for name in ("score_images", "export_selected_images"):
+            outside = {"directory": str(workspace.parent / "outside"), "no_vlm": True}
+            denied = await call(name, **outside)
+            preview = await call("check_invocation", tool=name, arguments=outside)
+            assert denied["code"] == preview["code"] == ExitCode.PARAM_ERROR
+            assert (
+                denied["details"]
+                == preview["details"]
+                == contract["diagnostics"]["invalid_arguments"]
+            )
         before = {p.name: sha256_file(p) for p in workspace.iterdir()}
         missing = await call("score_images", directory=directory)
         assert missing["code"] == ExitCode.CONFIG_ERROR

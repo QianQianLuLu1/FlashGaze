@@ -21,6 +21,7 @@ import multiprocessing.synchronize
 import os
 import threading
 import time
+from collections import deque
 from collections.abc import Callable
 from concurrent.futures import (
     FIRST_COMPLETED,
@@ -31,7 +32,7 @@ from concurrent.futures import (
     wait,
 )
 from concurrent.futures.process import BrokenProcessPool
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from queue import Empty
 from typing import TYPE_CHECKING, Any
@@ -129,7 +130,94 @@ _TERMINATE_JOIN_SEC = 5.0
 
 # 阶段 1 worker 的返回类型（img_path, CVResult, PortraitResult, phash），
 # 仅用于看门狗集合的类型注解。传统赋值别名——本项目 mypy 目标 3.10，禁用 PEP 695。
-_Phase1Future = Future[tuple[str, CVResult, PortraitResult, object]]
+_Phase1Result = tuple[str, CVResult, PortraitResult, object]
+_Phase1Future = Future[_Phase1Result]
+
+
+class _StartSignals:
+    """每代池独享的开工时间。每个槽位只允许一个在途任务写入。
+
+    先写时间再释放信号量，父进程成功获取后才读。无需共享锁或 Queue
+    后台线程，即使随后卡在持有 GIL 的 C 调用中也能观察到开工。
+    """
+
+    def __init__(self, size: int) -> None:
+        self._times = multiprocessing.RawArray("d", size)
+        self._ready = [multiprocessing.Semaphore(0) for _ in range(size)]
+
+    def start(self, slot: int) -> None:
+        self._times[slot] = time.monotonic()
+        self._ready[slot].release()
+
+    def take(self, slot: int) -> float | None:
+        if self._ready[slot].acquire(False):
+            return float(self._times[slot])
+        return None
+
+
+# 由 initializer 在每个子进程内安装。共享对象不能经 submit 队列传递。
+_POOL_STARTS: _StartSignals
+_POOL_EVALUATE: Callable[..., _Phase1Result]
+
+
+def _init_pool_worker(
+    starts: _StartSignals,
+    evaluate: Callable[..., _Phase1Result],
+    initialize: Callable[..., None],
+    engine_args: tuple[bool, bool, bool, bool],
+    brisque_flag: multiprocessing.synchronize.Event,
+) -> None:
+    global _POOL_STARTS, _POOL_EVALUATE
+    _POOL_STARTS, _POOL_EVALUATE = starts, evaluate
+    initialize(*engine_args, brisque_flag)
+
+
+def _pool_worker(path: str, slot: int, *args: bool) -> _Phase1Result:
+    _POOL_STARTS.start(slot)
+    return _POOL_EVALUATE(path, *args)
+
+
+@dataclass
+class _InFlight:
+    path: str
+    slot: int
+    deadline: float | None = None
+
+
+def _stop_pool(pool: ProcessPoolExecutor, *, clean: bool) -> None:
+    """即使所有任务都返回，也可能仍有另一个 worker 卡在 initializer 中。"""
+    # CPython 3.10–3.13 没有公开的限时拆池接口。shutdown 会清除这两个引用。
+    procs = list((getattr(pool, "_processes", None) or {}).values())
+    manager = getattr(pool, "_executor_manager_thread", None)
+    if clean:
+        with contextlib.suppress(BrokenProcessPool):
+            pool.shutdown(wait=False)
+        if manager is None:
+            return
+        manager.join(_TERMINATE_JOIN_SEC)
+        if not manager.is_alive():
+            return
+    # 单个进程抢先退出不影响其余进程。先通知全部，再逐个限时等候、升级。
+    terminated = []
+    for proc in procs:
+        with contextlib.suppress(OSError):
+            proc.terminate()
+            terminated.append(proc)
+    for proc in terminated:
+        with contextlib.suppress(OSError):
+            proc.join(_TERMINATE_JOIN_SEC)
+            if proc.is_alive():
+                get_logger().warning("terminate 未生效，升级 kill 挂起 worker: pid=%s", proc.pid)
+                proc.kill()
+                proc.join(_TERMINATE_JOIN_SEC)
+    if not clean:
+        # 池损坏时管理线程可能正持有 shutdown 锁等待 worker 退出。
+        # wait=False 也要获取该锁，必须先完成上面的限时回收和 kill 升级。
+        with contextlib.suppress(BrokenProcessPool):
+            pool.shutdown(wait=False)
+    if manager is not None:
+        manager.join(_TERMINATE_JOIN_SEC)
+
 
 # 进程内 CVEngine 单例缓存。
 # 每个进程（主进程或 ProcessPoolExecutor 子进程）各持有一份，互不干扰。
@@ -664,6 +752,144 @@ class HybridScorer:
             False,
         )
 
+    def _score_pool(
+        self,
+        image_paths: list[str],
+        engine_args: tuple[bool, bool, bool, bool],
+        record: Callable[[str, CVResult, PortraitResult, object], None],
+    ) -> None:
+        """阶段 1 进程池。只有返回结果的槽位才能复用，超时的槽位留到整池回收。"""
+        logger = get_logger()
+        enable_comp, enable_noise, enable_color, downscale = engine_args
+        worker_args = (
+            enable_comp,
+            enable_noise,
+            enable_color,
+            self.config.enable_portrait,
+            downscale,
+            self.config.dedup,
+        )
+        capacity = self.config.workers or os.cpu_count() or 1
+        waiting = deque(image_paths)
+        # 混合模式阶段 1 不上报进度，是否完成过任务需独立判断。
+        completed_any = False
+        stalled_sec = _POOL_STALLED_MULTIPLIER * PER_IMAGE_TIMEOUT_SEC
+        for generation in range(_POOL_REBUILD_LIMIT + 1):
+            size = min(capacity, len(waiting))
+            starts = _StartSignals(size)
+            brisque_flag = multiprocessing.Event()
+            pool = ProcessPoolExecutor(
+                max_workers=size,
+                initializer=_init_pool_worker,
+                initargs=(
+                    starts,
+                    _evaluate_cv_and_portrait,
+                    _init_cv_engine,
+                    engine_args,
+                    brisque_flag,
+                ),
+            )
+            free = list(range(size))
+            active: dict[_Phase1Future, _InFlight] = {}
+            last_progress = time.monotonic()
+            stalled = False
+            clean = False
+            try:
+                while active or waiting:
+                    while free and waiting:
+                        path = waiting.popleft()
+                        slot = free.pop()
+                        future = pool.submit(_pool_worker, path, slot, *worker_args)
+                        active[future] = _InFlight(path, slot)
+                    if not active:
+                        # 所有槽都超时。本代从未提交的尾部仍在 waiting，顺序不变。
+                        break
+
+                    now = time.monotonic()
+                    tick = _HUNG_POLL_SEC
+                    for task in active.values():
+                        if task.deadline is not None:
+                            tick = min(tick, task.deadline - now)
+                    wait(active, timeout=max(0.0, tick), return_when=FIRST_COMPLETED)
+                    now = time.monotonic()
+                    for future, task in list(active.items()):
+                        # running() 在进入 call_queue 时就可能为真。只认子进程开工信号，
+                        # 即使任务已快速完成也须消费信号，以免污染下次复用。
+                        if task.deadline is None:
+                            started = starts.take(task.slot)
+                            if started is not None:
+                                task.deadline = started + PER_IMAGE_TIMEOUT_SEC
+                                last_progress = now
+                        if future.done():
+                            try:
+                                _, cv, portrait, phash = future.result()
+                            except (BrokenProcessPool, BrisqueIntegrityError):
+                                raise
+                            except Exception as exc:  # noqa: BLE001 — 隔离单图错误
+                                cv = cv_error_placeholder(f"子进程异常: {exc}")
+                                portrait = empty_portrait_result()
+                                phash = None
+                            if task.deadline is None:
+                                # 在上面 take 与 done 之间开工并完成。
+                                starts.take(task.slot)
+                            free.append(task.slot)
+                            completed_any = True
+                            last_progress = now
+                        elif task.deadline is not None and task.deadline <= now:
+                            logger.warning(
+                                "阶段1单图超时(>%ss),标error占位: %s",
+                                PER_IMAGE_TIMEOUT_SEC,
+                                task.path,
+                            )
+                            self.phase1_stats["timed_out"] += 1
+                            cv = cv_error_placeholder(f"阶段1超时(>{PER_IMAGE_TIMEOUT_SEC}s)")
+                            portrait = empty_portrait_result()
+                            phash = None
+                        else:
+                            continue
+                        del active[future]
+                        record(task.path, cv, portrait, phash)
+                    if (
+                        active
+                        and now - last_progress >= stalled_sec
+                        and all(task.deadline is None for task in active.values())
+                    ):
+                        # 预热或调度卡死。零完成时沿用全量串行回退，否则保留已完成项。
+                        if not completed_any:
+                            raise BrokenProcessPool("进程池无任何开工或完成")
+                        waiting.extendleft(task.path for task in reversed(active.values()))
+                        stalled = True
+                        break
+                clean = len(free) == size
+            except BrokenProcessPool:
+                if brisque_flag.is_set():
+                    raise BrisqueIntegrityError(
+                        "进程池预热阶段检出 BRISQUE 模型完整性校验失败（供应链信号）"
+                    ) from None
+                raise
+            finally:
+                # 包括首次提交、补位提交、结果读取及回调异常。先拆池再回退或重建。
+                _stop_pool(pool, clean=clean)
+
+            if not waiting:
+                return
+            if stalled or generation == _POOL_REBUILD_LIMIT:
+                break
+            self.phase1_stats["rebuilds"] += 1
+            logger.warning(
+                "进程池被挂起耗尽，重建第 %d 代池，剩余 %d 张", generation + 2, len(waiting)
+            )
+
+        logger.warning("进程池整体无进展或重建额度耗尽，剩余 %d 张标记为错误", len(waiting))
+        for path in waiting:
+            self.phase1_stats["pool_exhausted"] += 1
+            record(
+                path,
+                cv_error_placeholder("阶段1超时-进程池被死锁占满"),
+                empty_portrait_result(),
+                None,
+            )
+
     def score_paths(
         self,
         image_paths: list[str],
@@ -720,12 +946,41 @@ class HybridScorer:
             self.config.enable_color,
             not self.config.no_downscale,
         )
-        enable_comp, enable_noise, enable_color, downscale = engine_args
 
-        # 短路：workers 显式 <=1 时进程池无并发收益，且 MCP 场景下反复创建进程池
-        # （spawn 子进程 + 重新 import + BRISQUE 预热）开销显著。直接复用串行路径，
-        # 进入进程池之前完成阶段 1，绝不重复创建池。
-        if self.config.workers is not None and self.config.workers <= 1:
+        in_callback = False
+
+        def record(path: str, cv: CVResult, portrait: PortraitResult, phash: object) -> None:
+            nonlocal done, in_callback
+            cv_results[path] = (cv, portrait)
+            if phash is not None:
+                phash_encodings[path] = phash
+            if report_progress_in_phase1:
+                done += 1
+                if progress_callback is not None:
+                    # 只有正常返回才清标志，回调抛出的异常不能触发串行重跑。
+                    in_callback = True
+                    progress_callback(done, total)
+                    in_callback = False
+
+        use_serial = self.config.workers is not None and self.config.workers <= 1
+        if not use_serial:
+            try:
+                self._score_pool(image_paths, engine_args, record)
+            except BrisqueIntegrityError:
+                # 供应链信号是 RuntimeError 子类，必须先穿透，绝不串行重跑。
+                raise
+            except (OSError, RuntimeError, ValueError) as exc:
+                if in_callback:
+                    raise
+                logger.warning("进程池不可用（%s），已回退串行", exc)
+                use_serial = True
+
+        if use_serial:
+            # 全量重跑保留串行路径的统计口径，同时不重复报告已发出的进度。
+            def report_serial(current: int, count: int) -> None:
+                if progress_callback is not None and current > done:
+                    progress_callback(current, count)
+
             done = self._score_serial(
                 image_paths,
                 engine_args,
@@ -733,354 +988,8 @@ class HybridScorer:
                 phash_encodings,
                 total,
                 report_progress_in_phase1,
-                progress_callback,
+                report_serial,
             )
-        else:
-            try:
-                # suppress 罩住 submit 与看门狗循环体：submit 期抛出的
-                # BrokenProcessPool 被吞掉且不传播到外层 except，体路径靠
-                # pool_body_clean 哨兵在池拆除后补判（见下方守卫）；finally
-                # 中 shutdown 的 BrokenProcessPool 同样单独抑制，避免其干扰
-                # 外层对"池损坏"的判定与回退流程。
-                pool_broken = False
-                # 挂起 worker 耗尽全部池槽 / 池整体卡死（initializer 挂起等）：
-                # 置位后跳出循环，剩余 pending 图统一标 error 占位。
-                exhausted = False
-                # suppress 体未被吞掉任何 BrokenProcessPool、循环自然收尾
-                # 时置位（while-else），供拆除后的守卫判定。
-                pool_body_clean = False
-                # 纯计算绑定必须留在池创建之前：submit 期异常被吞时体内赋值全部
-                # 跳过，若留在体内这两个名字将未绑定，任何后续引用即
-                # UnboundLocalError，且不被下方两个 except 接住，整批崩。
-                max_workers = (
-                    self.config.workers
-                    if self.config.workers is not None
-                    else (os.cpu_count() or 1)
-                )
-                # 池代际循环：挂起 worker 无法被单独终止（fut.cancel() 对运行中
-                # future 是 no-op，且 CPython 下 worker 进程意外死亡会把整个池
-                # 标记为 BrokenProcessPool，不存在"杀单个 worker 原地补位"），
-                # 故 leaked 达到 max_workers 时不立即批死剩余 pending 图，而是
-                # 强杀全部 worker、丢弃已废池、重建全新池并只重提交未决图（含
-                # 被误杀的好图）。每代 leaked 图已标 error 并移出 pending，
-                # pending 严格缩减；重建额度耗尽后维持 exhausted 批死旧语义，
-                # 故总代数 <= _POOL_REBUILD_LIMIT + 1，必然有界。不加「有进展
-                # 才允许重建」门槛：2 worker 全挂 + 1 排队图的场景全代零完成
-                # 也必须重建才能救回排队图，有界性由额度保证。
-                rebuilds_left = _POOL_REBUILD_LIMIT
-                unresolved = list(image_paths)
-                # 已完成的 future 总数（含异常兜底完成），独立于 progress 上报：
-                # 混合模式下阶段 1 静默（report_progress_in_phase1=False、done 恒 0），
-                # 「整体无进展且零完成」的串行回退判定必须用它（MED-4）。
-                completed_any = 0
-                # 整体无进展阈值：运行时与 PER_IMAGE_TIMEOUT_SEC 相乘（见常量注释）
-                stalled_sec = _POOL_STALLED_MULTIPLIER * PER_IMAGE_TIMEOUT_SEC
-                # 供应链标志：initializer 检出 BrisqueIntegrityError 时在 worker
-                # 内置位。initializer 运行在子进程，其模块级状态父进程读不到，
-                # 只能经 multiprocessing.Event 跨进程传播（initargs 末位传入，
-                # _init_cv_engine 不把它计入引擎缓存键）。主循环在 BrokenProcessPool
-                # 分类处优先检查本标志：置位 → 响亮抛出，绝不降级串行重跑。
-                # while 循环外声明仅供下方 except 引用；每代建池前新建独立
-                # Event，旧池不复用，避免跨代污染。
-                brisque_flag: multiprocessing.synchronize.Event | None = None
-                while True:
-                    leaked = 0  # 本代被死锁/挂起 worker 占用的池槽计数
-                    rebuild = False  # 本代是否走「强杀 + 重建 + 重提交未决图」
-                    # suppress 体未被吞掉任何 BrokenProcessPool、循环自然收尾
-                    # 时置位（while-else），供拆除后的守卫判定；每代重置。
-                    pool_body_clean = False
-                    # 显式拆池替代 with 管理：看门狗放弃挂起 worker 后池内仍有永不
-                    # 完成的工作项，with/__exit__ 的 shutdown(wait=True) 会在拆除
-                    # 阶段永久阻塞（见 finally 注释），改为 finally 先 terminate
-                    # 挂起 worker 再 shutdown。
-                    brisque_flag = multiprocessing.Event()
-                    pool = ProcessPoolExecutor(
-                        max_workers=self.config.workers,
-                        initializer=_init_cv_engine,
-                        initargs=(*engine_args, brisque_flag),
-                    )
-                    try:
-                        with contextlib.suppress(BrokenProcessPool):
-                            futures = {
-                                pool.submit(
-                                    _evaluate_cv_and_portrait,
-                                    p,
-                                    enable_comp,
-                                    enable_noise,
-                                    enable_color,
-                                    self.config.enable_portrait,
-                                    downscale,
-                                    self.config.dedup,
-                                ): p
-                                for p in unresolved
-                            }
-                            # 看门狗状态：pending=尚未出结果的 future；deadlines 记录
-                            # 首次观测到 running 的时刻+超时。as_completed 只产出已完成
-                            # 的 future，其 result(timeout) 恒立即返回、超时分支永远
-                            # 不可达（挂起 future 更是永远轮不到产出），故改用
-                            # wait(FIRST_COMPLETED) 主动轮询实现单图超时。
-                            pending: set[_Phase1Future] = set(futures)
-                            deadlines: dict[_Phase1Future, float] = {}
-                            last_progress = time.monotonic()
-                            while pending:
-                                # 等待上限取"最近一次 deadline 到期时刻"与轮询间隔的较小者：
-                                # 有完成立即唤醒，deadline 到期也即醒，检测延迟不叠加轮询周期。
-                                now = time.monotonic()
-                                tick = min([_HUNG_POLL_SEC, *(d - now for d in deadlines.values())])
-                                done_batch, pending = wait(
-                                    pending,
-                                    timeout=max(0.0, tick),
-                                    return_when=FIRST_COMPLETED,
-                                )
-                                now = time.monotonic()
-                                for fut in done_batch:
-                                    img_path = futures[fut]
-                                    deadlines.pop(fut, None)
-                                    completed_any += 1
-                                    try:
-                                        _, cv, portrait, phash_enc = fut.result()
-                                    except BrokenProcessPool:
-                                        # 池已废（initializer 失败 / 子进程被杀），单图兜底毫无意义：
-                                        # 置位并跳出循环，交给下方 except 统一降级为串行重跑，
-                                        # 否则整批图都会被标成 error。
-                                        pool_broken = True
-                                        break
-                                    except BrisqueIntegrityError:
-                                        # 供应链信号（模型哈希不符）必须响亮失败，绝不降级为逐图 error 占位
-                                        raise
-                                    except Exception as e:  # noqa: BLE001 — 子进程单图异常兜底为 error 占位，不中断批量评分
-                                        # 子进程异常兜底：构造 error 占位，避免中断批量评分
-                                        # 与 _evaluate_cv_and_portrait 内 CV 失败早返回语义一致，
-                                        # 下游 vlm_targets 过滤与 _assemble 的 cv.error 分支均天然兼容
-                                        cv = CVResult(
-                                            sharpness=0.0, exposure=0.0, error=f"子进程异常: {e}"
-                                        )
-                                        portrait = PortraitResult(face_count=0)
-                                        phash_enc = None
-                                    cv_results[img_path] = (cv, portrait)
-                                    if phash_enc is not None:
-                                        phash_encodings[img_path] = phash_enc
-                                    if report_progress_in_phase1:
-                                        done += 1
-                                        if progress_callback is not None:
-                                            progress_callback(done, total)
-                                if pool_broken:
-                                    break
-                                if done_batch:
-                                    last_progress = now
-                                # 首次观测到"已在 worker 上执行"才开始计时：排队等待不计入，
-                                # 大批量下健康图排队远超单图耗时，按提交时刻计时会误杀好图。
-                                # 语义与串行路径看门狗一致（每图从自身开始执行起算）。
-                                for f in pending:
-                                    if f not in deadlines and f.running():
-                                        deadlines[f] = now + PER_IMAGE_TIMEOUT_SEC
-                                        last_progress = now
-                                # 挂起型 worker：畸形 TIFF/WebP 触发 OpenCV C 层死锁，
-                                # 不抛异常只永不返回。隔离为 error 占位，不中断批量。
-                                hung = [
-                                    f
-                                    for f in pending
-                                    if deadlines.get(f) is not None and deadlines[f] <= now
-                                ]
-                                for f in hung:
-                                    img_path = futures[f]
-                                    leaked += 1
-                                    deadlines.pop(f, None)
-                                    pending.discard(f)
-                                    logger.warning(
-                                        "阶段1单图超时(>%ds),标error占位: %s",
-                                        PER_IMAGE_TIMEOUT_SEC,
-                                        img_path,
-                                    )
-                                    self.phase1_stats["timed_out"] += 1
-                                    cv_results[img_path] = (
-                                        CVResult(
-                                            sharpness=0.0,
-                                            exposure=0.0,
-                                            error=f"阶段1超时(>{PER_IMAGE_TIMEOUT_SEC}s)",
-                                        ),
-                                        PortraitResult(face_count=0),
-                                    )
-                                    if report_progress_in_phase1:
-                                        done += 1
-                                        if progress_callback is not None:
-                                            progress_callback(done, total)
-                                # 注:fut.cancel() 对运行中的 ProcessPoolExecutor future
-                                # 是 no-op,无法终止子进程,挂起 worker 只能放弃其结果,
-                                # 进程由 finally 拆池阶段强制 terminate(见下)。leaked 达到
-                                # max_workers 时不直接批死:先强杀全部 worker 重建新池、
-                                # 只重提交未决图(见下方 rebuild),额度耗尽才回退旧语义。
-                                if leaked >= max_workers and pending:
-                                    if rebuilds_left > 0:
-                                        rebuilds_left -= 1
-                                        rebuild = True
-                                        self.phase1_stats["rebuilds"] += 1
-                                        logger.warning(
-                                            "进程池被挂起耗尽(leaked=%d>=%d),强杀 worker 重建"
-                                            "第 %d 代池,重提交 %d 张未决图",
-                                            leaked,
-                                            max_workers,
-                                            _POOL_REBUILD_LIMIT - rebuilds_left + 1,
-                                            len(pending),
-                                        )
-                                        break
-                                    logger.warning(
-                                        "进程池被死锁占满(leaked=%d>=%d)且重建额度(%d)已耗尽,"
-                                        "标记剩余pending图为error",
-                                        leaked,
-                                        max_workers,
-                                        _POOL_REBUILD_LIMIT,
-                                    )
-                                    exhausted = True
-                                    break
-                                if (
-                                    not done_batch
-                                    and not hung
-                                    and not any(f.running() for f in pending)
-                                    and now - last_progress >= stalled_sec
-                                ):
-                                    if completed_any == 0:
-                                        # 一张都未完成即整体无进展（initializer 挂起或极慢
-                                        # 冷启动，MED-4）：不整批标 error，改走串行回退——
-                                        # 串行路径有逐图看门狗，挂起图可被隔离、健康图正常
-                                        # 出分。置 pool_broken 经既有补抛路径进 except 回退；
-                                        # finally 按 pool_broken 分支强杀 worker，避免
-                                        # shutdown(wait=True) 等待永不完成的排队工作项。
-                                        # 不走 rebuild：重建新池解决不了环境性卡死。
-                                        logger.warning(
-                                            "进程池 >%ds 无任何派发/完成且零完成，回退串行重跑",
-                                            stalled_sec,
-                                        )
-                                        pool_broken = True
-                                        break
-                                    # 无任何 future 被派发/完成且长期无进展（如 initializer
-                                    # 挂起导致所有图永不出队）：池整体卡死，等待永不结束。
-                                    logger.warning(
-                                        "进程池整体无进展(>%ds 无派发/完成),标记剩余pending图为error",
-                                        stalled_sec,
-                                    )
-                                    exhausted = True
-                                    break
-                            else:
-                                # while 正常收尾（pending 清空、无 break）才置位：
-                                # pool_broken / exhausted / rebuild 三条 break 路径
-                                # 跳过 else 不置位，下方守卫据此区分"循环自然结束"
-                                # 与"submit 期 BrokenProcessPool 被 suppress 吞掉
-                                # 后静默退出"。
-                                pool_body_clean = True
-                    finally:
-                        # 拆池前必须强杀已被看门狗放弃的挂起 worker（畸形图触发
-                        # OpenCV C 层死锁：永不返回、不抛异常）。不终止则其工作项
-                        # 永不产生结果，pending_work_items 永不排空，shutdown(wait=True)
-                        # join 管理线程无限阻塞；即便走到 _join_executor_internals，
-                        # 其 p.join() 也只对 broken 进程 terminate——挂死发生在拆除
-                        # 阶段，下方 exhausted 收尾标记代码根本执行不到。已取回的
-                        # 结果不受 terminate 影响；挂起进程被杀后其 future 会被 set
-                        # BrokenProcessPool，但已无人再读这些 future。
-                        # rebuild 路径同理：重建前必须先强杀本代全部 worker（含挂起者
-                        # 与正在跑好图者——后者的结果作废、下代重提交）。
-                        # pool_broken 一并覆盖：「整体无进展零完成」回退路径（MED-4）
-                        # 与 submit 期损坏路径下池内仍有排队/挂起工作项，不强杀同样
-                        # 会令 shutdown(wait=True) 永久阻塞、串行回退永不可达。
-                        if leaked or rebuild or exhausted or pool_broken:
-                            # _processes 为私有 API（3.10-3.13 均存在，CPython 自家
-                            # _join_executor_internals 同样以它枚举 worker），getattr
-                            # 防御未来版本变动；fake 池默认空表（或无此属性）时安全跳过。
-                            proc_map = getattr(pool, "_processes", None) or {}
-                            procs = list(proc_map.values())
-                            try:
-                                for proc in procs:
-                                    proc.terminate()
-                                for proc in procs:
-                                    proc.join(_TERMINATE_JOIN_SEC)
-                                    if proc.is_alive():
-                                        logger.warning(
-                                            "terminate 未生效，升级 kill 挂起 worker: pid=%s",
-                                            proc.pid,
-                                        )
-                                        proc.kill()
-                            except OSError:
-                                # 进程已退出等竞态：跳过即可，不得掩盖在途异常
-                                # （如 BrisqueIntegrityError 经 finally 向外传播）。
-                                logger.debug("终止挂起 worker 时进程已退出", exc_info=True)
-                        with contextlib.suppress(BrokenProcessPool):
-                            pool.shutdown(wait=True)
-                    if rebuild:
-                        # 本代从未出结果的图（含被强杀误伤的运行中好图）重提交到
-                        # 下一代池；已完成结果保留在 cv_results，不重跑。
-                        unresolved = [futures[f] for f in pending]
-                        continue
-                    # 池耗尽/卡死后中断循环:把仍未完成的 pending 图统一标 error 占位,
-                    # 它们的 future 永远等不到空闲 worker,继续等待会二次挂起。
-                    # (不能用 `p not in cv_results` 判定——所有路径已在循环前预置占位)
-                    if exhausted:
-                        for f in pending:
-                            img_path = futures[f]
-                            self.phase1_stats["pool_exhausted"] += 1
-                            cv_results[img_path] = (
-                                CVResult(
-                                    sharpness=0.0,
-                                    exposure=0.0,
-                                    error="阶段1超时-进程池被死锁占满",
-                                ),
-                                PortraitResult(face_count=0),
-                            )
-                            if report_progress_in_phase1:
-                                done += 1
-                                if progress_callback is not None:
-                                    progress_callback(done, total)
-                    if not pool_body_clean and not exhausted and not pool_broken:
-                        # submit 期抛出的 BrokenProcessPool 被 suppress 吞掉：异常未传播
-                        # 出 try 体，两个外层 except 均接不住，串行回退会被静默绕过、
-                        # 整批退化为"未提交CV评分"占位。置位后走下方显式补抛进串行回退。
-                        # exhausted（有意标 error 不回退）、rebuild（已 continue 进下一
-                        # 代）与 pool_broken（已有补抛）三路不得被本守卫改写。
-                        pool_broken = True
-                    if pool_broken:
-                        # 在 suppress 之外抛出，让下方 except 显式捕获并进入串行回退
-                        raise BrokenProcessPool("进程池已损坏")
-                    # 本代自然收尾（pending 清空、无 rebuild/耗尽/损坏）：整批完成
-                    break
-            except BrokenProcessPool:
-                # 池损坏兜底：不再靠 (OSError, RuntimeError, ValueError) 顺带捕获
-                # （BrokenProcessPool 虽是 RuntimeError 子类，但语义与代价不同，单独处理）
-                if brisque_flag is not None and brisque_flag.is_set():
-                    # 供应链信号经 initializer 在 worker 内置位、跨进程传播到主进程：
-                    # 响亮失败穿透到 CLI 退出码 4，绝不降级为串行重跑（与循环内
-                    # fut.result() 的 BrisqueIntegrityError 分支同源契约）。
-                    raise BrisqueIntegrityError(
-                        "进程池预热阶段检出 BRISQUE 模型完整性校验失败（供应链信号）"
-                    ) from None
-                logger.warning("进程池不可用，已回退串行")
-                done = self._score_serial(
-                    image_paths,
-                    engine_args,
-                    cv_results,
-                    phash_encodings,
-                    total,
-                    report_progress_in_phase1,
-                    progress_callback,
-                )
-            except BrisqueIntegrityError:
-                # 循环内响亮 re-raise 的供应链信号是 RuntimeError 子类，若不加此
-                # 分支会命中下方 (OSError, RuntimeError, ValueError)，打出误导性
-                # "创建失败"日志并全量串行重跑后才真正抛出。直接穿透。
-                raise
-            except (OSError, RuntimeError, ValueError) as e:
-                # 受限环境（Docker/CI 等）多进程创建失败，回退到当前进程串行执行
-                logger.warning(
-                    "ProcessPoolExecutor 创建失败（%s），回退到串行模式",
-                    e,
-                )
-                done = self._score_serial(
-                    image_paths,
-                    engine_args,
-                    cv_results,
-                    phash_encodings,
-                    total,
-                    report_progress_in_phase1,
-                    progress_callback,
-                )
 
         # 阶段 2：VLM 评分（多线程，IO 密集型）
         # 仅 vlm_client is not None 时执行；CV 失败的图跳过 VLM

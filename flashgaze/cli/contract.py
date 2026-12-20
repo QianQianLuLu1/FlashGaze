@@ -260,11 +260,15 @@ def build_contract() -> dict[str, Any]:
             },
             "knobs": sorted(knobs_for(ENTRY_MCP)),
             "tools": {
-                "score_images": {"input": "directory"},
+                "score_images": {
+                    "input": "directory",
+                    "allowed_roots": defaults.ENV_MCP_ALLOWED_ROOTS,
+                },
                 "score_uploaded_images": {"input": "image_paths", "skipped": "details.skipped"},
                 "score_single_image": {"input": "image_path", "selected": 0},
                 "export_selected_images": {
                     "input": "directory",
+                    "allowed_roots": defaults.ENV_MCP_ALLOWED_ROOTS,
                     "dest_dir": defaults.DEFAULT_EXPORT_DIR,
                     "failed": "summary.export_failed",
                 },

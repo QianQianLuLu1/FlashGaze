@@ -13,6 +13,7 @@
   - **litellm**：仅为**可选 opt-in 后端**，不是默认路径
 - **混合评分器**（`flashgaze/core/hybrid_scorer.py`）：CV 基础分 + VLM 场景补偿 = 最终分
 - **可解释性**：输出含 `vlm_reason` / `vlm_provider` 字段
+- **阶段 1 超时** 按输入顺序派发，池内在途任务数受工作进程数限制。子进程发布开工的单调时钟时间戳后，单图才开始计算 120 秒预算。超时槽位本代停用，最多重建两次。冷启动和整池停滞另有保护，见 [pitfalls.md §3.10](pitfalls.md)。
 - **并发模型的导入边界**（改池相关代码前必读）：阶段 1 走 `ProcessPoolExecutor`，Windows/macOS
   只有 `spawn`——worker 按 `module+qualname` **重导入** `hybrid_scorer`，因此本模块的**模块顶层
   导入 = 每个 worker 的冷启动成本**。三个重可选依赖的宿主模块（`deduplicator`→imagededup、
@@ -40,6 +41,7 @@
 
 - **CLI**（`flashgaze/cli/entry.py`）：三个子命令 `flashgaze score <目录>` / `flashgaze cleanup <目录>` / `flashgaze restore <审计清单>`（`cli/parser.py::_SUBCOMMANDS`；裸 `flashgaze <目录>` 兼容为 `score`）
 - **MCP Server**（`flashgaze/mcp_server.py`）注册 `score_images`、`score_single_image`、`score_uploaded_images`、`export_selected_images`、`cleanup_workspace_images`、`restore_workspace_images`、`check_invocation` 和资源 `flashgaze://contract`。
+  目录评分、导出及相应预检共用 `_directory_source`，先解析真实路径并校验 `FLASHGAZE_MCP_ALLOWED_ROOTS`（默认服务工作目录，多根用英文逗号分隔）。越界或解析失败返回 1，根内缺失或无图片返回 3。导出仍要求目标位于源工作空间内，清理的逐文件校验见 §2.4。
 - **Web GUI**（`flashgaze/webui/app.py`）：Gradio 界面（约束 `gradio>=4.21,<7`，完整实测仅 6.24.0 一线）
 - 三入口经 `build_config` 应用配置优先级。非 `None` 的调用参数优先于各配置值的环境变量，其后是配置文件与默认值。CLI `--config-file` 与 `FLASHGAZE_CONFIG_FILE` 指向的文件逐键合并，显式指定的文件优先。
 - `FLASHGAZE_ALLOW_PRIVATE_TARGETS` 和 `FLASHGAZE_ALLOW_UNTRUSTED_API_BASE` 仅在显式开启时覆盖文件配置，`false` 或 `0` 均不覆盖。

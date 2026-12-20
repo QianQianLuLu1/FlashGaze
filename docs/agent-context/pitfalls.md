@@ -122,25 +122,14 @@ Neumaier 补偿求和，3.10/3.11 仍是朴素左折叠；叠加两次归一化�
 `hybrid_scorer.py` 的加权求和**故意不动**：同类非确定性，但出口 `round(final, 2)` 不可观测，
 动它要把已钉死的分数基线重测一遍。
 
-## 3.10 阶段1看门狗会把「排队未开工的好图」连带判死（已知未修）
+## 3.10 阶段 1 的单图时限从子进程开工起算
 
-- **事实**：`ProcessPoolExecutor` 的 `future.running()` 在**进入 call_queue 时**即为真
-  （`concurrent/futures/process.py` 的 `add_call_item_to_queue`），而看门狗在首次观察到
-  `f.running()` 时才起算 deadline（`core/hybrid_scorer.py` 单图超时处）。该处注释写的
-  「排队等待不计入」与实现不符：池容量 `max_workers + 1` 的队列槽位同样算「已在执行」。
-- **后果**：重建后的新一代里，排队好图可能与 ≥2 张挂起图**同代派发、共享同一 deadline**，
-  被连带标 `阶段1超时(>Ns)`；一旦标记就从 `pending` 中 `discard`，而下代只重提交
-  `unresolved = [futures[f] for f in pending]`，因此**救不回来**。
-- **命中条件**：非确定性——取决于 `_HUNG_POLL_SEC=1.0` 的轮询粒度（挂起图的 deadline 是否
-  被拆到两个 tick）与 `pending` 集合的迭代顺序。2026-10-23 仅 macos-latest py3.13 腿命中
-  （该腿实测耗时 48.9s ≈ 3 代 × 15s，说明跑满了 `_POOL_REBUILD_LIMIT`）。
-- **当前处置**：`test_phase1_real_pool_hung_worker_teardown_bounded[5]` 不再断言「排队好图
-  必须出分」，改断「不得被整批判死」+ `phase1_stats["rebuilds"] >= 1` 指纹；该强断言由
-  确定性假池用例 `test_phase1_pool_rebuild_rescues_queued_images` 钉住（12 腿都跑）。
-- **未修原因**：正解要在重建时重提交本代挂起图，破坏「`pending` 严格收缩」的终止性论证，
-  并改变 `test_phase1_pool_rebuild_limit_bounds_all_hang_batch` 语义；属能力变更，需单独
-  排期与兼容性评估。**勿用「把 `PER_IMAGE_TIMEOUT_SEC` 调大」当作修复**——那是同代共享
-  deadline 的结构问题，翻倍阈值不改变结构，只让 12 条腿一起付墙钟。
+`Future.running()` 在任务进入进程池调用队列时就可能为真。按这个状态启动计时，会把尚未执行的图片提前判为超时。
+
+- 按输入顺序限量派发。每代池有独立的共享时间戳和信号量。子进程进入评分函数前记录 `time.monotonic()`，父进程收到信号后按该时间计算 120 秒时限。快速完成的任务也须消费信号，避免下一张图沿用旧时间。
+- 仅已返回结果的槽位可以复用。超时图计入 `timed_out`，本代停用其槽位。所有槽位耗尽时按原顺序处理剩余任务，最多重建两次。额度用尽后剩余图计入 `pool_exhausted`。
+- 长时间没有开工或完成信号时，独立的停滞保护仍生效。零完成时回退串行，已有结果时保留结果并标记未完成项。BRISQUE 完整性异常必须向上传播。
+- 回归用例同时覆盖假池和真实进程。双进程处理五张挂起图和两张正常图，两张都须成功，三项统计为 5 次超时、2 次重建、0 张耗尽。八张全挂起时为 6、2、2。
 
 ## 3.11 人像依赖导入与进程全局状态
 

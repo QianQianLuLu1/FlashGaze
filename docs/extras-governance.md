@@ -61,7 +61,7 @@
      缺失 `coverage.xml` 是「按无数据处理」的优雅降级，`benchmark.json` 一直是 `[]` 而 job 恒绿，
      R1-R4 从未真跑过。现由 `tests/test_coverage_gate_contract.py` 钉注入参名与
      `$GITHUB_OUTPUT` 两类「配了但没接线」的缺陷。
-3. **每周 Issue 摘要**：每周一（cron `9 9 * * 1`）`weekly-report` job 把关键指标（各模块覆盖率、趋势箭头、失败用例）评论到固定 tracking Issue（环境变量 `EXTRAS_HEALTH_ISSUE`）。
+3. **每周 Issue 摘要** 每周一 UTC 09:09 向固定看板 #11 评论最近一份已发布的夜间采样，包括各模块覆盖率、失败用例和趋势图链接。默认分支手动触发并勾选 `force_report` 也可发送摘要。周报不采样，手动采集只生成预览产物。
 
 ## 4. 劣化熔断与升级机制（阈值规则）
 
@@ -70,10 +70,18 @@
 | 规则 | 条件 | 级别 | 动作 |
 |---|---|---|---|
 | **R1** 绝对下限 | 判定集内任一模块 line 覆盖率 `< 60%` | warning | 建/更新 Issue |
-| **R2** 连续劣化 | 判定集内任一模块周环比降 `≥5pp` 且连续 `3` 个快照 | warning | 建/更新 Issue |
-| **R3** 持续失败 | 同一测试 nodeid 在 `3` 个连续运行中失败 | warning | 建/更新 Issue |
-| **R4** 临界 | 判定集内任一模块 `< 50%`，或 R2/R3 触发后未修复再持续 `2` 个快照 | **critical** | 建 Issue + **写 sentinel 锁** |
-| **R5** 恢复 | 判定集内所有模块 `≥70%` 且连续 `2` 快照无失败 | recovered | **清锁** + 关闭 Issue |
+| **R2** 连续劣化 | 含本次的连续 3 份有效夜间采样中，同一判定模块在相邻两次间均下降至少 5 个百分点 | warning | 建立或更新告警 |
+| **R3** 持续失败 | 同一测试在含本次的连续 3 份有效夜间采样中均失败 | warning | 建立或更新告警 |
+| **R4** 临界 | 任一判定模块低于 50%，或同一 R2 模块、同一 R3 用例在告警后又连续触发两次 | **critical** | 写锁并建立或更新告警 |
+| **R5** 恢复 | 连续 2 份有效夜间采样均无告警，三个判定模块均达到 70%，有用例实际执行且 pytest 成功、无失败 | recovered | 确认清锁后关闭专用告警 |
+
+**历史与有效性**
+
+- 默认分支的夜间任务（UTC 19:17）独立检出 `gh-pages`，从 `dev/extras-health/history.json` 读取历史数组。仅在分支可读且尚无此文件时从空数组开始。文件损坏、读取失败或发布时历史已被并发改写都会中止操作。
+- 每条新记录使用 `schema_version=2`，包括 `run_id`、时间、覆盖率、失败用例、pytest 结果、有效性、判定和按规则及对象区分的连续告警次数。每次仅追加一条，推送并从远端核对成功后才可更改锁或告警。已发布及更早的运行编号会跳过，重跑不会重复采样或重放操作。若下游失败，下一夜根据最新判定再执行。
+- 缺失任一判定模块的覆盖率、无有效 JUnit、全部用例跳过或报告与 pytest 结果矛盾，都会使本次样本无效。无效样本仍记录，和旧格式历史一样会打断连续判定。已知覆盖率仍可触发 R1 或 R4 绝对线。真实失败且报告一致的测试运行可以参与 R3。
+- 例如同一用例连续失败五夜，第三夜发出告警，第五夜加锁。之后至少两夜连续达标才会清锁。单独的 R1 告警不会因时间累积升级。
+- 告警仅复用或关闭带 `extras-health` 标签、由 `github-actions[bot]` 创建且正文以 `<!-- flashgaze:extras-health-alert:v1 -->` 开头的 Issue。固定看板 #11、其他 Issue 和 PR 均排除。
 
 > **「判定集内」= `JUDGED_MODULES`（`mcp_server` / `webui.app` / `xlsx_exporter`，即 ci.yml 里
 > 带逐模块 `--fail-under` 的那 3 个）**。`deduplicator` / `portrait_engine` 只观测不判死，
@@ -95,7 +103,7 @@
 >   逐模块 floor 却忘了同步判定集（或反过来）立即判红。
 > - **R5 必须同步收敛**（否则口径不一致会往另一个方向坏）：恢复条件若仍按全集判，
 >   portrait 的降级口径会让「锁一旦写上就永远解不掉」，自愈机制形同虚设。
->   由 `tests/test_extras_health_rules.py::test_recovery_only_needs_judged_modules` 钉住。
+>   由 `tests/test_extras_health_rules.py::test_persistent_failure_escalates_and_two_clean_runs_recover` 验证。
 > - **R3 不受影响**：用例持续失败是平台无关的质量信号，仍对全部测试生效。
 > - **观测边界** 预检模型导入不改变 `JUDGED_MODULES`。dedup 和 portrait 的覆盖率仍进入总量和趋势图，单项下滑不单独触发加锁。
 >
@@ -117,7 +125,7 @@
 **严格模式如何加严覆盖率门槛**
 
 ```
-nightly 采集 → extras_health.py 判定
+nightly 采集 → extras_health.py 判定 → 发布并回读核对历史
    ├─ critical → git commit .github/extras-strict.lock（推回分支）
    │             ↓ 下次任意 PR
    │     ci.yml check-strict job 检出锁 → strict=true
@@ -131,7 +139,7 @@ nightly 采集 → extras_health.py 判定
 
 定时任务按上表 R5 的恢复条件自动清锁。
 
-**推送健壮性（防并发冲突）**：写/清锁为幂等直推默认分支——已锁不重写、已清不重删，避免重复提交；推送被拒（评测期间分支被其他提交推进）时自动 `fetch + rebase` 后线性退避重试（最多 5 次），彻底失败则步骤报错、交由下一轮 nightly 自愈，告警 Issue 不受影响。同工作流并发（nightly 与手动触发）由工作流级 `concurrency` 组排队串行化。趋势数据推送（本工作流与 benchmark.yml 共写 `gh-pages`）同样采用手动推送 + 同款重试；两者写不同目录，不产生内容冲突。若仓库未来对默认分支启用"必须经 PR 合并"的强制保护，机器人直推会被拒，届时需改走 PR 方案。
+**推送与并发** 工作流串行执行。每次写锁或清锁前先获取默认分支最新提交，检查测试期间锁文件是否变动。已锁不重写，已清不重删。无关提交保留，只在最新提交上更改锁文件，最多尝试 5 次。推送后再次核对远端提交和锁状态。锁被人工修改或分支历史被改写时停止，避免覆盖。写锁失败仍尝试发出告警，清锁失败则保留告警。若默认分支保护规则禁止机器人直推，需另行安排通过 PR 修改锁。
 
 > sentinel 必须被 git 跟踪（不被 `.gitignore` 忽略）才能被 PR checkout 读到——它由 CI 提交进仓库，天然满足。
 
@@ -142,7 +150,7 @@ nightly 采集 → extras_health.py 判定
 1. 创建固定 tracking Issue（标题含 `[extras-health]`），将其编号填入 `extras-health.yml` 的 `env.EXTRAS_HEALTH_ISSUE`。
 2. 确认仓库已启用 **Settings → Pages**，源分支 `gh-pages`（benchmark.yml 已在使用，通常已就绪）。
 3. 确认 `secrets.CODECOV_TOKEN` 与 `secrets.GITHUB_TOKEN` 可用（默认提供）。
-4. 在 `tools/extras_health.py` 的 `MODULE_OWNERS` 填入各模块实际负责人（GitHub 用户名/团队 slug），使清理 Issue 能正确指派。
+4. `MODULE_OWNERS` 仍为预留字段，目前告警未自动指派负责人。
 5. 把本方案相关文件（`codecov.yml`、`extras-health.yml`、`ci.yml`、`tools/extras_health.py`、`docs/extras-governance.md`）合并入 `main`。
 
 ### 5.2 开发者日常规范
@@ -157,13 +165,13 @@ python -m pytest tests/ -v -m "not e2e and not golden_cv" --cov=flashgaze --cov-
 
 - **关注每周摘要 Issue**：趋势下滑或新增告警时优先处理，避免在 R4 临界后被锁阻塞。
 - **dependabot / 升级后**：重型依赖（gradio、mcp、face_recognition）版本变动可能拉低覆盖率或引入失败，留意 `extras-health` Issue。
-- **被锁阻塞时**：不要手动删除 `.github/extras-strict.lock`（会被下一轮 nightly 重写），而是修复可选模块质量使其回到 R5 恢复条件，等待自动清锁（最长一个 nightly 周期）。
-- **紧急放行**：若锁误触发且需立即放行，可由 maintainer 手动删除锁文件并说明（属例外操作，应在 Issue 记录）。注意：人工改锁后若恰逢下一轮自动推送，最坏会产生一次 rebase 冲突导致该轮推送中止（日志可见 `::error::`），属预期，下一轮自愈。
+- **被锁阻塞时** 修复可选模块质量，达到 R5 后等待自动清锁。需要连续两次有效且健康的夜间采样。
+- **紧急放行** 如确需人工改锁，维护者应在告警中记录原因。若与夜间任务并发，任务检测到变更后会停止改锁。
 
 ### 5.3 维护成本与边界
 
-- 定时任务仅 nightly（1 次）+ 每周一（1 次），双腿（ubuntu/macos × py3.12）runner 占用极低，不影响日常 PR 时长。
-- 在本地用 `python -m pytest tests/test_extras_health_rules.py` 检查 `tools/extras_health.py` 的判定和退出码。
+- 夜间任务使用 Ubuntu 和 Python 3.12，周报仅读取已发布历史。两者独立于日常 PR 门禁。
+- 用 `python -m pytest tests/test_extras_health_rules.py tests/test_health_history.py` 验证判定、退出码和历史发布。用 `node --test .github/scripts/extras-health.test.cjs` 验证写锁、告警和周报。测试只使用本地临时 Git 仓库和模拟的 Issue 接口。
 - 阈值参数集中在 `DEFAULT_CONFIG`，调参无需改工作流；如需更激进/宽松，改常量或传 `--config` 即可。
 - 主矩阵、extras 覆盖率下限、锁定时的加严规则和快照分流由 `tests/test_coverage_gate_contract.py` 核对。
 
@@ -173,5 +181,7 @@ python -m pytest tests/ -v -m "not e2e and not golden_cv" --cov=flashgaze --cov-
 |---|---|---|
 | 趋势图不更新 | gh-pages 未启用或 `charts` job 权限不足 | 检查 Settings→Pages 与 `permissions: contents: write` |
 | 每周摘要未发 | `EXTRAS_HEALTH_ISSUE` 为空 | 填入 tracking Issue 编号 |
-| 告警 Issue 刷屏 | 同一周多次 nightly 均 warning | 脚本已复用本周 open Issue 追加评论，不会重复建；确认标签过滤 |
+| 重复出现告警 | 专用告警被移除标记或标签 | 检查机器人身份、正文标记、`extras-health` 标签和开放状态 |
+| 历史未推进 | 取消、重复或过旧的运行、手动采集、历史校验失败 | 查看 `history`、`eval` 和 `persist` 步骤及远端历史。损坏的历史应从 Git 记录中恢复 |
+| 一直未解锁 | 有无效样本、持续告警或远端锁发生变更 | 查看最近两条记录的 `valid`、`pytest_outcome`、模块覆盖率与判定，再核对 `sentinel` 步骤 |
 | 锁误触发 | 覆盖率数据异常（如某模块源码被整文件 omit） | 检视 `coverage.xml` 是否被 `.coveragerc-extras` 正确 source；必要时人工清锁并记录 |

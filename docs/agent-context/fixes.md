@@ -152,8 +152,7 @@
     没有等价开关，只能靠「不写做不到的承诺」+ CI 兜底。
   - 测试桩的**原语选择本身就是跨平台契约**：`sleep(巨值)`、`chmod(0o444)`、
     `cpu_count()` 派生的期望值、整段尾部 `json.loads`，四种写法都能在开发机上绿。
-  - 断言只能覆盖实现真正保证的范围。真实进程池里「排队好图必定出分」不是保证项，
-    把它写在依赖轮询粒度与集合迭代顺序的用例上，就是一枚定时红灯。
+  - 当时的真实进程池无法保证排队图片正常出分。§4.17 改用子进程开工信号，已恢复对两张正常图片的强断言。
   - 请求自带的前提（「是版本漂移」）要在证据到位后复核并公开订正，不能顺着写进计划。
 
 ## 4.8 §4.7 的独立复验：双向证据与仍不可本地证明项（2026-10-23）
@@ -342,9 +341,7 @@
   - `charts` 与 `weekly-report` 在 `collect` 转绿后**首次真实执行**：`gh-pages/dev/extras-health/`
     能否落地、`weekly-report` 往 tracking Issue #11（已核实 open 且带 `extras-health` 标签）
     发评论是否正常。下一个触发点是周一 cron `9 9 * * 1`（2026-10-27）。
-  - `Close resolved Issue` 只在 `recovered`（判定集全 ≥70% 且连续 2 快照无失败）时触发，
-    当前 portrait 47.62% 下不可能命中，故不会误关 Issue #11；R5 收敛后该路径由
-    `test_recovery_only_needs_judged_modules` 覆盖。
+  - 此时尚未验证自动关闭告警是否会影响固定看板。§4.17 将告警限定为带专用标记的机器人 Issue，并显式排除 #11。
   - `junit-extras-*` 重名风险已按命名规避，但同 run 内两 job 产物的实际落地仍需 CI 验证。
 - **已知残余缺口（如实标注，不在本次处理）**：
   1. **Codecov 从未收到任何数据**：每条腿都报
@@ -696,3 +693,11 @@
 [CI #47](https://github.com/QianQianLuLu1/FlashGaze/actions/runs/49108360409) 的两条 extras 腿都在进度 67% 时耗尽 40 分钟。[#48 macOS](https://github.com/QianQianLuLu1/FlashGaze/actions/runs/49113270743/job/151079985955) 和 [Ubuntu](https://github.com/QianQianLuLu1/FlashGaze/actions/runs/49113270743/job/151079985978) 均显示成功，日志却各有 `1 failed, 1395 passed`。第三次 `CallToolRequest` 调用 `score_images` 时，线程栈停在 `face_recognition/api.py:13` → `<frozen _sitebuiltins>:23`，`quit()` 在等待关闭 stdin。环境中的 setuptools 84.2.1 已缺少模型包依赖的 `pkg_resources`。
 
 两条 extras 工作流共用依赖清单并预检真实导入，详见 [pitfalls.md §3.11](pitfalls.md)。push / PR 的 pytest 失败直接阻断，夜间继续采集 JUnit。真实 stdio 用例时限仍为 90 秒。
+
+## 4.17 规划核查后的三项修复
+
+1. **MCP 目录校验** `_directory_source` 为目录评分、导出和相应预检提供同一条路径。先校验允许根，再检查存在性，后续扫描使用已解析的路径。即使给出预评分也必须通过校验。清理工具保留工作空间规则。
+2. **夜间历史与告警** 原先历史只留在当次产物内，下一夜无法累计。现在 `tools/ci/health_history.py` 只在默认分支夜间任务追加历史，推送并回读后才可更新锁和专用告警。R2/R3 从第三份连续有效样本起告警，同一对象持续至第五份时触发 R4。R5 需要连续两份健康样本。单次无数据会打断连续判定。详见 [治理规范 §4](../extras-governance.md)。
+3. **进程池超时** `Future.running()` 可能早于工作进程开工。单图时限改从子进程发出的单调时钟时间戳起算。超时的槽位停用，尚未提交的任务按输入顺序保留。异常拆池先限时回收工作进程，进度回调错误向调用方传播。见 [pitfalls.md §3.10](pitfalls.md)。
+
+`tests/test_health_history.py` 使用临时 Git 远端，`.github/scripts/extras-health.test.cjs` 执行实际写锁脚本并模拟 Issue 接口。两者都可在本地复验。

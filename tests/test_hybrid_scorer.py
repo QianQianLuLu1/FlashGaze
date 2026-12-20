@@ -1216,8 +1216,8 @@ def test_phase1_pool_fast_workers_not_falsely_timed_out(
 #
 # 挂起注入无法经 monkeypatch 进入 spawn 子进程（Windows/macOS 默认启动方式，
 # 子进程重导入模块），故不改真实进程池，而是把 hs.ProcessPoolExecutor 替换为
-# 假池：submit 返回真实的 concurrent.futures.Future，由假池控制 running() 与
-# 完成时机，生产代码里的 wait(FIRST_COMPLETED) 看门狗循环走真实实现。
+# 假池：submit 返回真实 Future，分别控制入队、worker 开工与完成时机。
+# 生产代码里的 wait(FIRST_COMPLETED) 看门狗循环走真实实现。
 # 无子进程、无 pickle 限制，三平台行为一致。
 # （旧 fork 门控用例 test_phase1_pool_timeout_and_exhaustion_marks_pending_error
 #   已被下方三个跨平台用例取代——它验证的"死锁占满"文案在旧实现中本就不可达。）
@@ -1280,6 +1280,8 @@ def _install_fake_pool(monkeypatch: pytest.MonkeyPatch, plans: dict[str, Any]) -
     - {"delay": 秒}        正常完成，延迟后 set_result（缺省立即完成）
     - {"hang": True}       置 running 后永不 set_result（模拟 OpenCV C 层死锁）
     - {"running": False}   永不置 running 也永不完成（模拟排队卡死 / initializer 挂起）
+    - {"started": False}   Future 已 running，但 worker 仍未开始处理
+    - {"start_delay": 秒}  入队与实际开工之间的延迟
     - {"submit_broken": True}  submit 时直接抛 BrokenProcessPool（模拟 worker
       启动即崩、池在提交阶段就已损坏）
     - {"brisque_broken_pool": True}  池级计划：initargs 末位是共享 Event（生产
@@ -1303,6 +1305,8 @@ def _install_fake_pool(monkeypatch: pytest.MonkeyPatch, plans: dict[str, Any]) -
     class _FakePool:
         def __init__(self, *_a: Any, **_k: Any) -> None:
             self._threads: list[threading.Thread] = []
+            self.submitted: list[str] = []
+            self._starts: hs._StartSignals = _k["initargs"][0]
             self._gen = len(created)  # 本池的代数索引（0 起）
             created.append(self)
             procs_spec = plans.get("__procs__", [])
@@ -1329,6 +1333,7 @@ def _install_fake_pool(monkeypatch: pytest.MonkeyPatch, plans: dict[str, Any]) -
                 t.join(timeout=5)
 
         def submit(self, _fn: Any, path: str, *_a: Any, **_k: Any) -> hs._Phase1Future:
+            self.submitted.append(path)
             if brisque_broken:
                 raise BrokenProcessPool(f"initializer 检出供应链失败，池损坏: {path}")
             plan = plans.get(path, {})
@@ -1339,10 +1344,15 @@ def _install_fake_pool(monkeypatch: pytest.MonkeyPatch, plans: dict[str, Any]) -
             fut: hs._Phase1Future = Future()
             if plan.get("running", True):
                 fut.set_running_or_notify_cancel()
-            if not plan.get("running", True) or plan.get("hang"):
+            if not plan.get("running", True) or not plan.get("started", True):
                 return fut  # 永不完成：无需驱动线程
 
             def _drive() -> None:
+                if plan.get("start_delay"):
+                    time.sleep(plan["start_delay"])
+                self._starts.start(_a[0])
+                if plan.get("hang"):
+                    return
                 time.sleep(plan.get("delay", 0.0))
                 fut.set_result(
                     (
@@ -1399,6 +1409,133 @@ def _hang_or_score_worker(
     if "__hang__" in Path(path).name:
         threading.Event().wait(120)
     return (path, CVResult(sharpness=80.0, exposure=70.0), PortraitResult(face_count=0), None)
+
+
+def test_phase1_pool_deadline_starts_in_worker_not_call_queue(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """同一槽位先快速完成再复用。新任务入队超过单图预算，实际执行仍很快。"""
+    monkeypatch.setattr(hs, "PER_IMAGE_TIMEOUT_SEC", 0.2)
+    monkeypatch.setattr(hs, "_HUNG_POLL_SEC", 0.01)
+    paths = [_write_jpg(tmp_path, f"img{i}.jpg", i) for i in range(3)]
+    _install_fake_pool(monkeypatch, {paths[1]: {"hang": True}, paths[2]: {"start_delay": 0.35}})
+    scorer = HybridScorer(CVEngine(), None, _config(directory=str(tmp_path), workers=2))
+    progress: list[tuple[int, int]] = []
+    results = scorer.score_paths(paths, lambda i, n: progress.append((i, n)))
+    assert [r.path for r in results if r.error] == [paths[1]]
+    assert scorer.phase1_stats == {"timed_out": 1, "rebuilds": 0, "pool_exhausted": 0}
+    assert progress == [(1, 3), (2, 3), (3, 3)]
+
+
+def test_phase1_running_without_start_uses_stalled_pool_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """真实 initializer 卡住时，任务可以全在 call_queue，尚无一张开始执行。"""
+    monkeypatch.setattr(hs, "PER_IMAGE_TIMEOUT_SEC", 0.1)
+    monkeypatch.setattr(hs, "_HUNG_POLL_SEC", 0.02)
+    paths = [_write_jpg(tmp_path, f"img{i}.jpg", i) for i in range(3)]
+    pools = _install_fake_pool(monkeypatch, {p: {"started": False} for p in paths})
+    scorer = HybridScorer(CVEngine(), None, _config(directory=str(tmp_path), workers=2))
+    assert all(not r.error for r in scorer.score_paths(paths))
+    assert pools[0].submitted == paths[:2]
+    assert scorer.phase1_stats == {"timed_out": 0, "rebuilds": 0, "pool_exhausted": 0}
+
+
+def test_phase1_stalled_after_completion_preserves_vlm_targets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """混合模式的阶段 1 不报进度。已完成的图仍可送 VLM，未开工的图不计单图超时。"""
+    monkeypatch.setattr(hs, "PER_IMAGE_TIMEOUT_SEC", 0.1)
+    monkeypatch.setattr(hs, "_HUNG_POLL_SEC", 0.02)
+    paths = [_write_jpg(tmp_path, f"img{i}.jpg", i) for i in range(4)]
+    pools = _install_fake_pool(monkeypatch, {p: {"started": False} for p in paths[1:]})
+    vlm = MagicMock()
+    vlm.judge.return_value = VLMResult(adjustment=5.0, reason="ok", ok=True)
+    scorer = HybridScorer(
+        CVEngine(), vlm, _config(directory=str(tmp_path), workers=2, no_vlm=False)
+    )
+    progress: list[int] = []
+    results = scorer.score_paths(paths, lambda i, _n: progress.append(i))
+    assert pools[0].submitted == paths[:3]
+    assert [r.path for r in results if not r.error] == paths[:1]
+    assert scorer.phase1_stats == {"timed_out": 0, "rebuilds": 0, "pool_exhausted": 3}
+    vlm.judge.assert_called_once()
+    assert vlm.judge.call_args.args[0] == paths[0]
+    assert progress == [4]
+
+
+def test_phase1_pool_fifo_after_rebuild_and_single_progress(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """五张挂起夹在两张好图间。模拟所有已提交的 future 立即处于 running。"""
+    monkeypatch.setattr(hs, "PER_IMAGE_TIMEOUT_SEC", 0.15)
+    monkeypatch.setattr(hs, "_HUNG_POLL_SEC", 0.01)
+    paths = [_write_jpg(tmp_path, f"img{i}.jpg", i) for i in range(7)]
+    pools = _install_fake_pool(monkeypatch, {p: {"hang": True} for p in paths[1:-1]})
+    scorer = HybridScorer(CVEngine(), None, _config(directory=str(tmp_path), workers=2))
+    progress: list[int] = []
+    results = scorer.score_paths(paths, lambda i, _n: progress.append(i))
+    assert [p.submitted for p in pools] == [paths[:3], paths[3:5], paths[5:]]
+    assert {r.path for r in results if not r.error} == {paths[0], paths[-1]}
+    assert progress == list(range(1, 8))
+    assert scorer.phase1_stats == {"timed_out": 5, "rebuilds": 2, "pool_exhausted": 0}
+
+
+def test_phase1_broken_refill_reaps_all_workers_before_serial(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """补位提交失败时另一槽仍挂起。一个进程抢先退出不能跳过其他进程的回收。"""
+    paths = [_write_jpg(tmp_path, f"img{i}.jpg", i) for i in range(3)]
+    pools = _install_fake_pool(
+        monkeypatch,
+        {
+            paths[0]: {"hang": True},
+            paths[2]: {"submit_broken": True},
+            "__procs__": [{"raise_on": "terminate"}, {"survive_terminate": True}],
+        },
+    )
+    scorer = HybridScorer(CVEngine(), None, _config(directory=str(tmp_path), workers=2))
+    progress: list[int] = []
+    results = scorer.score_paths(paths, lambda i, _n: progress.append(i))
+    assert all(not r.error for r in results)
+    assert progress == [1, 2, 3]
+    assert pools[0]._processes[2].killed
+
+
+def test_phase1_broken_pool_reaps_before_shutdown_lock() -> None:
+    """管理线程可能持 shutdown 锁等待 worker 退出，不能先抢这把锁。"""
+    proc = _FakeProc(1, survive_terminate=True)
+    pool = MagicMock()
+    pool._processes = {proc.pid: proc}
+    pool._executor_manager_thread = None
+
+    def shutdown(*, wait: bool) -> None:
+        assert proc.terminated and proc.killed
+        assert proc.join_timeout == hs._TERMINATE_JOIN_SEC
+
+    pool.shutdown.side_effect = shutdown
+    hs._stop_pool(pool, clean=False)
+    pool.shutdown.assert_called_once_with(wait=False)
+
+
+@pytest.mark.parametrize("error_type", [OSError, RuntimeError, ValueError])
+def test_phase1_progress_error_propagates_without_serial_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error_type: type[Exception]
+) -> None:
+    """调用方中断进度时须拆池并原样抛出，不能吞掉异常再全量重跑。"""
+    paths = [_write_jpg(tmp_path, f"img{i}.jpg", i) for i in range(2)]
+    pools = _install_fake_pool(monkeypatch, {paths[1]: {"hang": True}, "__procs__": [{}]})
+    scorer = HybridScorer(CVEngine(), None, _config(directory=str(tmp_path), workers=2))
+    serial = MagicMock(side_effect=AssertionError("进度回调失败后不应重跑"))
+    monkeypatch.setattr(scorer, "_score_serial", serial)
+    error = error_type("停止评分")
+    progress = MagicMock(side_effect=error)
+    with pytest.raises(error_type) as caught:
+        scorer.score_paths(paths, progress)
+    assert caught.value is error
+    progress.assert_called_once_with(1, 2)
+    serial.assert_not_called()
+    assert pools[0]._processes[1].terminated
 
 
 def test_phase1_pool_hang_isolated_by_watchdog(
@@ -1534,6 +1671,7 @@ def test_phase1_pool_rebuild_limit_bounds_all_hang_batch(
     assert len(exhausted) == 2, (
         f"重建额度耗尽后剩余 2 张应标死锁占满: {[(r.file, r.error) for r in exhausted]}"
     )
+    assert scorer.phase1_stats == {"timed_out": 6, "rebuilds": 2, "pool_exhausted": 2}
 
 
 def test_phase1_pool_total_wedge_falls_back_to_serial(
@@ -1641,15 +1779,9 @@ def test_phase1_real_pool_hung_worker_teardown_bounded(
     在拆池阶段被强制终止，score_paths 有界返回。旧实现只标记不终止，
     with/__exit__ 的 shutdown(wait=True) 会因挂起工作项永不完成而无限阻塞
     （管理线程 join 与 _join_executor_internals 的 p.join() 均无超时），整批
-    永久挂死。hang_count=1 覆盖 leaked 未达阈值、不触发重建的正常收尾路径；
-    hang_count=5（2 worker，in-flight 容量 = 2 worker + call_queue(max_workers+1)=3
-    共 5 槽）让 5 张挂起图占满全部槽位：leaked>=max_workers 触发池代际重建
-    （强杀 worker 后重提交未决图），good1 在重建后正常出分（替代旧实现的
-    "死锁占满"批死），剩余挂起图在后续代中被逐图隔离——覆盖重建路径在真实
-    spawn 池下确定性可达。"""
-    # 15s：兼顾「挂起图尽早隔离」与「重载下好图不被误标」——连续全量回归时
-    # Windows 真实进程 spawn/调度延迟可叠加数秒，5s 余量不足会把先提交的好图
-    # 误标「阶段1超时」（负载下实测偶发，leaked=4+1）；15s 仍远小于 60s 有界上界。
+    永久挂死。两个在途槽位遇到 1 张挂起图时无需重建，遇到 5 张时按
+    2 + 2 + 1 逐代隔离。首尾两张好图都必须出分。"""
+    # 预留多次 spawn 及重载下的调度余量。单图计时仅从实际开工起算。
     monkeypatch.setattr(hs, "PER_IMAGE_TIMEOUT_SEC", 15.0)
     monkeypatch.setattr(hs, "_init_cv_engine", _noop_pool_init)
     monkeypatch.setattr(hs, "_evaluate_cv_and_portrait", _hang_or_score_worker)
@@ -1679,36 +1811,13 @@ def test_phase1_real_pool_hung_worker_teardown_bounded(
     assert len(results) == len(paths)
     hang_r = [r for r in results if "__hang__" in r.file]
     assert len(hang_r) == hang_count
-    if hang_count == 1:
-        # 未达重建阈值：与旧行为一致，单图超时隔离
-        assert all(
-            "阶段1超时" in (r.error or "") and "死锁占满" not in (r.error or "") for r in hang_r
-        ), f"挂起图应单图超时隔离: {[(r.file, r.error) for r in hang_r]}"
-    else:
-        # 重建语义下每张挂起图都在某一代中被逐图隔离，不再有"死锁占满"批死
-        assert all(
-            "阶段1超时" in (r.error or "") and "死锁占满" not in (r.error or "") for r in hang_r
-        ), f"挂起图应全部被逐图隔离: {[(r.file, r.error) for r in hang_r]}"
-    good0 = [r for r in results if r.file == "good0.jpg"]
-    assert good0 and good0[0].error is None, "先提交的好图必须正常评分"
-    good1 = [r for r in results if r.file == "good1.jpg"]
-    if hang_count == 1:
-        assert good1 and good1[0].error is None, "未占满池时好图不应被超时误伤"
-        assert scorer.phase1_stats["rebuilds"] == 0, "leaked 未达阈值不应触发池代际重建"
-    else:
-        # 【不在此钉 good1 必须出分】ProcessPoolExecutor 的 future.running() 在进入
-        # call_queue 时即为真，看门狗 deadline 从那一刻起算，因此重建后的新一代里
-        # good1 可能与 ≥2 张挂起图同代派发并共享同一 deadline 而被连带标「阶段1超时」；
-        # 是否落入该分支取决于 _HUNG_POLL_SEC=1s 的轮询粒度与 pending 集合
-        # （hybrid_scorer.py 重建处）的迭代顺序，真实 spawn 池下非确定性——2026-10-23
-        # macos-latest py3.13 腿即如此。「重建后排队图正常出分」由确定性假池用例
-        # test_phase1_pool_rebuild_rescues_queued_images 钉死（12 腿与 make test 都跑），
-        # 本用例的独有贡献是「真实 spawn + terminate 下拆除有界」，改由 rebuilds 指纹
-        # 证明重建代确实跑过（修复前从未断言）。
-        assert good1 and "死锁占满" not in (good1[0].error or ""), (
-            f"重建语义下好图不得被整批判死: {good1[0].error!r}"
-        )
-        assert scorer.phase1_stats["rebuilds"] >= 1, "5 张挂起占满 2 worker 必须触发池代际重建"
+    assert all("阶段1超时" in (r.error or "") and "死锁占满" not in (r.error or "") for r in hang_r)
+    assert {r.file for r in results if r.error is None} == {"good0.jpg", "good1.jpg"}
+    assert scorer.phase1_stats == {
+        "timed_out": hang_count,
+        "rebuilds": 0 if hang_count == 1 else 2,
+        "pool_exhausted": 0,
+    }
 
 
 # ---------- 阶段1 真实进程池：供应链信号跨进程传播 集成 ----------

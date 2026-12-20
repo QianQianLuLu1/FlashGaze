@@ -468,7 +468,11 @@ FlashGaze ships with a built-in MCP Server. After installing with `pip install -
 }
 ```
 
-> **Path boundary for upload/single-image scoring:** `score_uploaded_images` / `score_single_image` only read images inside the **allowed scan roots** configured via `FLASHGAZE_MCP_ALLOWED_ROOTS` (comma-separated directories). If unset, the boundary defaults to the MCP server's startup directory. Paths outside the roots are never read, decoded, or sent to the VLM endpoint — `score_uploaded_images` reports them in `details.skipped` (with a rejection reason), `score_single_image` rejects the call with code 1.
+**Allowed directories.** Set `FLASHGAZE_MCP_ALLOWED_ROOTS` to a comma-separated list of directories. An unset or empty list defaults to the MCP server's working directory. If you keep photos elsewhere, add their directory to the server configuration and restart the server.
+
+- `score_images`, `export_selected_images` and their preflight checks resolve `directory` before scanning. A source outside the allowed roots or a path resolution error returns code 1 with `details.kind="invalid_arguments"`. A missing or empty directory inside a root returns code 3. Exports must stay within the source directory, including when moving files or reusing scores.
+- `score_uploaded_images` lists out-of-scope files in `details.skipped` and `score_single_image` rejects them with code 1. Neither reads image contents from those paths.
+- `cleanup_workspace_images` accepts a separately specified workspace. MCP restore requires a manifest inside an allowed root.
 
 > **Config file support:** the MCP Server loads the JSON config file pointed to by `FLASHGAZE_CONFIG_FILE` exactly like the CLI's `--config-file` — add it to the `env` block above. Precedence inside MCP: tool parameters > environment variables > config file > defaults.
 
@@ -486,9 +490,9 @@ FlashGaze ships with a built-in MCP Server. After installing with `pip install -
 
 **From scoring to export or rollback in MCP**
 
-1. Choose a workspace under `FLASHGAZE_MCP_ALLOWED_ROOTS` so that MCP can restore the batch. Cleanup preflight lists this variable in `details.warnings` if the workspace is outside the allowed roots. Call `score_images(directory="./photos", top=30, no_vlm=True)`. Parse the JSON text and keep the `images` array.
-2. To export, call `export_selected_images(directory="./photos", top=30, no_vlm=True, scored=images, trust_scored=True)`. Use this trust setting only with an unmodified report from a trusted source and unchanged files. Check `summary.scored_source` when supplying `scored`. Export and cleanup both recompute selection with the current `threshold` or `top`, scoring new files as needed. By default, passing `scored` reuses only error markers and recalculates scores.
-3. To clean up, call `cleanup_workspace_images(workspace="./photos", top=30, no_vlm=True, scored=images, trust_scored=True)` with the same trusted report. Review `details.deleted_files` and `summary.fingerprint`. Once confirmed, repeat with `dry_run=False` and keep `recycle=True`. Save `summary.delete_manifest` and check `summary.audit_failed` even on partial failure.
+1. Choose a workspace under `FLASHGAZE_MCP_ALLOWED_ROOTS` so that MCP can restore the batch. Cleanup preflight lists this variable in `details.warnings` if the workspace is outside the allowed roots. Call `score_images(directory="C:/photos", top=30, no_vlm=True)`. Parse the JSON text and keep the `images` array.
+2. To export, call `export_selected_images(directory="C:/photos", top=30, no_vlm=True, scored=images, trust_scored=True)`. Use this trust setting only with an unmodified report from a trusted source and unchanged files. Check `summary.scored_source` when supplying `scored`. Export and cleanup both recompute selection with the current `threshold` or `top`, scoring new files as needed. By default, passing `scored` reuses only error markers and recalculates scores.
+3. To clean up, call `cleanup_workspace_images(workspace="C:/photos", top=30, no_vlm=True, scored=images, trust_scored=True)` with the same trusted report. Review `details.deleted_files` and `summary.fingerprint`. Once confirmed, repeat with `dry_run=False` and keep `recycle=True`. Save `summary.delete_manifest` and check `summary.audit_failed` even on partial failure.
 4. Pass the non-null manifest path to `restore_workspace_images(manifest=path)` to preview. Review the results before repeating with `dry_run=False`. Restore refuses to overwrite existing files. Check `details.failed` for `status="partial"` and `code=5`. Restore covers recycled images with audit records, excluding export moves and permanent deletions.
 
 **Permanent deletion is irreversible.** MCP accepts `recycle=False` without a separate force requirement for that option. CLI `--no-recycle` requires `--force` and a matching fingerprint. Keep recycling enabled for rollback.
@@ -620,7 +624,7 @@ Priority order: **CLI args** > **environment variables** > **config file** > **d
 | `FLASHGAZE_DEDUP_THRESHOLD` | PHash hamming-distance threshold for dedup (`--enable-dedup`); lower is stricter | `8` |
 | `FLASHGAZE_ALLOW_PRIVATE_TARGETS` | **SSRF escape hatch**: set `true` to allow the VLM endpoint to resolve to a private/link-local/reserved/multicast address (e.g. self-hosted qwen/openai-compatible). Default `false` keeps the guard on for public-cloud providers. `ollama` auto-allows private targets, so this is only needed for non-ollama self-hosting. | `false` |
 | `FLASHGAZE_API_BASE_ALLOWLIST` | **Endpoint allowlist**: comma-separated host suffixes. Supplying a value **replaces the built-in official-domain list outright — it does not extend it** (defaults: `dashscope.aliyuncs.com`, `dashscope-intl.aliyuncs.com`, `api.openai.com`, `api.anthropic.com`, `localhost`, `host.docker.internal`; an empty/invalid value falls back to those defaults). Adding one self-hosted host therefore silences only that host and starts warning on the six official ones — list all seven to keep both. Matching is exact-host or `.suffix`, so `dashscope.aliyuncs.com.evil.com` does **not** match. | built-in official domains |
-| `FLASHGAZE_MCP_ALLOWED_ROOTS` | Comma-separated roots for `score_uploaded_images`, `score_single_image` and `restore_workspace_images`. Keep the workspace under an allowed root if you plan to restore a cleanup batch over MCP. | MCP server startup directory |
+| `FLASHGAZE_MCP_ALLOWED_ROOTS` | Comma-separated roots for `score_images`, `export_selected_images`, `score_uploaded_images`, `score_single_image` and `restore_workspace_images`. | MCP server working directory |
 | `FLASHGAZE_ALLOW_UNTRUSTED_API_BASE` | Set `1`/`true`/`yes`/`on` to declare the current `api_base` trusted — silences the non-allowlist warning for self-hosted / custom gateways. | unset |
 | `FLASHGAZE_TIMEOUT` | Request timeout (seconds) | `30` |
 | `FLASHGAZE_WORKERS` | Worker concurrency (process pool for CV scoring, thread pool for VLM calls) | `4` |
@@ -1252,7 +1256,11 @@ FlashGaze 内置 MCP Server。安装 `pip install -e ".[mcp]"` 后，在 AI 工�
 }
 ```
 
-> **上传/单图评分的路径边界：** `score_uploaded_images` / `score_single_image` 仅读取 `FLASHGAZE_MCP_ALLOWED_ROOTS`（逗号分隔目录）配置的**允许扫描根**内的图片；未配置时默认仅限 MCP 服务器的启动目录。越界路径不会被读取、解码或送往 VLM 端点——`score_uploaded_images` 将其列入 `details.skipped`（附拒绝原因），`score_single_image` 直接拒绝（code 1）。
+**允许扫描的目录**由 `FLASHGAZE_MCP_ALLOWED_ROOTS` 指定，多个目录用逗号分隔。未配置或列表为空时默认仅限 MCP 服务器工作目录。如果照片放在其他位置，请将所在目录加入服务器配置并重启服务。
+
+- `score_images`、`export_selected_images` 和对应预检在扫描前解析 `directory` 的真实路径。源目录越界或路径解析失败时返回码 1，`details.kind="invalid_arguments"`。允许根内的目录不存在或没有支持的图片时返回码 3。导出目标须位于源目录内，移动文件或复用分数时同样适用。
+- `score_uploaded_images` 将越界路径列入 `details.skipped`，`score_single_image` 以返回码 1 拒绝。两者都不会读取越界图片的内容。
+- `cleanup_workspace_images` 可独立指定工作空间。通过 MCP 恢复时，清单须位于允许根内。
 
 > **配置文件支持**：MCP Server 会像 CLI 的 `--config-file` 一样加载 `FLASHGAZE_CONFIG_FILE` 指向的 JSON 配置文件——加到上方 `env` 块即可。MCP 内优先级：工具参数 > 环境变量 > 配置文件 > 默认值。
 
@@ -1270,9 +1278,9 @@ FlashGaze 内置 MCP Server。安装 `pip install -e ".[mcp]"` 后，在 AI 工�
 
 **在 MCP 内完成评分、导出或清理与回滚**
 
-1. 选择 `FLASHGAZE_MCP_ALLOWED_ROOTS` 内的工作空间，确保 MCP 可以回滚。工作空间越界时，清理预检会在 `details.warnings` 中列出该变量名。调用 `score_images(directory="./photos", top=30, no_vlm=True)`，解析返回的 JSON 文本并保留 `images` 数组。
-2. 导出时调用 `export_selected_images(directory="./photos", top=30, no_vlm=True, scored=images, trust_scored=True)`。仅在图片未改变且原始报告来源可信、未经修改时启用信任复用。传入 `scored` 后可查 `summary.scored_source`。导出和清理都会按当前 `threshold` 或 `top` 重算入选，并给新增图片补评分。默认传入 `scored` 只复用损坏标记，分数重新计算。
-3. 清理时用同一份可信报告调用 `cleanup_workspace_images(workspace="./photos", top=30, no_vlm=True, scored=images, trust_scored=True)`，核对 `details.deleted_files` 和 `summary.fingerprint`。确认后加 `dry_run=False` 再调用，保留 `recycle=True`。即使部分失败也要保存 `summary.delete_manifest`，检查 `summary.audit_failed`。
+1. 选择 `FLASHGAZE_MCP_ALLOWED_ROOTS` 内的工作空间，确保 MCP 可以回滚。工作空间越界时，清理预检会在 `details.warnings` 中列出该变量名。调用 `score_images(directory="C:/photos", top=30, no_vlm=True)`，解析返回的 JSON 文本并保留 `images` 数组。
+2. 导出时调用 `export_selected_images(directory="C:/photos", top=30, no_vlm=True, scored=images, trust_scored=True)`。仅在图片未改变且原始报告来源可信、未经修改时启用信任复用。传入 `scored` 后可查 `summary.scored_source`。导出和清理都会按当前 `threshold` 或 `top` 重算入选，并给新增图片补评分。默认传入 `scored` 只复用损坏标记，分数重新计算。
+3. 清理时用同一份可信报告调用 `cleanup_workspace_images(workspace="C:/photos", top=30, no_vlm=True, scored=images, trust_scored=True)`，核对 `details.deleted_files` 和 `summary.fingerprint`。确认后加 `dry_run=False` 再调用，保留 `recycle=True`。即使部分失败也要保存 `summary.delete_manifest`，检查 `summary.audit_failed`。
 4. 将非空清单路径传给 `restore_workspace_images(manifest=path)`，默认只预览。核对后加 `dry_run=False` 实际恢复，遇到同名文件会拒绝覆盖。若 `status="partial"`、`code=5`，查看 `details.failed`。回滚仅适用于有审计记录的回收站图片，无法撤销导出移动或永久删除。
 
 **直接删除不可恢复。** MCP 对 `recycle=False` 这个选项本身没有额外的强制确认要求。CLI 的 `--no-recycle` 需要 `--force` 和匹配的指纹。需要回滚时请保留回收站。
@@ -1402,7 +1410,7 @@ if result.returncode == 0:
 | `FLASHGAZE_DEDUP_THRESHOLD` | 去重（`--enable-dedup`）PHash 汉明距离阈值，越小越严格 | `8` |
 | `FLASHGAZE_ALLOW_PRIVATE_TARGETS` | **SSRF 逃生通道**：设为 `true` 可放行 VLM 端点解析到私网/链路本地/保留/组播地址（如自托管的 qwen/openai 兼容端点）。默认 `false`，对公网云 provider 维持防护。`ollama` 已默认放行私网目标，故此变量仅用于非 ollama 的自托管场景。 | `false` |
 | `FLASHGAZE_API_BASE_ALLOWLIST` | **端点白名单**：逗号分隔的主机后缀。**一旦提供即整体替换内置官方域名清单，不是追加**（默认清单：`dashscope.aliyuncs.com`、`dashscope-intl.aliyuncs.com`、`api.openai.com`、`api.anthropic.com`、`localhost`、`host.docker.internal`；值为空或非法时回落这六项）。只想加一个自托管域名而不再列出官方域名，六项官方端点就会开始告警——需一并列出才两者兼得。匹配口径为「主机相等或以 `.条目` 结尾」，故 `dashscope.aliyuncs.com.evil.com` **不会**误命中。 | 内置官方域名 |
-| `FLASHGAZE_MCP_ALLOWED_ROOTS` | `score_uploaded_images`、`score_single_image` 和 `restore_workspace_images` 的允许根目录，多个目录用逗号分隔。计划在 MCP 中回滚时，先确保工作空间位于允许根内。 | MCP 服务器启动目录 |
+| `FLASHGAZE_MCP_ALLOWED_ROOTS` | `score_images`、`export_selected_images`、`score_uploaded_images`、`score_single_image` 和 `restore_workspace_images` 的允许根目录，多个目录用逗号分隔。 | MCP 服务器工作目录 |
 | `FLASHGAZE_ALLOW_UNTRUSTED_API_BASE` | 设为 `1`/`true`/`yes`/`on` 表示已确认当前 `api_base` 可信，非白名单端点不再告警（自托管 / 自建网关场景）。 | 未设置 |
 | `FLASHGAZE_TIMEOUT` | 请求超时（秒） | `30` |
 | `FLASHGAZE_WORKERS` | 并发工作进程数（CV 评分走进程池，VLM 调用走线程池） | `4` |

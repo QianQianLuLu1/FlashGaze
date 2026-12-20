@@ -22,6 +22,8 @@ from pathlib import Path
 from typing import Any
 from xml.etree import ElementTree as ET
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = REPO_ROOT / "tools" / "extras_health.py"
 
@@ -44,13 +46,6 @@ MODULE_NAMES = (
     "flashgaze.core.deduplicator",
     "flashgaze.core.portrait_engine",
 )
-
-
-def _snaps(**overrides: float) -> dict[str, float]:
-    """构造「全模块 90%、个别模块按参数覆盖」的快照字典。"""
-    base = {m: 90.0 for m in MODULE_NAMES}
-    base.update(overrides)
-    return base
 
 
 def _write_coverage(
@@ -77,35 +72,17 @@ def _write_coverage(
     return path
 
 
-def _write_history(
-    tmp_path: Path, snapshots: list[dict[str, Any]], name: str = "history.json"
-) -> Path:
-    path = tmp_path / name
-    path.write_text(json.dumps(snapshots, ensure_ascii=False), encoding="utf-8")
-    return path
-
-
-def _run(
+def _invoke(
     tmp_path: Path,
     coverage: Path,
-    history: Path | None = None,
-) -> tuple[subprocess.CompletedProcess[str], dict[str, Any], dict[str, Any]]:
-    """子进程调用脚本，返回（进程, decision.json, snapshot.json）。
-
-    decision.json 里没有 snapshot 键（write_outputs 把快照单独落 snapshot.json），涉及具体
-    百分比的断言一律读 snapshot.json，避免用例对着不存在的键自证。
-
-    PYTHONIOENCODING=utf-8 钉住子进程输出编码（Windows 默认 cp936 会让中文断言随机失效），
-    与 tests/test_cli_terminal_e2e.py 的 _env() 同一手法。
-    """
+    *options: str,
+) -> subprocess.CompletedProcess[str]:
     out_dir = tmp_path / "health_out"
     cmd = [sys.executable, str(SCRIPT), "--coverage", str(coverage), "--out-dir", str(out_dir)]
-    if history is not None:
-        cmd += ["--history", str(history)]
     env = os.environ.copy()
     env["PYTHONIOENCODING"] = "utf-8"
-    proc = subprocess.run(
-        cmd,
+    return subprocess.run(
+        [*cmd, *options],
         cwd=REPO_ROOT,
         env=env,
         capture_output=True,
@@ -114,8 +91,18 @@ def _run(
         check=False,
         timeout=120,
     )
+
+
+def _run(
+    tmp_path: Path, coverage: Path, *options: str
+) -> tuple[subprocess.CompletedProcess[str], dict[str, Any], dict[str, Any]]:
+    proc = _invoke(tmp_path, coverage, *options)
+    assert proc.returncode in (0, 2), proc.stderr
+    out_dir = tmp_path / "health_out"
+    assert (out_dir / "decision.json").exists(), proc.stderr
     decision: dict[str, Any] = json.loads((out_dir / "decision.json").read_text(encoding="utf-8"))
     snapshot: dict[str, Any] = json.loads((out_dir / "snapshot.json").read_text(encoding="utf-8"))
+    assert proc.returncode == (2 if decision["decision"] == "critical" else 0), proc.stderr
     return proc, decision, snapshot
 
 
@@ -184,64 +171,208 @@ def test_judged_module_between_50_and_60_warns_without_lock(tmp_path: Path) -> N
     assert proc.returncode == 0, decision
 
 
-def _drop_history(tmp_path: Path, module: str, name: str) -> Path:
-    """三连降历史（90 → 80 → 70，每步降 10pp ≥ drop_pp=5，条数正好等于 n_drop=3）。
-
-    R2 读的是**已落盘的历史**（本轮快照尚未计入），少于 3 条时永远不会触发——第一版用例
-    只写了 2 条，于是「R2 触发」那一侧其实是假绿，被自己的断言打回后才补全。
-    """
-    return _write_history(
+def _night(
+    tmp_path: Path,
+    *,
+    stats: dict[str, tuple[int, int]] | None = None,
+    failure: str = "",
+    junit: str | None = None,
+    outcome: str | None = None,
+) -> dict[str, Any]:
+    """把上轮真实 history.json 原样传给下一轮，包括无效采样。"""
+    history = tmp_path / "health_out/history.json"
+    if not history.exists():
+        history.parent.mkdir(exist_ok=True)
+        history.write_text("[]", encoding="utf-8")
+    before = json.loads(history.read_text(encoding="utf-8"))
+    run_id = str(len(before) + 1)
+    if junit is None:
+        child = "<failure/>" if failure else ""
+        junit = (
+            f'<testsuites><testsuite tests="1" failures="{int(bool(failure))}">'
+            f'<testcase classname="tests.mod" name="{failure or "sample"}">{child}</testcase>'
+            "</testsuite></testsuites>"
+        )
+    report = tmp_path / f"{run_id}.xml"
+    if junit:
+        report.write_text(junit, encoding="utf-8")
+    _, decision, snapshot = _run(
         tmp_path,
-        [
-            {"modules": _snaps(**{module: 90.0}), "failures": []},
-            {"modules": _snaps(**{module: 80.0}), "failures": []},
-            {"modules": _snaps(**{module: 70.0}), "failures": []},
-        ],
-        name=name,
+        _write_coverage(tmp_path, CI_REAL if stats is None else stats),
+        "--history",
+        str(history),
+        "--run-id",
+        run_id,
+        "--junit",
+        str(report),
+        "--pytest-outcome",
+        outcome or ("failure" if failure else "success"),
     )
+    assert json.loads(history.read_text(encoding="utf-8")) == [*before, snapshot]
+    assert decision["run_id"] == snapshot["run_id"] == run_id
+    assert decision["decision"] == snapshot["decision"]
+    assert decision["valid"] == snapshot["valid"]
+    return decision
 
 
 def test_history_drop_triggers_r2_inside_judged_set_only(tmp_path: Path) -> None:
-    """R2 随判定集收敛：同一段三连降，落在 mcp_server 触发、落在 portrait_engine 不触发。
+    """三次夜间采样含本次。两个模块同步每次下降恰好 5pp，只触发判定集内模块。"""
+    results = []
+    for pct in (85, 80, 75, 70, 65):
+        stats = _stats_with("mcp_server.py", pct, 100)
+        stats["core/portrait_engine.py"] = (pct, 100)
+        results.append(_night(tmp_path, stats=stats))
+    assert not results[1]["warnings"]
+    assert [d["decision"] for d in results[2:]] == ["warning", "warning", "critical"]
+    assert [(w["rule"], w["module"]) for w in results[2]["warnings"]] == [
+        ("R2", "flashgaze.mcp_server")
+    ]
+    assert results[2]["warnings"][0]["seq"] == [85, 80, 75]
+    assert results[-1]["actions"]["write_lock"]
+    assert not _night(tmp_path)["warnings"]  # 覆盖率回升就解除连续下降告警
 
-    本轮覆盖率一律摆到 90%（排除 R1/R4 干扰），使断言只可能由 R2 决定。
-    """
-    full_ok = {f: (90, 100) for f in CI_REAL}
 
-    judged = _write_coverage(tmp_path, full_ok, name="c1.xml")
-    _, decision, _ = _run(
-        tmp_path, judged, _drop_history(tmp_path, "flashgaze.mcp_server", "h1.json")
+def test_persistent_failure_escalates_and_two_clean_runs_recover(tmp_path: Path) -> None:
+    results = [_night(tmp_path, failure="one") for _ in range(5)]
+    assert [r["decision"] for r in results] == ["ok", "ok", "warning", "warning", "critical"]
+    assert results[2]["warnings"][0]["rule"] == "R3"
+    assert results[2]["warnings"][0]["nodeid"] == "tests.mod::one"
+    assert results[4]["criticals"][0]["rule"] == "R4"
+    assert results[4]["actions"]["write_lock"]
+    assert not _night(tmp_path)["actions"]["clear_lock"]
+    # 观测项 portrait 仍为 47.62%，不能阻止 R5。
+    recovered = _night(tmp_path)
+    assert recovered["decision"] == "recovered"
+    assert recovered["actions"]["clear_lock"] and recovered["actions"]["close_issue"]
+
+
+def test_r2_critical_above_recovery_floor_is_not_a_clean_sample(tmp_path: Path) -> None:
+    for pct in (100, 95, 90, 85, 80):
+        decision = _night(tmp_path, stats=_stats_with("mcp_server.py", pct, 100))
+    assert decision["decision"] == "critical"
+    assert not _night(tmp_path)["actions"]["clear_lock"]
+    assert _night(tmp_path)["actions"]["clear_lock"]
+
+
+def test_alerts_cannot_accumulate_across_targets_or_rules(tmp_path: Path) -> None:
+    """连续的 R1、已消失的 R2 和另一用例的 R3 均不能帮新 R3 升级。"""
+    for pct, failure in zip((85, 80, 75, 75, 75, 75), ("one",) * 3 + ("two",) * 3, strict=True):
+        stats = _stats_with("mcp_server.py", pct, 100)
+        stats["webui/app.py"] = (55, 100)
+        decision = _night(tmp_path, stats=stats, failure=failure)
+        assert decision["decision"] == "warning"
+        assert not decision["actions"]["write_lock"]
+    assert [w["rule"] for w in decision["warnings"]] == ["R1", "R3"]
+    assert decision["warnings"][-1]["nodeid"] == "tests.mod::two"
+
+
+def test_invalid_sample_breaks_failure_streak(tmp_path: Path) -> None:
+    for _ in range(2):
+        _night(tmp_path, failure="one")
+    invalid = _night(tmp_path, stats={}, failure="one")
+    assert not invalid["valid"]
+    assert not _night(tmp_path, failure="one")["warnings"]
+
+
+@pytest.mark.parametrize(
+    ("junit", "outcome", "missing_module"),
+    [
+        ("", "success", False),
+        ("<broken", "success", False),
+        ("<testsuite tests='0'/>", "success", False),
+        ("<testsuite><testcase name='a'><skipped/></testcase></testsuite>", "success", False),
+        ("<testsuite failures='1'><testcase name='a'/></testsuite>", "success", False),
+        (None, "failure", False),
+        (None, "success", True),
+    ],
+)
+def test_unknown_data_never_clears_lock(
+    tmp_path: Path, junit: str | None, outcome: str, missing_module: bool
+) -> None:
+    _night(tmp_path)
+    stats = dict(CI_REAL)
+    if missing_module:
+        del stats["webui/app.py"]
+    invalid = _night(tmp_path, stats=stats, junit=junit, outcome=outcome)
+    assert not invalid["valid"]
+    assert not invalid["actions"]["clear_lock"]
+    assert not _night(tmp_path)["actions"]["clear_lock"]
+
+
+def test_legacy_history_alone_is_not_proof_of_recovery(tmp_path: Path) -> None:
+    history = tmp_path / "health_out/history.json"
+    history.parent.mkdir()
+    legacy = {"modules": dict.fromkeys(MODULE_NAMES, 90), "failures": []}
+    history.write_text(json.dumps([legacy] * 2), encoding="utf-8")
+    assert not _night(tmp_path)["actions"]["clear_lock"]
+    assert _night(tmp_path)["actions"]["clear_lock"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [None, "{", "{}", "[null]", "[{}]", '[{"modules":{"flashgaze.mcp_server":101},"failures":[]}]'],
+)
+def test_bad_history_does_not_restart_or_overwrite(tmp_path: Path, text: str | None) -> None:
+    history = tmp_path / "health_out/history.json"
+    history.parent.mkdir()
+    if text is not None:
+        history.write_text(text, encoding="utf-8")
+    proc = _invoke(tmp_path, _write_coverage(tmp_path, CI_REAL), "--history", str(history))
+    assert proc.returncode == 1 and "history" in proc.stderr
+    assert (history.read_text(encoding="utf-8") if history.exists() else None) == text
+    assert not (history.parent / "decision.json").exists()
+
+
+def test_replayed_run_is_rejected_without_second_sample(tmp_path: Path) -> None:
+    _night(tmp_path)
+    history = tmp_path / "health_out/history.json"
+    before = history.read_bytes()
+    proc = _invoke(
+        tmp_path, _write_coverage(tmp_path, CI_REAL), "--history", str(history), "--run-id", "1"
     )
-    assert "R2" in {w["rule"] for w in decision["warnings"]}, decision
-    assert decision["decision"] == "warning", decision
+    assert proc.returncode == 1 and "run_id" in proc.stderr
+    assert history.read_bytes() == before
 
-    observed = _write_coverage(tmp_path, full_ok, name="c2.xml")
-    _, decision2, _ = _run(
-        tmp_path, observed, _drop_history(tmp_path, "flashgaze.core.portrait_engine", "h2.json")
+
+def test_older_run_id_cannot_be_appended(tmp_path: Path) -> None:
+    _night(tmp_path)
+    history = tmp_path / "health_out/history.json"
+    snapshots = json.loads(history.read_text(encoding="utf-8"))
+    snapshots[0]["run_id"] = "10"
+    history.write_text(json.dumps(snapshots), encoding="utf-8")
+    before = history.read_bytes()
+    proc = _invoke(
+        tmp_path, _write_coverage(tmp_path, CI_REAL), "--history", str(history), "--run-id", "9"
     )
-    # 只断言 R2 不触发：判定集全在 90% 时 R5（recovered）会合法接管 decision，
-    # 把它一起写死会让本用例看起来在测 R2、实际在测 R5 的顺序。
-    assert "R2" not in {w["rule"] for w in decision2["warnings"]}, decision2
-    assert decision2["criticals"] == [], decision2
-    assert decision2["actions"]["write_lock"] is False, decision2
+    assert proc.returncode == 1 and "run_id" in proc.stderr
+    assert history.read_bytes() == before
 
 
-def test_recovery_only_needs_judged_modules(tmp_path: Path) -> None:
-    """R5 与 R1/R4 同集合，否则「能加锁、永远解不掉」——自愈会因降级口径而失效。
+def test_corrupted_streak_cannot_trigger_a_lock(tmp_path: Path) -> None:
+    for _ in range(3):
+        _night(tmp_path, failure="one")
+    history = tmp_path / "health_out/history.json"
+    snapshots = json.loads(history.read_text(encoding="utf-8"))
+    snapshots[-1]["active_alerts"][0]["streak"] = 3
+    history.write_text(json.dumps(snapshots), encoding="utf-8")
+    before = history.read_bytes()
+    result = _invoke(tmp_path, _write_coverage(tmp_path, CI_REAL), "--history", str(history))
+    assert result.returncode == 1 and "history" in result.stderr
+    assert before == history.read_bytes()
 
-    两个历史快照里判定集三模块均 ≥70、无失败，portrait 一直是 47.62% → 本轮应 recovered
-    且 clear_lock=true（改动前不可能：按全集口径会被 portrait 一直拦住）。
-    """
-    clean_modules = _snaps(**{"flashgaze.core.portrait_engine": 47.62})
-    history = _write_history(
+
+def test_junit_error_counts_and_nested_totals_must_match(tmp_path: Path) -> None:
+    result = _night(
         tmp_path,
-        [{"modules": clean_modules, "failures": []}, {"modules": clean_modules, "failures": []}],
+        junit='<testsuites errors="1"><testsuite><testcase name="a"/></testsuite></testsuites>',
     )
-    proc, decision, _ = _run(tmp_path, _write_coverage(tmp_path, CI_REAL), history)
-
-    assert decision["decision"] == "recovered", decision
-    assert decision["actions"]["clear_lock"] is True, decision
-    assert proc.returncode == 0, decision
+    assert not result["valid"]
+    failed = _night(
+        tmp_path,
+        junit='<testsuite errors="1"><testcase classname="tests.x" name="a"><error/></testcase></testsuite>',
+        outcome="failure",
+    )
+    assert failed["valid"]
 
 
 def test_missing_or_damaged_coverage_degrades_without_red(tmp_path: Path) -> None:
@@ -259,3 +390,10 @@ def test_missing_or_damaged_coverage_degrades_without_red(tmp_path: Path) -> Non
     assert decision2["decision"] == "ok", decision2
     assert proc2.returncode == 0, proc2.stderr
     assert "[extras_health]" in proc2.stderr and "coverage.xml" in proc2.stderr, proc2.stderr
+
+    broken.write_text(
+        '<coverage><class filename="mcp_server.py"><lines><line/></lines></class></coverage>',
+        encoding="utf-8",
+    )
+    _, decision3, _ = _run(tmp_path, broken)
+    assert not decision3["valid"] and not decision3["actions"]["clear_lock"]

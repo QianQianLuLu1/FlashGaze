@@ -22,7 +22,7 @@ on:
 
 permissions:
   contents: write        # 推 gh-pages 趋势、写/清 .github/extras-strict.lock
-  issues: write          # 建/评论/关闭 tracking Issue
+  issues: write          # 仅维护专用告警，固定看板只接收周报
   pull-requests: read
 
 concurrency:
@@ -31,18 +31,21 @@ concurrency:
 
 env:
   EXTRAS_HEALTH_ISSUE: "11"   # 固定 tracking Issue #11：https://github.com/QianQianLuLu1/FlashGaze/issues/11（见 docs/extras-governance.md）
-  HISTORY_REF: gh-pages
-  HISTORY_PATH: dev/extras-health/history.json
 
 jobs:
   # ── 采集 + 判定 ───────────────────────────────────────────────────────
   collect:
     name: collect extras health
+    if: github.event.schedule == '17 19 * * *' || github.event_name == 'workflow_dispatch'
+    outputs:
+      published: ${{ steps.persist.outcome == 'success' && steps.eval.outputs.valid == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v6
@@ -57,6 +60,7 @@ jobs:
           python -c "import face_recognition_models"
 
       - name: Run extras tests with coverage + junit
+        id: tests
         continue-on-error: true   # 采集阶段不因测试失败而中断；失败会记入 junit 并触发 R3
         run: >
           python -m pytest tests/ -v --tb=short -m "not e2e and not golden_cv"
@@ -65,19 +69,29 @@ jobs:
           --cov-report=xml:coverage.xml
           --junitxml=junit.xml
 
-      - name: Fetch history from gh-pages
-        continue-on-error: true
+      # 独立目录避免将趋势分支的代码带入测试，也避免切换采集任务的工作树。
+      - name: Check out health history
+        uses: actions/checkout@v5
+        with:
+          ref: gh-pages
+          path: .health-pages
+          fetch-depth: 0
+
+      - name: Read committed history and reject duplicate or older runs
+        id: history
         run: |
-          git fetch origin ${{ env.HISTORY_REF }} --depth=1 || true
-          git show origin/${{ env.HISTORY_REF }}:${{ env.HISTORY_PATH }} > history.json 2>/dev/null || echo "[]" > history.json
+          python -m tools.ci.health_history read --repo .health-pages \
+            --file history.json --run-id "$GITHUB_RUN_ID" >> "$GITHUB_OUTPUT"
 
       - name: Evaluate health
+        if: steps.history.outputs.fresh == 'true'
         id: eval
         run: |
           python tools/extras_health.py \
             --coverage coverage.xml \
             --junit junit.xml \
-            --history history.json \
+            --history history.json --run-id "$GITHUB_RUN_ID" \
+            --pytest-outcome "${{ steps.tests.outcome }}" \
             --out-dir health_out || rc=$?
           # rc 只可能是 0（ok/warning/recovered）、2（critical）或崩溃码。
           # 必须容忍 2：runner 默认 `bash -e {0}`，脚本按对外契约用退出码 2 表达 critical，
@@ -91,7 +105,7 @@ jobs:
             exit "$rc"
           fi
           if [ "$rc" -eq 2 ]; then
-            echo "::warning::extras 判定 critical（R4 命中），继续执行 sentinel / Issue 步骤"
+            echo "::warning::extras 判定 critical（R4 命中），仅夜间历史发布并验证成功后执行治理动作"
           fi
           # 把判定结果透传给后续步骤。
           # 定界符带引号时 bash 不做变量展开，所以 Python 侧必须从 os.environ 取输出文件路径；
@@ -103,15 +117,26 @@ jobs:
 
           d = json.load(open("health_out/decision.json"))
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
-              f.write(f"decision={d['decision']}\n")
+              f.write(f"valid={str(d['valid']).lower()}\n")
               f.write(f"write_lock={str(d['actions']['write_lock']).lower()}\n")
               f.write(f"clear_lock={str(d['actions']['clear_lock']).lower()}\n")
               f.write(f"create_issue={str(d['actions']['create_issue']).lower()}\n")
               f.write(f"close_issue={str(d['actions']['close_issue']).lower()}\n")
           PY
 
+      # 只让默认分支的每夜采集计入历史。手动采集可查看判定产物。
+      - name: Publish and verify health history
+        id: persist
+        if: >-
+          github.event.schedule == '17 19 * * *' &&
+          github.ref_name == github.event.repository.default_branch &&
+          steps.eval.outcome == 'success'
+        run: |
+          python -m tools.ci.health_history publish --repo .health-pages \
+            --file health_out/history.json --run-id "$GITHUB_RUN_ID"
+
       - name: Upload health artifacts
-        if: always()
+        if: always() && steps.history.outputs.fresh == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: extras-health-out
@@ -119,15 +144,13 @@ jobs:
           if-no-files-found: warn
 
       # ── 写/清 sentinel（临界/恢复动作）──────────────────────────────
-      # 同工作流并发已由工作流级 concurrency 组排队串行化；本步骤负责跨运行的
-      # 推送竞争（与人类提交 / 其他机器人提交竞争）：
-      #  - 幂等守卫：已锁不重写 / 已清不重删，避免重复提交刷屏；
-      #  - 推送被拒（non-fast-forward）时自动 fetch + rebase + 线性退避重试，
-      #    最多 5 次；提交内容为单文件写/删，重放安全；
-      #  - 仅默认分支生效：锁只有落在默认分支才会被 ci.yml 的 check-strict 读到，
-      #    非默认分支手动触发时仅提示跳过。
+      # 每次先拉取默认分支，拒绝覆盖测试期间发生的锁变更。
+      # 在远端最新提交上只重放锁文件的变更，最多尝试 5 次，推送后回读确认。
       - name: Publish sentinel state (idempotent + retried push)
-        if: steps.eval.outputs.write_lock == 'true' || steps.eval.outputs.clear_lock == 'true'
+        id: sentinel
+        if: >-
+          !cancelled() && steps.persist.outcome == 'success' &&
+          (steps.eval.outputs.write_lock == 'true' || steps.eval.outputs.clear_lock == 'true')
         env:
           WRITE_LOCK: ${{ steps.eval.outputs.write_lock }}
           CLEAR_LOCK: ${{ steps.eval.outputs.clear_lock }}
@@ -140,103 +163,89 @@ jobs:
             echo "::notice::当前分支 $TARGET_REF 非默认分支 $DEFAULT_BRANCH，跳过 sentinel 写入（锁仅对默认分支的 CI 生效）"
             exit 0
           fi
-          # 幂等守卫：保留首次加锁时间戳，持续临界/持续恢复期间不重复提交
-          if [ "$WRITE_LOCK" = "true" ] && [ -f "$LOCK" ]; then
-            echo "::notice::sentinel 已存在，跳过重复写锁"
-            exit 0
-          fi
-          if [ "$CLEAR_LOCK" = "true" ] && [ ! -f "$LOCK" ]; then
-            echo "::notice::sentinel 不存在，跳过重复清锁"
-            exit 0
-          fi
+          case "$WRITE_LOCK:$CLEAR_LOCK" in
+            true:false|false:true) ;;
+            *) echo "::error::sentinel 动作无效"; exit 1 ;;
+          esac
+          tested=$(git rev-parse HEAD)
+          original=$(git ls-tree "$tested" -- "$LOCK")
+          ref="refs/heads/$DEFAULT_BRANCH"
+          tracking="refs/remotes/origin/$DEFAULT_BRANCH"
+          scratch=$(mktemp -d)
+          trap 'rm -f "$scratch/index" "$scratch/index.lock"; rmdir "$scratch"' EXIT
+          export GIT_INDEX_FILE="$scratch/index"
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          if [ "$WRITE_LOCK" = "true" ]; then
-            date -u +"%Y-%m-%dT%H:%M:%SZ" > "$LOCK"
-            git add "$LOCK"
-            git commit -m "chore(extras): auto-lock extras-strict (critical health deterioration)"
-          else
-            git rm "$LOCK"
-            git commit -m "chore(extras): auto-unlock extras-strict (health recovered)"
-          fi
-          # 重试推送：完整同步远端，仅当远端领先时 rebase 本地提交后重试（最多 5 次）
+
+          # 每次提交只在临时索引中重放对锁的操作。保持测试时的代码和工作树不变。
           for attempt in 1 2 3 4 5; do
-            if git push origin "HEAD:refs/heads/$TARGET_REF"; then
-              echo "sentinel 推送成功（第 $attempt 次尝试）"
-              exit 0
-            fi
-            echo "::warning::推送被拒，完整同步最新远端后重试（第 $attempt 次）"
-            sleep $((attempt * 10))
-            if ! git fetch origin "+refs/heads/$TARGET_REF:refs/remotes/origin/$TARGET_REF"; then
-              echo "::warning::sentinel 远端同步失败，继续重试"
+            if [ "$attempt" -gt 1 ]; then sleep $(((attempt - 1) * 10)); fi
+            if ! git fetch --no-tags origin "+$ref:$tracking"; then
+              echo "::warning::sentinel 同步失败（第 $attempt 次）"
               continue
             fi
-            if git merge-base --is-ancestor "origin/$TARGET_REF" HEAD; then
-              continue
-            fi
-            if ! git rebase "origin/$TARGET_REF"; then
-              git rebase --abort
-              echo "::error::sentinel rebase 冲突（可能有人工改动锁文件），本次推送中止，交由下一轮 nightly 自愈"
+            tip=$(git rev-parse "$tracking")
+            current=$(git ls-tree "$tip" -- "$LOCK")
+            changed=$(git rev-list -1 "$tested..$tip" -- "$LOCK")
+            if ! git merge-base --is-ancestor "$tested" "$tip" ||
+               [ "$current" != "$original" ] || [ -n "$changed" ]; then
+              echo "::error::sentinel 在采集期间发生变更或分支历史已改写，停止更新"
               exit 1
             fi
+            # 远端状态确认后才能幂等返回，尤其是清锁成功会允许后续关闭告警。
+            if { [ "$WRITE_LOCK" = true ] && [ -n "$current" ]; } ||
+               { [ "$CLEAR_LOCK" = true ] && [ -z "$current" ]; }; then
+              echo "::notice::sentinel 远端状态已符合要求"
+              exit 0
+            fi
+
+            git read-tree "$tip"
+            if [ "$WRITE_LOCK" = true ]; then
+              blob=$(date -u +"%Y-%m-%dT%H:%M:%SZ" | git hash-object -w --stdin)
+              git update-index --add --cacheinfo "100644,$blob,$LOCK"
+              message="chore(extras): auto-lock extras-strict (critical health deterioration)"
+            else
+              git update-index --force-remove -- "$LOCK"
+              message="chore(extras): auto-unlock extras-strict (health recovered)"
+            fi
+            tree=$(git write-tree)
+            commit=$(git commit-tree "$tree" -p "$tip" -m "$message")
+            if ! git push origin "$commit:$ref"; then
+              echo "::warning::sentinel 推送失败（第 $attempt 次），下次重新同步并检查锁"
+              continue
+            fi
+            git fetch --no-tags origin "+$ref:$tracking"
+            verified=$(git rev-parse "$tracking")
+            expected=$(git ls-tree "$commit" -- "$LOCK")
+            actual=$(git ls-tree "$verified" -- "$LOCK")
+            if ! git merge-base --is-ancestor "$commit" "$verified" || [ "$actual" != "$expected" ]; then
+              echo "::error::sentinel 推送后验证失败，远端提交或锁状态已变化"
+              exit 1
+            fi
+            echo "sentinel 推送并验证成功（第 $attempt 次尝试）"
+            exit 0
           done
-          echo "::error::sentinel 推送在 5 次重试后仍失败"
+          echo "::error::sentinel 发布在 5 次尝试后仍失败"
           exit 1
 
-      # ── 告警 / 建 Issue ───────────────────────────────────────────────
-      - name: Create or update cleanup Issue (warning/critical)
-        if: steps.eval.outputs.create_issue == 'true'
+      # 写锁失败时仍要告警。清锁未确认时不能关闭告警。
+      - name: Update only bot-owned health alerts
+        if: >-
+          !cancelled() && steps.persist.outcome == 'success' &&
+          (steps.eval.outputs.create_issue == 'true' ||
+           (steps.eval.outputs.close_issue == 'true' && steps.sentinel.outcome == 'success'))
         uses: actions/github-script@v7
         with:
           script: |
-            const fs = require('fs');
-            const decision = JSON.parse(fs.readFileSync('health_out/decision.json', 'utf8'));
-            const body = decision.issue_text;
-            const title = `[extras-health] 可选模块质量${decision.decision === 'critical' ? '临界' : '告警'} — ${new Date().toISOString().slice(0,10)}`;
-            // 先尝试复用本周已存在的 open Issue，避免刷屏
-            const { data: issues } = await github.rest.issues.listForRepo({
-              owner: context.repo.owner, repo: context.repo.repo,
-              state: 'open', labels: 'extras-health', per_page: 10,
-            });
-            const existing = issues.find(i => i.title.startsWith('[extras-health]'));
-            if (existing) {
-              await github.rest.issues.createComment({
-                owner: context.repo.owner, repo: context.repo.repo,
-                issue_number: existing.number, body: '### 更新\n' + body,
-              });
-              core.info(`Updated existing issue #${existing.number}`);
-            } else {
-              const { data: created } = await github.rest.issues.create({
-                owner: context.repo.owner, repo: context.repo.repo,
-                title, body, labels: ['extras-health', decision.decision === 'critical' ? 'blocking' : 'tech-debt'],
-              });
-              core.info(`Created issue #${created.number}`);
-            }
-
-      - name: Close resolved Issue (recovered)
-        if: steps.eval.outputs.close_issue == 'true'
-        uses: actions/github-script@v7
-        with:
-          script: |
-            const { data: issues } = await github.rest.issues.listForRepo({
-              owner: context.repo.owner, repo: context.repo.repo,
-              state: 'open', labels: 'extras-health', per_page: 10,
-            });
-            for (const i of issues) {
-              await github.rest.issues.createComment({
-                owner: context.repo.owner, repo: context.repo.repo,
-                issue_number: i.number, body: '✅ 健康度已恢复达标，自动关闭本清理追踪。',
-              });
-              await github.rest.issues.update({
-                owner: context.repo.owner, repo: context.repo.repo,
-                issue_number: i.number, state: 'closed',
-              });
-            }
+            const { alerts } = require('./.github/scripts/extras-health.cjs')
+            const decision = JSON.parse(require('fs').readFileSync('health_out/decision.json', 'utf8'))
+            await alerts({ github, context, tracking: Number(process.env.EXTRAS_HEALTH_ISSUE) }, decision)
 
   # ── 推送趋势图到 gh-pages（复用 benchmark.yml 模式）────────────────────
   charts:
     name: publish trend charts
     needs: collect
+    if: "!cancelled() && needs.collect.outputs.published == 'true'"
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -280,32 +289,30 @@ jobs:
   # ── 每周摘要（周一或手动）─────────────────────────────────────────────
   weekly-report:
     name: weekly summary to tracking issue
-    if: github.event.schedule == '9 9 * * 1' || github.event_name == 'workflow_dispatch'
-    needs: collect
+    if: >-
+      github.ref_name == github.event.repository.default_branch &&
+      (github.event.schedule == '9 9 * * 1' ||
+       (github.event_name == 'workflow_dispatch' && inputs.force_report))
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v5
-
-      - name: Download health outputs
-        uses: actions/download-artifact@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
-          name: extras-health-out
-          path: health_out
-
+          python-version: "3.12"
+      - uses: actions/checkout@v5
+        with:
+          ref: gh-pages
+          path: .health-pages
+      - name: Read latest nightly history
+        run: python -m tools.ci.health_history read --repo .health-pages --file history.json
       - name: Post weekly summary
-        if: env.EXTRAS_HEALTH_ISSUE != ''
         uses: actions/github-script@v7
         with:
           script: |
-            const fs = require('fs');
-            const decision = JSON.parse(fs.readFileSync('health_out/decision.json', 'utf8'));
-            const issueNum = Number(process.env.EXTRAS_HEALTH_ISSUE);
-            if (!issueNum) { core.info('EXTRAS_HEALTH_ISSUE 未配置，跳过摘要评论'); return; }
-            const body = '## 每周可选模块健康度摘要\n\n' + decision.issue_text +
-              '\n\n> 完整趋势图：https://<org>.github.io/<repo>/dev/extras-health/';
-            await github.rest.issues.createComment({
-              owner: context.repo.owner, repo: context.repo.repo,
-              issue_number: issueNum, body,
-            });
+            const { weekly } = require('./.github/scripts/extras-health.cjs')
+            const history = JSON.parse(require('fs').readFileSync('history.json', 'utf8'))
+            await weekly({ github, context, tracking: Number(process.env.EXTRAS_HEALTH_ISSUE) }, history)

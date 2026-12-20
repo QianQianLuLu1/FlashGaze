@@ -2,22 +2,23 @@
 
 输入：
   - coverage.xml  (pytest-cov 输出，cobertura 格式)
-  - junit.xml     (pytest --junitxml 输出，可选；缺失时视为无失败)
-  - history.json  (gh-pages 上的历史快照，可选；缺失时从头累积)
+  - junit.xml     (pytest --junitxml 输出，可选；缺失时无法证明测试通过)
+  - history.json  (gh-pages 上的历史快照，可选；首次显式传 []，损坏时拒绝覆盖)
+  - --run-id / --pytest-outcome (夜间运行编号和 pytest 步骤真实 outcome)
   - --config      (阈值参数 JSON，可选，覆盖内置默认值)
 
 输出（写入 --out-dir 目录，供 workflow 消费）：
   - snapshot.json   本次快照（时间戳 + 各模块覆盖率）
   - benchmark.json  github-action-benchmark 兼容格式（每模块 coverage 为 metric）
-  - decision.json   判定结果与动作（decision / actions / issue_text / snapshot）
+  - decision.json   判定结果与动作（decision / actions / issue_text / valid）
   - history.json    追加本快照后的历史（落地 gh-pages）
 
 判定规则（默认阈值，见 DEFAULT_CONFIG）：
   R1 绝对下限 warning：判定集内任一模块 line 覆盖率 < ABS_WARN(60%)
-  R2 连续劣化 warning：判定集内任一模块周环比降 >= DROP_PP(5) 且连续 N_DROP(3) 个快照
+  R2 连续劣化 warning：含本次的 N_DROP(3) 个夜间快照内，同一模块每步下降 >= DROP_PP(5) 个百分点
   R3 持续失败 warning：同一测试 nodeid 在 K_FAIL(3) 个连续运行中失败
   R4 临界 critical：判定集内任一模块 < CRIT_LINE(50%)，或 R2/R3 触发后未修复再持续 M_UNFIXED(2) 快照
-  R5 恢复 recovered：判定集内所有模块 >= RECOVER_LINE(70%) 且连续 2 快照无失败测试
+  R5 恢复 recovered：含本次的连续 2 次有效采样中，判定集全 >= 70%，有实际执行、pytest 通过且无告警
 
   R1/R2/R4/R5 的「模块」指 JUDGED_MODULES（= ci.yml 里带逐模块 --fail-under 的那 3 个）；
   其余 2 个可选模块仍进 snapshot / benchmark.json / Issue 表格，但只观测不判死。R3 不设模块范围。
@@ -37,9 +38,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from itertools import pairwise
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
@@ -78,7 +81,7 @@ MODULE_OWNERS = {
 
 DEFAULT_CONFIG = {
     "abs_warn": 60.0,  # R1 绝对下限（%）
-    "drop_pp": 5.0,  # R2 周环比劣化幅度（百分点）
+    "drop_pp": 5.0,  # R2 相邻夜间采样的劣化幅度（百分点）
     "n_drop": 3,  # R2 连续劣化快照数
     "k_fail": 3,  # R3 同一用例持续失败运行数
     "crit_line": 50.0,  # R4 临界绝对下限（%）
@@ -99,9 +102,7 @@ MODULE_PATH_PREFIX = {
     "flashgaze.core.portrait_engine": "core/portrait_engine",
 }
 
-import re as _re
-
-_BRANCH_RE = _re.compile(r"\((\d+)/(\d+)\)")  # 解析 condition-coverage="50% (1/2)"
+_BRANCH_RE = re.compile(r"\((\d+)/(\d+)\)")  # 解析 condition-coverage="50% (1/2)"
 
 
 # ── 解析层 ────────────────────────────────────────────────────────────────
@@ -127,18 +128,24 @@ def parse_coverage(xml_path: Path) -> dict[str, dict]:
             "present": False,
         }
 
-    if not xml_path.exists():
-        return result
-
     try:
-        tree = ET.parse(xml_path)
-    except ET.ParseError as e:
+        _collect_coverage(ET.parse(xml_path).getroot(), result)
+    except (ET.ParseError, ValueError, OSError, LookupError) as e:
         # LOW-6: coverage.xml 存在但格式损坏时不得裸崩——按"无数据"处理
         # （各模块 present=False，判定规则自然降级），stderr 告警提示上游修复。
         print(f"[extras_health] coverage.xml 解析失败，按无数据处理: {e}", file=sys.stderr)
         return result
-    root = tree.getroot()
+    for entry in result.values():
+        if entry["line_total"] > 0:
+            entry["line_pct"] = round(entry["line_covered"] / entry["line_total"] * 100, 2)
+        if entry["branch_total"] > 0:
+            entry["branch_pct"] = round(entry["branch_covered"] / entry["branch_total"] * 100, 2)
+    return result
 
+
+def _collect_coverage(root: ET.Element, result: dict[str, dict]) -> None:
+    if root.tag != "coverage":
+        raise ValueError("缺少 coverage 根元素")
     for cls in root.iter("class"):
         filename = (cls.get("filename") or "").replace("\\", "/")
         if not filename:
@@ -157,78 +164,169 @@ def parse_coverage(xml_path: Path) -> dict[str, dict]:
         # 不写 `lines or []`：ElementTree 元素的真值判定已弃用（未来版本恒为 True，会让
         # 空 <lines> 与缺失 <lines> 分不开），且每次解析都会在 stderr 抛一条
         # DeprecationWarning —— 夜间治理线的日志噪声本身就难归因（见 AGENTS.md §4.6）。
-        line_nodes = [] if lines is None else list(lines)
-        total = len(line_nodes)
-        covered = sum(1 for ln in line_nodes if int(ln.get("hits", "0")) > 0)
+        line_nodes = [] if lines is None else lines.findall("line")
+        hits = [int(ln.attrib["hits"]) for ln in line_nodes]
+        if any(n < 0 for n in hits):
+            raise ValueError("覆盖次数不能为负")
         br_total = br_cov = 0
         for ln in cls.iter("line"):
             cond = ln.get("condition-coverage")
             if cond:
                 m = _BRANCH_RE.search(cond)
                 if m:
+                    if int(m.group(1)) > int(m.group(2)):
+                        raise ValueError("覆盖分支数超过总数")
                     br_cov += int(m.group(1))
                     br_total += int(m.group(2))
         entry = result[match]
         entry["present"] = True
-        entry["line_total"] += total
-        entry["line_covered"] += covered
+        entry["line_total"] += len(hits)
+        entry["line_covered"] += sum(n > 0 for n in hits)
         entry["branch_total"] += br_total
         entry["branch_covered"] += br_cov
 
-    for mod, entry in result.items():
-        if entry["line_total"] > 0:
-            entry["line_pct"] = round(entry["line_covered"] / entry["line_total"] * 100, 2)
-        if entry.get("branch_total", 0) > 0:
-            entry["branch_pct"] = round(entry["branch_covered"] / entry["branch_total"] * 100, 2)
-    return result
 
-
-def parse_junit(xml_path: Path) -> list[str]:
-    """从 junit xml 解析失败测试用例的 nodeid。
-
-    pytest --junitxml 输出 <testcase classname="tests.xxx" name="test_yyy">，
-    失败体现在子元素 <failure>/<error>。nodeid 规范为 "classname::name"。
-    返回失败用例列表（去重，保持出现顺序）。
-    """
-    if not xml_path.exists():
-        return []
-
+def parse_junit(xml_path: Path) -> tuple[list[str], bool]:
+    """提取失败用例。缺报告、未执行或计数矛盾时不能把空失败列表当成全部通过。"""
     try:
-        tree = ET.parse(xml_path)
-    except ET.ParseError as e:
-        # LOW-6: junit.xml 格式损坏时按"无失败用例"处理，不让 CI 脚本裸崩。
-        print(f"[extras_health] junit.xml 解析失败，视为无失败用例: {e}", file=sys.stderr)
-        return []
-    root = tree.getroot()
-    failures: list[str] = []
-    seen: set[str] = set()
+        root = ET.parse(xml_path).getroot()
+        if root.tag not in {"testsuites", "testsuite"}:
+            raise ValueError("缺少 testsuite(s) 根元素")
+        for suite in root.iter():
+            if suite.tag not in {"testsuites", "testsuite"}:
+                continue
+            cases = list(suite.iter("testcase"))
+            counts = {"tests": len(cases)}
+            for tag, attr in (("failure", "failures"), ("error", "errors"), ("skipped", "skipped")):
+                counts[attr] = sum(tc.find(tag) is not None for tc in cases)
+            for attr, expected in counts.items():
+                if attr in suite.attrib and int(suite.attrib[attr]) != expected:
+                    raise ValueError(f"{attr} 计数与用例不符")
 
-    # junit 顶层可能是 <testsuite> 或两个 <testsuite> 包在 <testsuites>
-    suites = root.iter("testcase")
-    for tc in suites:
-        failed = tc.find("failure") is not None or tc.find("error") is not None
-        if not failed:
-            continue
-        classname = tc.get("classname", "")
-        name = tc.get("name", "")
-        nodeid = f"{classname}::{name}"
-        if nodeid not in seen:
-            seen.add(nodeid)
-            failures.append(nodeid)
-    return failures
+        executed = 0
+        failures = []
+        for tc in root.iter("testcase"):
+            name = tc.get("name", "").strip()
+            if not name:
+                raise ValueError("用例缺少名称")
+            failed = tc.find("failure") is not None or tc.find("error") is not None
+            if tc.find("skipped") is not None:
+                if failed:
+                    raise ValueError("跳过的用例同时报告失败")
+                continue
+            executed += 1
+            if failed:
+                failures.append(f"{tc.get('classname', '')}::{name}")
+        if not executed:
+            raise ValueError("没有实际执行的用例")
+        return list(dict.fromkeys(failures)), True
+    except (ET.ParseError, ValueError, OSError, LookupError) as e:
+        print(f"[extras_health] junit.xml 无效，本轮不能用于连续判定: {e}", file=sys.stderr)
+        return [], False
+
+
+def _valid_sample(sample: dict) -> bool:
+    """单次断言失败仍为有效观测。pytest 失败却没有失败记录等情况无法证明运行完整。"""
+    outcome = "failure" if sample["failures"] else "success"
+    return (
+        sample["coverage_valid"] and sample["junit_valid"] and sample["pytest_outcome"] == outcome
+    )
+
+
+def _check_percentages(values: object) -> None:
+    if not isinstance(values, dict) or not values or not values.keys() <= set(MODULES):
+        raise ValueError("未知的模块或缺少覆盖率数据")
+    for value in values.values():
+        if value is not None and (type(value) not in (int, float) or not 0 <= value <= 100):
+            raise ValueError("覆盖率应为空或 0 到 100 的数字")
+
+
+def _validate_snapshot(sample: dict) -> None:
+    _check_percentages(sample.get("modules"))
+    failures = sample.get("failures")
+    if not isinstance(failures, list) or any(not isinstance(f, str) or not f for f in failures):
+        raise ValueError("failures 必须是用例名列表")
+    if "schema_version" not in sample:
+        # 旧快照保留供展示，不能作为新规则的有效观测。
+        if sample.keys() - {"modules", "branch", "failures", "timestamp"}:
+            raise ValueError("缺少 schema_version")
+        if "branch" in sample:
+            _check_percentages(sample["branch"])
+        return
+    if sample["schema_version"] != 2 or set(sample["modules"]) != set(MODULES):
+        raise ValueError("未知的快照版本或模块集合不全")
+    _check_percentages(sample.get("branch"))
+    timestamp = sample.get("timestamp")
+    if not isinstance(timestamp, str) or datetime.fromisoformat(timestamp).tzinfo is None:
+        raise ValueError("缺少带时区的快照时间")
+    if sample.get("decision") not in ("ok", "warning", "critical", "recovered"):
+        raise ValueError("无效的 decision")
+    if "pytest_outcome" not in sample or sample["pytest_outcome"] not in (
+        "success",
+        "failure",
+        None,
+    ):
+        raise ValueError("无效的 pytest_outcome")
+    if "run_id" not in sample or (
+        sample["run_id"] is not None and not _is_run_id(sample["run_id"])
+    ):
+        raise ValueError("无效的 run_id")
+    if any(type(sample.get(k)) is not bool for k in ("valid", "junit_valid", "coverage_valid")):
+        raise ValueError("缺少有效性标记")
+    complete = all(sample["modules"][m] is not None for m in JUDGED_MODULES)
+    if sample["coverage_valid"] != complete or sample["valid"] != _valid_sample(sample):
+        raise ValueError("有效性标记与采样数据矛盾")
+    alerts = sample.get("active_alerts")
+    if not isinstance(alerts, list) or (alerts and not sample["valid"]):
+        raise ValueError("无效的 active_alerts")
+    for alert in alerts:
+        if not isinstance(alert, dict) or alert.get("rule") not in ("R2", "R3"):
+            raise ValueError("无效的连续告警规则")
+        targets = JUDGED_MODULES if alert["rule"] == "R2" else failures
+        if (
+            alert.get("target") not in targets
+            or type(alert.get("streak")) is not int
+            or alert["streak"] < 1
+        ):
+            raise ValueError("无效的连续告警对象或次数")
+
+
+def _is_run_id(value: object) -> bool:
+    return isinstance(value, str) and bool(re.fullmatch(r"[1-9][0-9]*", value))
+
+
+def fresh_run(history: list[dict], run_id: str) -> bool:
+    """重跑沿用 GitHub run_id，只接受严格更新的运行。"""
+    if not _is_run_id(run_id):
+        raise ValueError("run_id 须为正整数字符串")
+    return all(not row.get("run_id") or int(row["run_id"]) < int(run_id) for row in history)
 
 
 def load_history(history_path: Path) -> list[dict]:
-    """加载历史快照列表（按时间升序）。缺失或损坏时返回空列表。"""
-    if not history_path.exists():
-        return []
-    try:
-        data = json.loads(history_path.read_text(encoding="utf-8"))
-        if isinstance(data, list):
-            return data
-    except (json.JSONDecodeError, OSError):
-        pass
-    return []
+    """仅明确的空列表允许从头累积。读取或格式错误必须在生成任何产物前中止。"""
+    data = json.loads(history_path.read_text(encoding="utf-8"))
+    if not isinstance(data, list) or any(not isinstance(row, dict) for row in data):
+        raise ValueError("history.json 必须是快照数组")
+    last_id = 0
+    previous = {}
+    for index, sample in enumerate(data):
+        try:
+            _validate_snapshot(sample)
+        except ValueError as exc:
+            raise ValueError(f"history.json 第 {index + 1} 条无效，{exc}") from exc
+        current = {}
+        for alert in sample.get("active_alerts", []):
+            key = (alert["rule"], alert["target"])
+            if key in current or alert["streak"] != previous.get(key, 0) + 1:
+                raise ValueError(f"history.json 第 {index + 1} 条告警计数不连续")
+            current[key] = alert["streak"]
+        previous = current
+        run_id = sample.get("run_id")
+        if run_id is not None:
+            if int(run_id) <= last_id:
+                raise ValueError(f"history.json 含重复或乱序的 run_id {run_id}")
+            last_id = int(run_id)
+    return data
 
 
 # ── 判定层 ────────────────────────────────────────────────────────────────
@@ -246,16 +344,30 @@ class Decision:
 
 
 def evaluate(
-    modules: dict[str, dict], failures: list[str], history: list[dict], cfg: dict
+    modules: dict[str, dict],
+    failures: list[str],
+    history: list[dict],
+    cfg: dict,
+    *,
+    run_id: str | None = None,
+    pytest_outcome: str | None = None,
+    junit_valid: bool = False,
 ) -> Decision:
     """核心判定：输入本次模块覆盖率、失败用例、历史快照，输出 Decision。"""
     ts = datetime.now(timezone.utc).isoformat()
     snapshot = {
+        "schema_version": 2,
+        "run_id": run_id,
         "timestamp": ts,
         "modules": {m: modules[m]["line_pct"] for m in MODULES},
         "branch": {m: modules[m]["branch_pct"] for m in MODULES},
         "failures": failures,
+        "pytest_outcome": pytest_outcome,
+        "coverage_valid": all(modules[m]["line_pct"] is not None for m in JUDGED_MODULES),
+        "junit_valid": junit_valid,
+        "active_alerts": [],
     }
+    snapshot["valid"] = _valid_sample(snapshot)
 
     warnings: list[dict] = []
     criticals: list[dict] = []
@@ -290,74 +402,59 @@ def evaluate(
                 }
             )
 
-    # R2：连续 N 个快照周环比降幅 >= drop_pp（判定集内）
-    recent = [h for h in history if h.get("modules")][-(cfg["n_drop"]) :]
-    for m in JUDGED_MODULES:
-        seq = [h["modules"].get(m) for h in recent]
-        if None in seq:
-            continue
-        consecutive = 0
-        ok = True
-        for i in range(1, len(seq)):
-            if (
-                seq[i] is not None
-                and seq[i - 1] is not None
-                and (seq[i - 1] - seq[i]) >= cfg["drop_pp"]
-            ):
-                consecutive += 1
-            else:
-                ok = False
-                break
-        if ok and len(seq) >= cfg["n_drop"] and consecutive >= cfg["n_drop"] - 1:
+    # 连续窗口包含当次。任何无效或旧格式的采样均中断窗口，不能跳过再拼接。
+    def window(size: int) -> list[dict]:
+        tail = [*history[-size:], snapshot][-size:]
+        return tail if len(tail) == size and all(s.get("valid") for s in tail) else []
+
+    drops = window(cfg["n_drop"])
+    if drops:
+        for module in JUDGED_MODULES:
+            seq = [sample["modules"][module] for sample in drops]
+            if all(round(a - b, 2) >= cfg["drop_pp"] for a, b in pairwise(seq)):
+                warnings.append(
+                    {
+                        "rule": "R2",
+                        "module": module,
+                        "seq": seq,
+                        "msg": f"{module} 连续 {len(seq)} 个快照下降（{seq}），累计降 {round(seq[0] - seq[-1], 2)}pp",
+                    }
+                )
+
+    failed = window(cfg["k_fail"])
+    if failed:
+        common = set.intersection(*(set(s["failures"]) for s in failed))
+        for nodeid in sorted(common):
             warnings.append(
                 {
-                    "rule": "R2",
-                    "module": m,
-                    "seq": seq,
-                    "msg": f"{m} 连续 {len(seq)} 个快照下降（{seq}），累计降 {round(seq[0] - seq[-1], 2)}pp",
+                    "rule": "R3",
+                    "module": nodeid.split("::")[0],
+                    "nodeid": nodeid,
+                    "msg": f"用例 {nodeid} 连续 {cfg['k_fail']} 次运行失败",
                 }
             )
 
-    # R3：同一用例在最近 K 个快照中持续失败
-    fail_hist = [set(h.get("failures", [])) for h in history[-cfg["k_fail"] :]]
-    if len(fail_hist) >= cfg["k_fail"]:
-        for nodeid in set().union(*fail_hist):
-            if all(nodeid in s for s in fail_hist):
-                warnings.append(
-                    {
-                        "rule": "R3",
-                        "module": nodeid.split("::")[0],
-                        "nodeid": nodeid,
-                        "msg": f"用例 {nodeid} 连续 {cfg['k_fail']} 次运行失败",
-                    }
-                )
-
-    # R4（未修复持续）：历史中最近一次 warning 触发的模块，再持续 M 快照仍劣化
-    if history:
-        last_warn = next(
-            (h for h in reversed(history) if h.get("decision") in ("warning", "critical")), None
-        )
-        if last_warn is not None:
-            lag = len(history) - history.index(last_warn) - 1
-            if lag >= cfg["m_unfixed"]:
-                criticals.append(
-                    {
-                        "rule": "R4",
-                        "module": "aggregate",
-                        "lag": lag,
-                        "msg": f"劣化自上次告警已持续 {lag} 个快照未修复（阈值 {cfg['m_unfixed']}）",
-                    }
-                )
-
-    # 决策与动作
-    no_fail = len(failures) == 0
-    # 判定集内的达标口径（与 R1/R4 同一集合，保证「能加锁」与「能解锁」对称：
-    # 若 R5 仍按全集判，portrait 的降级口径会让锁一旦写上就永远解不掉，自愈失效）。
-    all_above_recover = (
-        all(p is not None and p >= cfg["recover_line"] for p in present.values())
-        if present
-        else False
-    )
+    # R4 持续升级：只延续上轮仍然活跃的同一条告警，不同模块、用例或 R1 不能拼接。
+    previous = history[-1].get("active_alerts", []) if history else []
+    streaks = {(a["rule"], a["target"]): a["streak"] for a in previous}
+    for warning in warnings:
+        rule = warning["rule"]
+        if rule not in ("R2", "R3"):
+            continue
+        target = warning.get("nodeid", warning["module"])
+        lag = streaks.get((rule, target), 0)
+        snapshot["active_alerts"].append({"rule": rule, "target": target, "streak": lag + 1})
+        if lag >= cfg["m_unfixed"]:
+            criticals.append(
+                {
+                    "rule": "R4",
+                    "source_rule": rule,
+                    "module": warning["module"],
+                    "target": target,
+                    "lag": lag,
+                    "msg": f"{target} 触发 {rule} 后又持续 {lag} 个快照，达到临界条件",
+                }
+            )
 
     decision = "ok"
     actions: dict = {
@@ -374,26 +471,21 @@ def evaluate(
     elif warnings:
         decision = "warning"
         actions["create_issue"] = True
-    elif all_above_recover and no_fail and len(history) >= cfg["recover_clean"]:
-        # R5 恢复：最近 recover_clean 个快照的判定集模块均达标且无失败
-        tail = history[-cfg["recover_clean"] :]
-        tail_ok = (
-            all(
-                all(
-                    p is not None and p >= cfg["recover_line"]
-                    for m, p in h.get("modules", {}).items()
-                    if m in JUDGED_MODULES
-                )
-                and len(h.get("failures", [])) == 0
-                for h in tail
-            )
-            if tail
-            else False
-        )
-        if tail_ok:
+    else:
+        # R5 只统计告警结束后的健康样本。即使覆盖率仍高于 70%，R2 也可能已触发临界。
+        clean = window(cfg["recover_clean"])
+        if clean and all(
+            s["pytest_outcome"] == "success"
+            and s.get("decision") not in ("warning", "critical")
+            and not s["failures"]
+            and all(s["modules"][m] >= cfg["recover_line"] for m in JUDGED_MODULES)
+            for s in clean
+        ):
             decision = "recovered"
             actions["clear_lock"] = True
             actions["close_issue"] = True
+
+    snapshot["decision"] = decision
 
     issue_text = _render_issue(decision, warnings, criticals, snapshot)
     return Decision(
@@ -414,6 +506,8 @@ def _render_issue(
     emoji = {"ok": "✅", "warning": "⚠️", "critical": "🚨", "recovered": "🟢"}.get(decision, "•")
     lines = [f"## {emoji} 可选模块健康度 — {decision.upper()}", ""]
     lines.append(f"快照时间（UTC）：{snapshot['timestamp']}")
+    if not snapshot["valid"]:
+        lines.append("本次采样不完整或报告与测试状态不符，已中断连续判定。")
     lines.append("")
     lines.append("### 各模块 line 覆盖率")
     for m in MODULES:
@@ -476,6 +570,8 @@ def write_outputs(out_dir: Path, decision: Decision, history: list[dict]) -> Non
         json.dumps(
             {
                 "decision": decision.decision,
+                "run_id": decision.snapshot["run_id"],
+                "valid": decision.snapshot["valid"],
                 "level": decision.level,
                 "actions": decision.actions,
                 "warnings": decision.warnings,
@@ -504,10 +600,26 @@ def main(argv: list[str] | None = None) -> int:
         "--history", required=False, type=Path, help="历史 history.json 路径（可选）"
     )
     parser.add_argument("--out-dir", required=True, type=Path, help="输出目录")
+    parser.add_argument("--run-id", help="GitHub Actions 运行编号")
+    parser.add_argument(
+        "--pytest-outcome", choices=("success", "failure"), help="pytest 步骤的 outcome"
+    )
     parser.add_argument(
         "--config", required=False, type=Path, help="阈值配置 JSON（可选，覆盖默认）"
     )
-    args = parser.parse_args(argv)
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit as exc:
+        # argparse 默认的用法错误码 2 在本工作流专指 critical。
+        return 1 if exc.code else 0
+
+    try:
+        history = load_history(args.history) if args.history else []
+        if args.run_id is not None and not fresh_run(history, args.run_id):
+            raise ValueError(f"run_id 重复或过旧，拒绝追加 {args.run_id}")
+    except (OSError, ValueError) as exc:
+        print(f"[extras_health] history.json 校验失败，未追加本次快照: {exc}", file=sys.stderr)
+        return 1
 
     cfg = dict(DEFAULT_CONFIG)
     if args.config and args.config.exists():
@@ -519,13 +631,21 @@ def main(argv: list[str] | None = None) -> int:
             print(f"[extras_health] --config 解析失败，使用内置默认阈值: {e}", file=sys.stderr)
 
     modules = parse_coverage(args.coverage)
-    failures = parse_junit(args.junit) if args.junit else []
-    history = load_history(args.history) if args.history else []
-    decision = evaluate(modules, failures, history, cfg)
+    failures, junit_valid = parse_junit(args.junit) if args.junit else ([], False)
+    decision = evaluate(
+        modules,
+        failures,
+        history,
+        cfg,
+        run_id=args.run_id,
+        pytest_outcome=args.pytest_outcome,
+        junit_valid=junit_valid,
+    )
     write_outputs(args.out_dir, decision, history)
 
     print(
         f"[extras_health] decision={decision.decision} "
+        f"valid={decision.snapshot['valid']} "
         f"warn={len(decision.warnings)} crit={len(decision.criticals)} "
         f"actions={decision.actions}"
     )

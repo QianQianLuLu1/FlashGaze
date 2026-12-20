@@ -121,9 +121,13 @@ def test_contract_tracks_parser_codes_image_and_documented_environment(
 ) -> None:
     monkeypatch.setenv(defaults.ENV_API_KEY, "secret-key")
     monkeypatch.setenv(defaults.ENV_MODEL, "private-model")
+    monkeypatch.setenv(defaults.ENV_MCP_ALLOWED_ROOTS, "private-root")
     text = json.dumps(build_contract(), allow_nan=False)
     assert "secret-key" not in text and "private-model" not in text
+    assert "private-root" not in text
     data = json.loads(text)
+    for name in ("score_images", "export_selected_images"):
+        assert data["mcp"]["tools"][name]["allowed_roots"] == defaults.ENV_MCP_ALLOWED_ROOTS
     assert data["version"] == __version__
     assert data["exit_codes"] == {e.name: int(e) for e in ExitCode}
     assert data["manifest_columns"] == list(MANIFEST_COLUMNS)

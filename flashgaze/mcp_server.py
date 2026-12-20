@@ -144,6 +144,17 @@ def _error(
     )
 
 
+def _render_failure(report: dict[str, Any]) -> str:
+    """预检与实际调用复用同一份失败诊断及单行错误格式。"""
+    return _error(
+        report["code"],
+        report["message"],
+        summary=report["summary"],
+        details=report["details"],
+        status=report["status"],
+    )
+
+
 def _success(
     summary: dict[str, Any],
     images: list[dict[str, Any]] | None = None,
@@ -201,8 +212,8 @@ def _filter_image_files(paths: list[str]) -> tuple[list[str], list[str]]:
 def _allowed_scan_roots() -> list[Path]:
     """H-12：读取允许扫描根（逗号分隔），未配置时回退为进程启动目录。
 
-    上传/单图评分只允许读取允许根内的图片，防止 MCP 调用方把磁盘上任意
-    路径的图片（文档、截图、私密照片）读取解码后送往外发 VLM 端点。
+    目录评分、导出、上传与单图评分以及恢复清单共用此边界。
+    清理工作空间可单独指定，预检会提示恢复范围。
     """
     raw = os.environ.get(ENV_MCP_ALLOWED_ROOTS, "")
     roots: list[Path] = []
@@ -215,6 +226,20 @@ def _allowed_scan_roots() -> list[Path]:
             roots.append(root)
     # 未配置时的兜底边界：把服务器启动目录当作默认 workspace（fail-closed）
     return roots or [Path.cwd()]
+
+
+def _directory_source(directory: str) -> Path | dict[str, Any]:
+    """先校验允许根，再检查目录存在性。扫描与导出都使用校验后的绝对路径。"""
+    try:
+        source = Path(directory).resolve()
+        if is_within_any(source, _allowed_scan_roots()):
+            if not source.is_dir():
+                return failure(ExitCode.NO_IMAGES, "目录不存在", "no_images")
+            return source
+    except (OSError, RuntimeError, ValueError):
+        # 无法解析时拒绝调用，响应中不回显路径、根列表或异常文本。
+        return failure(ExitCode.PARAM_ERROR, f"无法校验源目录，请检查 {ENV_MCP_ALLOWED_ROOTS}")
+    return failure(ExitCode.PARAM_ERROR, f"请提供 {ENV_MCP_ALLOWED_ROOTS} 允许根内的源目录")
 
 
 def _reject_outside_roots(paths: list[str], roots: list[Path]) -> tuple[list[str], list[str]]:
@@ -324,7 +349,7 @@ def score_images(
     """对目录下的图片进行批量评分（递归子目录），返回 JSON 格式的评分报告。
 
     Args:
-        directory: 图片所在目录的绝对路径
+        directory: 图片所在目录，须位于 FLASHGAZE_MCP_ALLOWED_ROOTS 允许根内，默认根为服务器工作目录
         top: 选取前 N 张高分图（默认 30）
         threshold: 分数阈值，设置后忽略 top（如 75.0 表示 >=75 分入选）
         no_vlm: 是否禁用 VLM 仅用 CV 评分（默认 False，有 API Key 时启用 VLM）
@@ -345,8 +370,10 @@ def score_images(
     if top is not None and top < 1:
         return _error(int(ExitCode.PARAM_ERROR), "top 必须 >= 1，禁止传 0（会清空整个工作空间）")
 
-    if not Path(directory).is_dir():
-        return _error(int(ExitCode.NO_IMAGES), f"目录不存在: {directory}")
+    source = _directory_source(directory)
+    if not isinstance(source, Path):
+        return _render_failure(source)
+    directory = str(source)
 
     # 先构建 config 以解析导出副本目录（C-01），扫描阶段排除导出目录与 EXIF
     # 备份目录，避免把 ./精选 副本或 .flashgaze_backup 备份图重新评分、污染统计
@@ -501,7 +528,7 @@ def export_selected_images(
     """评分后自动将高分图复制或移动到目标目录（同名文件自动追加序号后缀）。
 
     Args:
-        directory: 源图片目录路径
+        directory: 源图片目录，须位于 FLASHGAZE_MCP_ALLOWED_ROOTS 允许根内，默认根为服务器工作目录
         top: 选取前 N 张（默认 30）
         threshold: 分数阈值（替代 top）
         no_vlm: 是否禁用 VLM（默认 False）
@@ -526,8 +553,10 @@ def export_selected_images(
         code=5（与 CLI 退出码 5 同义），summary 含 export_failed 计数，
         details.failures 给出逐项 {file, path, error} 明细。
     """
-    if not Path(directory).is_dir():
-        return _error(int(ExitCode.NO_IMAGES), f"目录不存在: {directory}")
+    source = _directory_source(directory)
+    if not isinstance(source, Path):
+        return _render_failure(source)
+    directory = str(source)
 
     try:
         dest = _export_destination(directory, dest_dir)
@@ -565,13 +594,13 @@ def export_selected_images(
     if err := _validate_vlm(config):
         return err
 
-    source: dict[str, str] = {}
+    source_info: dict[str, str] = {}
     try:
         if scored is None:
             scored, _, _ = score_prepared(batch)
         else:
             scored, origin = _resolve_scored(images, scored, config, trust_scored=trust_scored)
-            source["scored_source"] = origin
+            source_info["scored_source"] = origin
     except Exception as e:  # noqa: BLE001 — 工具入口兜底：任何异常收敛为错误响应，不向 MCP 框架裸抛
         return _error(int(ExitCode.IMAGE_ERROR), f"评分过程异常: {e}")
 
@@ -603,7 +632,7 @@ def export_selected_images(
                 "selected": len(selected),
                 "exported": exported_count,
                 "export_failed": len(exporter.last_failures),
-                **source,
+                **source_info,
             },
             details={
                 "dest_dir": str(dest),
@@ -619,7 +648,7 @@ def export_selected_images(
             "exported": exported_count,
             # 零失败也显式给 0（不是缺失）：Agent 可对两个 status 统一读取同一键
             "export_failed": 0,
-            **source,
+            **source_info,
         },
         details={
             "dest_dir": str(dest),
@@ -1038,13 +1067,15 @@ def _check_scoring(tool: str, args: dict[str, Any]) -> dict[str, Any]:
             options.top is not None and options.top < 1
         ):
             return failure(ExitCode.PARAM_ERROR, "top 必须 >= 1")
-        directory = (
-            str(Path(args["workspace"]).resolve())
-            if tool == "cleanup_workspace_images"
-            else args["directory"]
-        )
-        if not Path(directory).is_dir():
-            return failure(ExitCode.NO_IMAGES, "目录不存在", "no_images")
+        if tool == "cleanup_workspace_images":
+            directory = str(Path(args["workspace"]).resolve())
+            if not Path(directory).is_dir():
+                return failure(ExitCode.NO_IMAGES, "目录不存在", "no_images")
+        else:
+            source = _directory_source(args["directory"])
+            if not isinstance(source, Path):
+                return source
+            directory = str(source)
         config = _config_from(directory, options)
         if tool == "export_selected_images":
             try:
@@ -1124,13 +1155,7 @@ def check_invocation(tool: str, arguments: dict[str, Any]) -> str:
     except Exception:  # noqa: BLE001 — 不回显可能携带原始参数与敏感配置的异常文本
         report = failure(ExitCode.INTERNAL_ERROR, "预检失败", "internal_error")
     if report["code"] != ExitCode.SUCCESS:
-        return _error(
-            report["code"],
-            report["message"],
-            summary=report["summary"],
-            details=report["details"],
-            status=report["status"],
-        )
+        return _render_failure(report)
     return _success(report["summary"], details=report["details"])
 
 

@@ -32,6 +32,7 @@ from flashgaze.core.cleanup import (
     restore_from_manifest,
     run_cleanup,
 )
+from flashgaze.defaults import ENV_MCP_ALLOWED_ROOTS
 from flashgaze.models.schemas import Config, ImageScore
 from flashgaze.utils.image_io import iter_images
 from tests.factories import make_score
@@ -581,6 +582,7 @@ def test_score_images_passes_exclude_dirs(tmp_path: Path, monkeypatch: pytest.Mo
 
     ws = tmp_path / "ws"
     ws.mkdir()
+    monkeypatch.setenv(ENV_MCP_ALLOWED_ROOTS, str(ws))
     mcp.score_images(str(ws), no_vlm=True, workers=1)
 
     assert "args" in calls, "iter_images 应被 score_images 调用"
@@ -612,6 +614,7 @@ def test_export_selected_images_passes_exclude_dirs(
     # export_selected_images 在调用 iter_images 前即返回参数错误。
     dest = ws / "exported"
     dest.mkdir()
+    monkeypatch.setenv(ENV_MCP_ALLOWED_ROOTS, str(ws))
     mcp.export_selected_images(str(ws), no_vlm=True, workers=1, dest_dir=str(dest))
 
     assert "args" in calls, "iter_images 应被 export_selected_images 调用"

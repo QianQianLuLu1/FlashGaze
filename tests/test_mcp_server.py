@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -19,12 +20,14 @@ import pytest
 
 pytest.importorskip("mcp")
 
+from flashgaze.defaults import ENV_MCP_ALLOWED_ROOTS
 from flashgaze.mcp_server import (
     _config_from,
     _error,
     _filter_image_files,
     _is_within_directory,
     _success,
+    check_invocation,
     cleanup_workspace_images,
     export_selected_images,
     score_images,
@@ -205,12 +208,102 @@ class TestIsWithinDirectory:
 # ── score_images ───────────────────────────────────────
 
 
+@pytest.mark.parametrize("case", ["sibling", "missing", "cwd", "link", "resolve_error"])
+def test_directory_roots_reject_before_scan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """两个目录工具与预检在扫描前拒绝越界，复用分数和移动选项也不例外。"""
+    root = tmp_path / "private-root"
+    outside = tmp_path / "private-root-other"
+    root.mkdir()
+    outside.mkdir()
+    image = outside / "a.jpg"
+    image.touch()
+    monkeypatch.setenv(ENV_MCP_ALLOWED_ROOTS, str(root))
+    directory = outside
+    if case == "missing":
+        directory = outside / "missing"
+    elif case == "cwd":
+        monkeypatch.delenv(ENV_MCP_ALLOWED_ROOTS)
+        monkeypatch.chdir(root)
+        directory = Path("..") / outside.name
+    elif case == "link":
+        directory = root / "alias"
+        if os.name == "nt":
+            from tests.test_image_io import _make_junction
+
+            _make_junction(outside, directory)
+        else:
+            directory.symlink_to(outside, target_is_directory=True)
+    elif case == "resolve_error":
+        monkeypatch.setattr(
+            "flashgaze.mcp_server._allowed_scan_roots", mock.Mock(side_effect=OSError("secret"))
+        )
+
+    score = make_score(file=image.name, path=image)
+    args = {"directory": str(directory), "no_vlm": True}
+    with (
+        mock.patch("flashgaze.mcp_server._config_from", side_effect=AssertionError) as config,
+        mock.patch("flashgaze.mcp_server.prepare") as scan,
+        mock.patch("flashgaze.mcp_server._resolve_scored") as resolve,
+        mock.patch("flashgaze.mcp_server.score_prepared") as evaluate,
+        mock.patch("flashgaze.mcp_server.Exporter.export_images") as export,
+    ):
+        responses = [
+            score_images(str(directory), no_vlm=True),
+            check_invocation("score_images", args),
+            export_selected_images(
+                str(directory), no_vlm=True, scored=[score], trust_scored=True, move=True
+            ),
+            check_invocation(
+                "export_selected_images",
+                {**args, "move": True, "trust_scored": True, "scored": [asdict(score)]},
+            ),
+        ]
+        for operation in (config, scan, resolve, evaluate, export):
+            operation.assert_not_called()
+    for raw in responses:
+        data = json.loads(raw)
+        assert set(data) == {"status", "code", "message", "summary", "images", "details"}
+        assert data["code"] == 1 and data["status"] == "error"
+        assert data["details"]["kind"] == "invalid_arguments"
+        assert ENV_MCP_ALLOWED_ROOTS in data["message"]
+        assert root.name not in raw and "secret" not in raw
+    assert list(outside.iterdir()) == [image]
+
+
+@pytest.mark.parametrize("default_root", [True, False])
+def test_directory_roots_allow_relative_subdirectory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, default_root: bool
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    if default_root:
+        monkeypatch.delenv(ENV_MCP_ALLOWED_ROOTS)
+    else:
+        monkeypatch.setenv(ENV_MCP_ALLOWED_ROOTS, "first, second")
+    directory = Path("second") / "photos"
+    directory.mkdir(parents=True)
+    (directory / "a.jpg").touch()
+    args = {"directory": str(directory), "no_vlm": True}
+    with mock.patch("flashgaze.mcp_server.score_prepared", return_value=([], 0, {})) as score:
+        for tool in (score_images, export_selected_images):
+            check = json.loads(check_invocation(tool.__name__, args))
+            assert check["code"] == 0 and check["summary"]["total"] == 1
+            tool(str(directory), no_vlm=True)
+            batch = score.call_args.args[0]
+            assert batch.workspace == directory.resolve()
+            assert batch.config.directory == str(directory.resolve())
+            score.reset_mock()
+
+
 class TestScoreImages:
-    def test_directory_not_exist(self) -> None:
-        raw = score_images("/nonexistent/path/xyz")
+    def test_directory_not_exist(self, tmp_path: Path) -> None:
+        directory = str(tmp_path / "missing")
+        raw = score_images(directory)
         data = json.loads(raw)
         assert data["status"] == "error"
         assert data["code"] == 3
+        assert json.loads(check_invocation("score_images", {"directory": directory}))["code"] == 3
 
     def test_empty_directory(self, tmp_path: Path) -> None:
         raw = score_images(str(tmp_path))
@@ -287,8 +380,6 @@ class TestExportSelectedImages:
             make_score(file="../forged.jpg", path=p, score=n, selected=n == 10)
             for p, n in zip(files, [10, 80, 90, 95, 100], strict=True)
         ]
-        from flashgaze.mcp_server import check_invocation
-
         check = check_invocation(
             "export_selected_images", {"directory": str(ws), "dest_dir": "picks", "no_vlm": True}
         )
@@ -337,10 +428,13 @@ class TestExportSelectedImages:
         assert json.loads(raw)["code"] == 4
         assert not (tmp_path / "精选").exists()
 
-    def test_directory_not_exist(self) -> None:
-        raw = export_selected_images("/nonexistent/xyz")
+    def test_directory_not_exist(self, tmp_path: Path) -> None:
+        directory = str(tmp_path / "missing")
+        raw = export_selected_images(directory)
         data = json.loads(raw)
         assert data["code"] == 3
+        check = check_invocation("export_selected_images", {"directory": directory})
+        assert json.loads(check)["code"] == 3
 
     def test_export_success(self, tmp_path: Path, sharp_img: str) -> None:
         import shutil
@@ -990,13 +1084,10 @@ class TestCheckInvocation:
             ("score_uploaded_images", {"image_paths": []}),
             ("score_single_image", {"image_path": "../secret"}),
             ("cleanup_workspace_images", {"workspace": "x", "top": 0}),
-            ("export_selected_images", {"directory": ".", "dest_dir": "../secret"}),
             ("restore_workspace_images", {"manifest": "secret"}),
         ],
     )
     def test_invalid_arguments(self, tool: str, arguments: dict[str, Any]) -> None:
-        from flashgaze.mcp_server import check_invocation
-
         raw = check_invocation(tool, arguments)
         result = json.loads(raw)
         assert result["code"] == 1 and result["status"] == "error"
@@ -1004,9 +1095,16 @@ class TestCheckInvocation:
         assert result["details"]["retryable"] is False and result["details"]["next_action"]
         assert "secret" not in raw
 
-    def test_preflight_never_scores_or_writes(self, tmp_path: Path) -> None:
-        from flashgaze.mcp_server import check_invocation
+    def test_export_preflight_checks_destination_inside_allowed_source(
+        self, tmp_path: Path
+    ) -> None:
+        args = {"directory": str(tmp_path), "dest_dir": "../secret"}
+        raw = check_invocation("export_selected_images", args)
+        result = json.loads(raw)
+        assert result["code"] == 1 and "dest_dir" in result["message"]
+        assert "secret" not in raw
 
+    def test_preflight_never_scores_or_writes(self, tmp_path: Path) -> None:
         image = tmp_path / "a.jpg"
         image.write_bytes(b"NOT AN IMAGE")
         manifest = tmp_path / ".flashgaze_deleted_x.jsonl"
@@ -1038,8 +1136,6 @@ class TestCheckInvocation:
     def test_missing_key_matches_runtime(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from flashgaze.mcp_server import check_invocation
-
         monkeypatch.delenv("FLASHGAZE_API_KEY", raising=False)
         monkeypatch.delenv("FLASHGAZE_CONFIG_FILE", raising=False)
         (tmp_path / "a.jpg").touch()
@@ -1055,9 +1151,6 @@ class TestCheckInvocation:
     def test_cleanup_warns_when_restore_is_out_of_scope(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from flashgaze.defaults import ENV_MCP_ALLOWED_ROOTS
-        from flashgaze.mcp_server import check_invocation
-
         (tmp_path / "a.jpg").touch()
         monkeypatch.setenv(ENV_MCP_ALLOWED_ROOTS, str(tmp_path / "other"))
         args = {"workspace": str(tmp_path), "no_vlm": True}
@@ -1066,8 +1159,6 @@ class TestCheckInvocation:
         assert ENV_MCP_ALLOWED_ROOTS in result["details"]["warnings"]
 
     def test_cleanup_preconditions(self, tmp_path: Path) -> None:
-        from flashgaze.mcp_server import check_invocation
-
         image = tmp_path / "a.jpg"
         image.touch()
         name = "cleanup_workspace_images"
@@ -1089,10 +1180,6 @@ class TestCheckInvocation:
     def test_trust_scored_does_not_bypass_key_check(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from dataclasses import asdict
-
-        from flashgaze.mcp_server import check_invocation
-
         monkeypatch.delenv("FLASHGAZE_API_KEY", raising=False)
         monkeypatch.delenv("FLASHGAZE_CONFIG_FILE", raising=False)
         image = tmp_path / "a.jpg"
@@ -1109,10 +1196,6 @@ class TestCheckInvocation:
             assert check["details"]["kind"] == actual["details"]["kind"] == "missing_api_key"
 
     def test_preflight_validates_trusted_score_range(self, tmp_path: Path) -> None:
-        from dataclasses import asdict
-
-        from flashgaze.mcp_server import check_invocation
-
         image = tmp_path / "a.jpg"
         image.touch()
         score = asdict(make_score(file=image.name, path=image, score=101))

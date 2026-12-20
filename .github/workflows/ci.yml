@@ -227,6 +227,9 @@ jobs:
       - name: Check formatting
         run: python -m ruff format --check .
 
+      - name: Test health alert and weekly report handling
+        run: node --test .github/scripts/extras-health.test.cjs
+
   # ── AGENTS.md 完整性检查（跨会话项目上下文守护）────────────────────
   # F3 fix：强制 AGENTS.md 存在且包含必要章节（1-9 节），作为 Qoder Agent
   # 每次会话开始时自动读取的跨会话项目上下文载体。与 lint/typecheck 并行、

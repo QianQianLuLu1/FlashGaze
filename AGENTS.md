@@ -25,6 +25,7 @@
 - **可选 CV 增强**：构图（实验性）/ BRISQUE 噪点 / 色彩丰富度 / 人像专项 / PHash 去重（全部默认关闭）
 - **三入口一致性**：CLI + MCP Server + Web GUI，配置优先级链统一
 - **调用契约与预检** 见架构 §2.7。CLI 用 `--contract`、`--check`，MCP 用 `flashgaze://contract`、`check_invocation` 和 `tools/list`。MCP 导出与清理都可复用 `scored`，默认不信任传入分数。
+- **MCP 目录边界** `score_images`、`export_selected_images` 和对应预检在扫描前校验 `FLASHGAZE_MCP_ALLOWED_ROOTS`，默认限服务工作目录。导出目标仍限源工作空间，清理沿用独立护栏。
 - **CLI 可恢复评分**通过 `score --task ID` 显式启用。每个任务串行逐图提交，续跑跳过已提交项，最后全量入选与去重。VLM 回执不确定时禁止自动重试（详见架构 §2.6）。
 - **清理安全护栏** 默认试运行，实际清理默认同卷移入 `.flashgaze_deleted/` 并写 JSONL 清单。保持工作空间边界、95% 比例护栏和强制删除的指纹确认。CLI `--no-recycle` 需要 `--force` 和指纹，MCP `recycle=False` 本身不额外要求 `force`，这两种直接删除都不可回滚。
 - **清理恢复** 复用 `restore_from_manifest`。CLI `flashgaze restore <清单>` 默认实际恢复，支持 `--dry-run` 和 `--json`。MCP `restore_workspace_images` 默认预览，清单须位于允许根内。
@@ -46,7 +47,7 @@
 | 3.7 | coverage 引擎钉版 | 不钉时 12 腿矩阵分裂两个引擎（7.17.0 起 requires-python ≥3.11）；平台不可达行用 skipif 明写，不加 pragma |
 | 3.8 | 静态门禁的平台盲区 | lint/typecheck 跑 ubuntu：`EXE001` 在 NTFS 恒不可见（`tools/*.py` 勿加 shebang）；mypy 按运行平台解析 typeshed，须 `--platform linux` 才看得见 CI 那一面。ruff/mypy/types-requests 已钉死单版本 |
 | 3.9 | 测试桩的原语选择 | 挂起用 `Event().wait(30/120)` 而非 `sleep(1e9)`（py3.10 Win/macOS 立即抛错）；验 workers 必钉 `os.cpu_count`；只读目标语义分平台、须互为反向 skipif；PTY 合流须 `raw_decode`；权重归一化用 `math.fsum` |
-| 3.10 | 排队好图被连带判死 | `future.running()` 进 call_queue 即为真 → 看门狗 deadline 从入队起算；真实池下非确定性。产品缺口已知未修，强断言由确定性假池用例钉住 |
+| 3.10 | 阶段 1 排队图片误超时 | `future.running()` 可能仅表示已入队。按空闲槽位顺序派发，收到子进程开工信号才计算单图时限。见 §4.17。 |
 | 3.11 | 人像依赖与全局状态 | 导入失败时 `quit()` 可能污染 CLI 输出或阻塞在关闭 stdin。导入成功会打开 Pillow 截断图开关，像素预算与截断解码应分开验证。 |
 | 3.12 | 脚本用退出码表达级别，调用方把非零当失败 | `tools/extras_health.py` 用 `rc=2` 表达 critical，`extras-health.yml` 的 `Evaluate health` 步骤未兜非零码 → 步骤红 → 写锁/建 Issue/关 Issue 三处（无 `if: always()`）整批 skipped ⇒ **R4 熔断被自己的退出码第二次掐断**。须逐值放行（只容忍 2），不可写成 `\|\| true` 或步级 `continue-on-error`（那会把真崩溃也吞掉） |
 | 3.13 | 模块级导入被 spawn worker 逐个重付 | worker 按 `module+qualname` 重导入 `hybrid_scorer` → 模块顶层导入 `deduplicator`/`portrait_engine`/`vlm_client` 等于给**每个 worker** 加一遍 imagededup/face_recognition/litellm 的 import，成本是「池代数 × worker 数」的乘法。只在装全 extras 的腿上存在（默认矩阵与开发机都看不见），实测让 extras macOS 腿 2091s 跑不完。判据用假包 + 落盘哨兵，不用计时；**「永不导入」也是绿**，须双向断言，且装配点构造必须保持无条件 |
@@ -78,6 +79,7 @@
 | 4.14 | §4.13 修复的二阶缺陷 | py3.10 三腿红 + 一条恒真的绿 | 根因见 §3.15。附带用只读 job 日志把 §4.13 的四条缺陷从「引用」升级为「实测」（`127600884450` 逐字命中完整链条，**内容冲突从未发生**）。契约 19→20 条；生产代码 / workflow / 阈值 / 矩阵一条未动；本轮两次翻车都记进 §3.15 |
 | 4.15 | CI #43–#46 | 路径、耗时和依赖缺失 | Windows 的 MCP 计时差异已定位。主矩阵曾跳过 XLSX，须核对两轮快照的执行记录。 |
 | 4.16 | CI #47–#48 | extras 超时和漏报 | MCP 评分曾因人像依赖导入而挂起。保留真实 stdio 90 秒时限，pytest 失败直接阻断 push / PR。 |
+| 4.17 | 规划核查 | MCP 目录、夜间历史与阶段 1 超时 | 预检和执行共用允许根校验。夜间历史发布并回读后再改锁和告警。排队不占用单图预算。 |
 
 > 完整细节 → [docs/agent-context/fixes.md](docs/agent-context/fixes.md)
 
@@ -142,6 +144,7 @@ tests/                      # 单元测试 + fixtures（e2e 默认排除）
 ├── test_portrait_import_guard.py    # 可选依赖 import 期 quit() 的子进程回归用例（见 §3.11）
 ├── test_worker_import_budget.py     # spawn worker 冷启动不得加载重可选依赖（假包+落盘哨兵，见 §3.13）
 ├── test_extras_health_rules.py      # R1-R5 判定契约，子进程真实调用 tools/extras_health.py 并断言退出码（见 §3.12）
+├── test_health_history.py           # 用临时 Git 远端核对夜间历史的发布、回读与并发冲突
 ├── test_governance_baseline.py     # CLI JSON/CSV/XLSX、清理预览、MCP 响应与签名
 ├── golden/                         # 六份只读快照，分流见 §7
 ├── golden_compare.py / test_golden_compare.py  # 字段比对与变异对照，见 §3.16
@@ -159,6 +162,8 @@ pyproject.toml              # 单一配置源（PEP 621）
 .coveragerc / .coveragerc-extras  # 覆盖率门禁
 .github/actions/setup-flashgaze/  # CI 装配 composite action（C1 单一真源）
 .github/workflows/          # CI/CD（ci / security / release / extras-health / benchmark / dup-advisory）
+.github/scripts/extras-health.cjs  # 固定看板周报和专用告警，Node 测试在同目录
+tools/ci/health_history.py   # gh-pages 夜间历史的读取、追加与回读校验
 tools/verify.py             # 本地完整门禁与 CI 主矩阵的测试入口
 tools/dup_report.py         # 重复冗余锚点计数（advisory，治理前后对比）
 docs/agent-context/         # 作用域文档（architecture / pitfalls / fixes / release）
@@ -187,7 +192,7 @@ docs/agent-context/         # 作用域文档（architecture / pitfalls / fixes 
 |---|---|---|---|
 | `test` | push/PR | ✅ | 3 OS × 4 Python，主门槛 80%。各腿运行快测和 MCP 签名，Python 3.12 三腿加装 `xlsx`，两轮核对六份快照。保留 `coverage-*` 与 `junit-*` 产物。 |
 | `typecheck` | push/PR | ✅ | mypy strict 全量（`files = flashgaze + tests + tools/bench`） |
-| `lint` | push/PR | ✅ | ruff check + format --check |
+| `lint` | push/PR | ✅ | ruff check、format --check 和夜间治理的 Node 测试 |
 | `agents-md-integrity` | push/PR | ✅ | `python -m tools.check_agents_md` 要求本文件第 1–9 节齐全且非空、四篇作用域文档存在。 |
 | `extras` | push/PR | ✅ | 与夜间共用 `.github/requirements-extras.txt` 并预检真实导入。pytest 失败或[覆盖率不达标](docs/extras-governance.md)均阻塞。保留 `junit-extras-*`、40 分钟预算及三条取证注释，见 §4.11。 |
 | `check-strict` | push/PR | ➡️ 前置 | 读 `.github/extras-strict.lock` sentinel，输出 `strict` 供 `extras` job 决定是否把总下限加严到 60 |
@@ -200,7 +205,7 @@ docs/agent-context/         # 作用域文档（architecture / pitfalls / fixes 
 
 五条包含实图评分的快照标记为 `golden_cv`，主矩阵的其余九腿及 `extras`、`extras-health` 排除这组。`golden` 另包含 MCP 签名。完整腿的 `junit.xml` 与 `junit-golden.xml` 分别记录首轮和独立复验。 夜间 `extras-health` 在 pytest 失败后继续采集，用于趋势和告警。
 
-> 另有独立 workflow `extras-health.yml`（定时 `collect` / `charts` / `weekly-report`），达到临界点时向仓库写 `.github/extras-strict.lock`，由上表 `check-strict` 消费。两点口径须记住：① `tools/extras_health.py` 用**退出码 2** 表达 critical，`Evaluate health` 步骤只容忍 rc∈{0,2}（写成 `|| true` 或步级 `continue-on-error` 会把真崩溃一起吞掉，见 §3.12）；② R1/R2/R4/R5 的判定集是 `JUDGED_MODULES`（= ci.yml 里带逐模块 `--fail-under` 的 3 个模块），`deduplicator` / `portrait_engine` 因走降级口径**只观测不判死**，代价与锁死方式见 `docs/extras-governance.md` §4。
+> `extras-health.yml` 只在默认分支夜间定时任务中追加 `gh-pages` 历史。远端回读成功后才可改 `.github/extras-strict.lock` 和专用告警。周报只读历史并评论到 #11，手动采集不推进判定。`Evaluate health` 只放行退出码 0、2，后者表示 critical。覆盖率判定集和恢复条件见 [治理规范 §4](docs/extras-governance.md)。
 
 **本地 pre-commit hooks**：`ruff-check` / `ruff-format` / `mypy` / `agents-md-exists`
 

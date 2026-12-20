@@ -173,7 +173,7 @@ score_single_image(image_path="C:/photos/img1.jpg", no_vlm=True)
 
 ### 从同一份评分结果导出或清理
 
-先确认工作空间位于 `FLASHGAZE_MCP_ALLOWED_ROOTS` 内，以便通过 MCP 恢复。示例使用允许根 `C:/photos`。只把可信、未经修改的评分结果应用于内容未变的同一目录。
+目录评分、导出和清理恢复都要求工作空间位于 `FLASHGAZE_MCP_ALLOWED_ROOTS` 内。示例使用允许根 `C:/photos`。只把可信、未经修改的评分结果应用于内容未变的同一目录。
 
 ```python
 import json
@@ -358,7 +358,10 @@ flashgaze cleanup <图片目录路径> --top 30 --no-vlm --json
 }
 ```
 
-`FLASHGAZE_MCP_ALLOWED_ROOTS` 为上传评分、单图评分和清理恢复指定允许根，多个目录用逗号分隔。未配置时默认为服务器启动目录。恢复使用允许根内的 `.flashgaze_deleted_*.jsonl` 清单，记录中的工作空间必须与清单所在目录一致。
+`FLASHGAZE_MCP_ALLOWED_ROOTS` 为目录评分、导出、上传评分、单图评分和清理恢复指定允许根，多个目录用逗号分隔。未配置或列表为空时默认为服务器工作目录。在其他目录处理照片时，先将目录加入配置并重启 MCP 服务。
+
+- `score_images`、`export_selected_images` 及其预检在扫描前检查源目录的真实路径。越界或解析失败返回码 1，`details.kind="invalid_arguments"`。根内目录不存在或没有支持的图片时返回码 3。导出目标须位于源目录内，即使启用移动或复用分数也需满足这两项路径限制。
+- 清理可以独立指定工作空间。恢复使用允许根内的 `.flashgaze_deleted_*.jsonl` 清单，记录中的工作空间必须与清单所在目录一致。
 
 ### MCP 工具列表
 
