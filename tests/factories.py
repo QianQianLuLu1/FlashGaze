@@ -10,10 +10,16 @@ vlm_adjustment=0.0, score=80.0``；与各文件现状模板不一致的字段用
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
 from flashgaze.models.schemas import Config, ImageScore
+
+
+def write_json(path: Path, data: object) -> None:
+    """以标准 JSON 和 UTF-8 准备配置、历史或单行清单。畸形输入测试自行写原文。"""
+    path.write_text(json.dumps(data), encoding="utf-8")
 
 
 def make_score(

@@ -31,8 +31,8 @@ def build_run_config(
 ) -> Config:
     """装配 Config。options 中值为 None 的字段表示不覆盖下层配置。
 
-    WebUI 的"未勾选复选框 = 不覆盖"约定由调用方（app.py 的 _options_from_inputs）
-    在装配 ScoringOptions 时完成，这里不再做隐式的 `x or None` 转换。
+    表单保留未勾选复选框的 False 和已启用维度的零权重。
+    有效滑块全零时，表单传入 weights=None，沿用下层配置。
     """
     opts = options or ScoringOptions()
     return build_config(directory=directory, **opts.to_config_kwargs())

@@ -15,11 +15,14 @@ Codex 等支持 MCP 的 AI Agent 直接调用。
 
 from __future__ import annotations
 
+import inspect
 import json
 import os
+from collections.abc import Callable
 from dataclasses import asdict, replace
+from functools import wraps
 from pathlib import Path
-from typing import Any
+from typing import Any, ParamSpec
 
 from mcp.server.fastmcp import FastMCP
 
@@ -51,13 +54,49 @@ from flashgaze.utils.paths import is_within, is_within_any, resolve_within
 
 mcp = FastMCP("flashgaze")
 
-# 注意：下方 @mcp.tool 的形参名、顺序、默认值与类型注解属于对外契约——
+# 注意：下方 MCP 工具的形参名、顺序、默认值与类型注解属于对外契约——
 # FastMCP 通过 inspect.signature 反射生成 JSON Schema 暴露给 Agent，
 # 改动会让已接入的调用方失效，须同步 CHANGELOG。
 # 工具签名保持扁平显式参数，内部统一转成 ScoringOptions 再装配 Config。
 
 
 # ── 公共辅助 ──────────────────────────────────────────
+
+
+_Params = ParamSpec("_Params")
+
+
+def _batch_tool(fn: Callable[_Params, str]) -> Callable[_Params, str]:
+    """保留批量工具的 bool = False 签名，同时区分省略与显式 False。"""
+    signature = inspect.signature(fn)
+
+    @wraps(fn)
+    def invoke(*args: _Params.args, **kwargs: _Params.kwargs) -> str:
+        # Python 直调也允许位置传参。先绑定再补 None，交给 ScoringOptions 继承配置。
+        bound = signature.bind(*args, **kwargs)
+        bound.arguments.setdefault("no_downscale", None)
+        return fn(*bound.args, **bound.kwargs)
+
+    mcp.add_tool(invoke)
+    tool = mcp._tool_manager.get_tool(fn.__name__)
+    assert tool is not None
+    model = tool.fn_metadata.arg_model
+
+    def model_dump_one_level(self: Any) -> dict[str, Any]:
+        # FastMCP 在调用 invoke 前已填充默认值。预检也走此导出路径，须保留
+        # dry_run 等操作参数的默认值，以及 scored 中的 ImageScore 对象。
+        values: dict[str, Any] = model.model_dump_one_level(self)
+        if "no_downscale" not in self.model_fields_set:
+            values.pop("no_downscale", None)
+        return values
+
+    # 每个工具只扩展自己的动态入参模型，不改变 SDK 基类、字段校验或发现 Schema。
+    tool.fn_metadata.arg_model = type(
+        model.__name__,
+        (model,),
+        {"__module__": __name__, "model_dump_one_level": model_dump_one_level},
+    )
+    return invoke
 
 
 def _config_from(directory: str, opts: ScoringOptions) -> Config:
@@ -329,7 +368,7 @@ def _build_report(
 # ── MCP 工具：目录评分模式 ────────────────────────────
 
 
-@mcp.tool()
+@_batch_tool
 def score_images(
     directory: str,
     top: int | None = None,
@@ -362,7 +401,7 @@ def score_images(
         workers: 并发线程数（默认 4）
         vlm_provider: VLM 提供商（qwen / openai / anthropic / ollama，默认 qwen；所有 provider 走内置 pin-IP 直连层，无需 litellm，litellm 仅可选兜底）
         scene: 场景模式（auto / portrait / landscape / still_life，默认 auto 由 VLM 自行判断）
-        no_downscale: 是否禁用降采样（长边超 `DOWNSCALE_THRESHOLD`=2048 时按比例缩小），默认 False（启用降采样，与现行为一致）；True 时使用原始分辨率
+        no_downscale: 省略时继承配置。True 使用原始分辨率，False 将长边限制为 2048 像素（默认）。
 
     Returns:
         JSON 字符串，包含 summary 和 images 数组。
@@ -454,7 +493,7 @@ def score_single_image(
         dedup_threshold: PHash 汉明距离阈值（默认 8，单图模式仅用于配置一致性）
         vlm_provider: VLM 提供商（qwen / openai / anthropic / ollama，默认 qwen；所有 provider 走内置 pin-IP 直连层，无需 litellm，litellm 仅可选兜底）
         scene: 场景模式（auto / portrait / landscape / still_life，默认 auto 由 VLM 自行判断）
-        no_downscale: 是否禁用降采样（长边超 `DOWNSCALE_THRESHOLD`=2048 时按比例缩小），默认 None（不覆盖，回落到 env/default 启用降采样，与现行为一致）；True 时使用原始分辨率
+        no_downscale: 省略或 None 时继承配置。True 使用原始分辨率，False 将长边限制为 2048 像素（默认）。
 
     Returns:
         JSON 字符串，包含该图的 sharpness/exposure/score 等字段。
@@ -504,7 +543,7 @@ def score_single_image(
     )
 
 
-@mcp.tool()
+@_batch_tool
 def export_selected_images(
     directory: str,
     top: int | None = None,
@@ -546,6 +585,7 @@ def export_selected_images(
         workers: 并发线程数
         vlm_provider: VLM 提供商（qwen / openai / anthropic / ollama，默认 qwen；所有 provider 走内置 pin-IP 直连层，无需 litellm，litellm 仅可选兜底）
         scene: 场景模式（auto / portrait / landscape / still_life，默认 auto 由 VLM 自行判断）
+        no_downscale: 省略时继承配置。True 使用原始分辨率，False 将长边限制为 2048 像素（默认）。
 
     Returns:
         JSON 字符串，包含评分摘要和导出数量。零失败时 status="success"、
@@ -660,7 +700,7 @@ def export_selected_images(
 # ── MCP 工具：上传评分模式 ────────────────────────────
 
 
-@mcp.tool()
+@_batch_tool
 def score_uploaded_images(
     image_paths: list[str],
     top: int | None = None,
@@ -698,7 +738,7 @@ def score_uploaded_images(
         workers: 并发线程数（默认 4）
         vlm_provider: VLM 提供商（qwen / openai / anthropic / ollama，默认 qwen；所有 provider 走内置 pin-IP 直连层，无需 litellm，litellm 仅可选兜底）
         scene: 场景模式（auto / portrait / landscape / still_life，默认 auto 由 VLM 自行判断）
-        no_downscale: 是否禁用降采样（长边超 `DOWNSCALE_THRESHOLD`=2048 时按比例缩小），默认 False（启用降采样，与现行为一致）；True 时使用原始分辨率
+        no_downscale: 省略时继承配置。True 使用原始分辨率，False 将长边限制为 2048 像素（默认）。
 
     Returns:
         JSON 字符串，包含 summary 和 images 数组。
@@ -772,7 +812,7 @@ def score_uploaded_images(
 # ── MCP 工具：工作空间清理模式 ────────────────────────
 
 
-@mcp.tool()
+@_batch_tool
 def cleanup_workspace_images(
     workspace: str,
     top: int | None = None,
@@ -818,6 +858,7 @@ def cleanup_workspace_images(
         workers: 并发线程数
         vlm_provider: VLM 提供商（qwen / openai / anthropic / ollama，默认 qwen；所有 provider 走内置 pin-IP 直连层，无需 litellm，litellm 仅可选兜底）
         scene: 场景模式（auto / portrait / landscape / still_life，默认 auto 由 VLM 自行判断）
+        no_downscale: 省略时继承配置。True 使用原始分辨率，False 将长边限制为 2048 像素（默认）。
         scored: 预评分结果（ImageScore 列表，通常来自先前的 score_images 调用）。**默认
             不信任入参分数**：仅复用损坏标记（error 非 None 的图归入 unevaluated、不重
             解码），分数一律重算（C-09：防伪造预评分指定删除集合——伪造分数 + top=N

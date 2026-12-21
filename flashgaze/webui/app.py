@@ -137,25 +137,26 @@ def _weights_from_sliders(
     composition: float,
     noise: float,
     color: float,
+    *,
+    enable_composition: bool = False,
+    enable_noise: bool = False,
+    enable_color: bool = False,
 ) -> dict[str, float] | None:
-    """把五个滑块的值组装成权重 dict（仅当 composition/noise/color > 0 时包含）。
+    """保留已启用维度的零值，忽略未启用维度的滑块。
 
-    build_config 内部会自动归一化，这里只需保留原始值。
+    缺键会触发 build_config 自动分配权重。只有有效滑块全零时才省略整组权重。
     """
     weights: dict[str, float] = {
         "sharpness": float(sharpness),
         "exposure": float(exposure),
     }
-    if float(composition) > 0:
+    if enable_composition:
         weights["composition"] = float(composition)
-    if float(noise) > 0:
+    if enable_noise:
         weights["noise"] = float(noise)
-    if float(color) > 0:
+    if enable_color:
         weights["color"] = float(color)
-    total = sum(weights.values())
-    if total <= 0:
-        return None
-    return weights
+    return weights if any(weights.values()) else None
 
 
 def _safe_int_or_none(value: Any) -> int | None:
@@ -378,8 +379,8 @@ def build_app(
                 gr.Markdown("### 3 · 权重（自动归一化）")
                 gr.Markdown(
                     "<span style='font-size:12px;color:#666'>"
-                    "composition / noise / color 滑块设为 0 表示不参与加权；"
-                    "build_config 会按总和归一化。对应 --weights"
+                    "只对已启用的维度分配权重，设为 0 的维度不参与加权。"
+                    "有效权重全为 0 时沿用配置或默认权重。对应 --weights"
                     "</span>"
                 )
                 with gr.Row():
@@ -608,6 +609,9 @@ def build_app(
                 w_comp_val,
                 w_noise_val,
                 w_color_val,
+                enable_composition=enable_comp_val,
+                enable_noise=enable_noise_val,
+                enable_color=enable_color_val,
             )
 
             # 启动时清空旧结果；M-8b：同时收起上一轮的下载组件，

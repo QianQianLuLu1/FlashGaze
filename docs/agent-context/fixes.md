@@ -701,3 +701,9 @@
 3. **进程池超时** `Future.running()` 可能早于工作进程开工。单图时限改从子进程发出的单调时钟时间戳起算。超时的槽位停用，尚未提交的任务按输入顺序保留。异常拆池先限时回收工作进程，进度回调错误向调用方传播。见 [pitfalls.md §3.10](pitfalls.md)。
 
 `tests/test_health_history.py` 使用临时 Git 远端，`.github/scripts/extras-health.test.cjs` 执行实际写锁脚本并模拟 Issue 接口。两者都可在本地复验。
+
+## 4.19 WebUI 零权重与 MCP 降采样配置继承
+
+- WebUI 根据复选框决定是否提交构图、噪点和色彩的权重。已启用维度的零值须保留，否则配置层会给缺失的键自动分配权重。有效滑块全零时省略整组权重。用 `tests/test_webui_components.py` 核对固定算例的 80 分，用 `tests/e2e/test_webui_e2e.py` 对比浏览器下载和 CLI 报告中的分数、顺序及入选标志。
+- 四个批量工具保留 `no_downscale: bool = False`。FastMCP 校验时会补默认值，预检和执行都通过对应入参模型的 `model_fields_set` 识别调用方是否传值。Python 直接调用在补默认值前绑定位置参数和关键字参数。省略时继承配置文件，未配置时允许降采样。客户端主动发送的 `false` 总是覆盖文件值。
+- 升级 MCP SDK 时，运行 `tests/test_mcp_server.py` 的五工具配置矩阵及 `tests/test_mcp_stdio.py`。真实会话用 4K 图和长边 2048 像素的边界图对照，另检查工具发现、契约资源和预评分复用。

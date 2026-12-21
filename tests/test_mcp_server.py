@@ -8,10 +8,13 @@ C-12（cleanup TOCTOU 防护）等重构落地。
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import shutil
+from collections.abc import Callable
 from dataclasses import asdict
+from inspect import signature
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -20,7 +23,7 @@ import pytest
 
 pytest.importorskip("mcp")
 
-from flashgaze.defaults import ENV_MCP_ALLOWED_ROOTS
+from flashgaze.defaults import ENV_CONFIG_FILE, ENV_MCP_ALLOWED_ROOTS
 from flashgaze.mcp_server import (
     _config_from,
     _error,
@@ -30,13 +33,15 @@ from flashgaze.mcp_server import (
     check_invocation,
     cleanup_workspace_images,
     export_selected_images,
+    mcp,
     score_images,
     score_single_image,
     score_uploaded_images,
 )
 from flashgaze.models.options import ENTRY_MCP, ScoringOptions, knobs_for
 from flashgaze.models.schemas import Config
-from tests.factories import make_score
+from flashgaze.utils.config import build_config
+from tests.factories import make_score, write_json
 
 # ── H-12：允许扫描根（allowed roots）路径边界 ──────────
 
@@ -1186,10 +1191,11 @@ class TestCheckInvocation:
         image.touch()
         score = make_score(file=image.name, path=image)
         args = {"no_vlm": False, "scored": [asdict(score)], "trust_scored": True}
-        for key, fn in [
+        tools: list[tuple[str, Callable[..., str]]] = [
             ("directory", export_selected_images),
             ("workspace", cleanup_workspace_images),
-        ]:
+        ]
+        for key, fn in tools:
             check = json.loads(check_invocation(fn.__name__, {key: str(tmp_path), **args}))
             actual = json.loads(fn(str(tmp_path), no_vlm=False, scored=[score], trust_scored=True))
             assert check["code"] == actual["code"] == 6
@@ -1208,7 +1214,80 @@ class TestCheckInvocation:
             assert report["code"] == 4 and report["details"]["kind"] == "invalid_arguments"
 
 
-# ── score_images / score_uploaded_images 的 no_downscale 透传（P1-no_downscale-mcp）──
+# ── 五个评分工具的降采样配置 ────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "tool",
+    [
+        score_images,
+        score_single_image,
+        score_uploaded_images,
+        export_selected_images,
+        cleanup_workspace_images,
+    ],
+)
+@pytest.mark.parametrize(
+    ("file_value", "explicit", "expected"),
+    [
+        (True, None, True),
+        (True, False, False),
+        (False, True, True),
+        (False, None, False),
+        (None, None, False),
+    ],
+)
+def test_no_downscale_matches_preflight_and_execution(
+    tool: Callable[..., str],
+    file_value: bool | None,
+    explicit: bool | None,
+    expected: bool,
+    tmp_path: Path,
+    sharp_img: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """同一请求在预检、Python 直调和 FastMCP 校验后应采用相同的有效配置。"""
+    if file_value is None:
+        monkeypatch.delenv(ENV_CONFIG_FILE, raising=False)
+    else:
+        config_file = tmp_path / "settings.json"
+        write_json(config_file, {"no_downscale": file_value})
+        monkeypatch.setenv(ENV_CONFIG_FILE, str(config_file))
+    image = str(shutil.copy2(sharp_img, tmp_path))
+    args: dict[str, Any] = {"no_vlm": True}
+    if tool is score_single_image:
+        args["image_path"] = image
+    elif tool is score_uploaded_images:
+        args.update(image_paths=[image], workers=1)
+    elif tool is cleanup_workspace_images:
+        args.update(workspace=str(tmp_path), dry_run=True, workers=1)
+    else:
+        args.update(directory=str(tmp_path), workers=1)
+    if explicit is not None:
+        args["no_downscale"] = explicit
+
+    # 预检响应不公开 no_downscale。在实际配置装配边界记录结果，不改变响应契约。
+    observed: list[bool] = []
+
+    def record_config(**kwargs: Any) -> Config:
+        config = build_config(**kwargs)
+        observed.append(config.no_downscale)
+        return config
+
+    monkeypatch.setattr("flashgaze.mcp_server.build_config", record_config)
+    registered = mcp._tool_manager.get_tool(tool.__name__)
+    assert registered is not None
+    assert json.loads(check_invocation(tool.__name__, args))["code"] == 0
+    assert json.loads(tool(**args))["code"] == 0
+    assert json.loads(asyncio.run(registered.run(args)))["code"] == 0
+    assert observed == [expected, expected, expected]
+    if explicit is not None:
+        # 旧的 Python 调用方也可按位置传入 False，不能仅检查 kwargs。
+        positional = signature(tool).bind(**args)
+        positional.apply_defaults()
+        assert json.loads(tool(*positional.args))["code"] == 0
+        assert observed[-1] is expected
+    assert Path(image).is_file()
 
 
 class TestNoDownscalePassthrough:
@@ -1309,8 +1388,6 @@ class TestAllMcpToolsExposeMcpKnobs:
 
     def test_all_tools_expose_expected_knobs(self) -> None:
         import inspect
-
-        from flashgaze.mcp_server import mcp
 
         MCP_KNOBS = knobs_for(ENTRY_MCP)  # 13 个应在 MCP 暴露的旋钮
         # 单图模式按设计故意不含 top / threshold / workers / dedup（score_single_image 注释明确）；
@@ -1508,7 +1585,7 @@ _SIX_FIELDS = {"status", "code", "message", "summary", "images", "details"}
 def test_score_images_top_infinity_returns_json_not_raise(tmp_path: Path) -> None:
     """top=float('inf')（JSON 1e999）曾使 int(inf) 抛 OverflowError 击穿装配；
     现在逐层收敛：config 装配回退默认，工具层返回标准六字段错误 JSON。"""
-    raw = score_images(str(tmp_path), top=float("inf"))
+    raw = score_images(str(tmp_path), top=json.loads("1e999"))
     data = json.loads(raw)
     assert set(data.keys()) == _SIX_FIELDS
     assert data["status"] == "error"
@@ -1517,7 +1594,7 @@ def test_score_images_top_infinity_returns_json_not_raise(tmp_path: Path) -> Non
 
 def test_cleanup_workspace_top_infinity_returns_json_not_raise(tmp_path: Path) -> None:
     """同 #3-6：cleanup 的 top=inf 同样收敛为六字段错误 JSON（空工作空间 code 3）。"""
-    raw = cleanup_workspace_images(str(tmp_path), top=float("inf"))
+    raw = cleanup_workspace_images(str(tmp_path), top=json.loads("1e999"))
     data = json.loads(raw)
     assert set(data.keys()) == _SIX_FIELDS
     assert data["status"] == "error"

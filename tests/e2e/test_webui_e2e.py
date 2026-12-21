@@ -29,6 +29,8 @@ from playwright.sync_api import Page, expect
 pytest.importorskip("gradio")
 pytest.importorskip("pytest_playwright")
 
+from flashgaze.cli.entry import main
+
 pytestmark = [pytest.mark.e2e]
 
 # lines=2 的状态框渲染为 textarea，单行状态框为 input，两种都兼容
@@ -189,6 +191,42 @@ def test_top_one_limits_selection(page: Page, webui_url: str, e2e_photo_dir: Pat
     assert _table_row_count(page) == TOTAL_IMAGES
 
 
+def test_zero_color_weight_matches_cli_selection(
+    page: Page,
+    webui_url: str,
+    fixtures_dir: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """这对图片在自动分配色彩权重时排名反转，显式零权重时应选中灰图。"""
+    for name in ("colorful.jpg", "gray.jpg"):
+        shutil.copy2(fixtures_dir / name, tmp_path)
+    args = [
+        "score",
+        str(tmp_path),
+        "--no-vlm",
+        "--top",
+        "1",
+        "--enable-color",
+        "--weights",
+        '{"sharpness":0.5,"exposure":0.5,"color":0}',
+        "--json",
+    ]
+    assert main(args) == 0
+    cli = json.loads(capsys.readouterr().out)["images"]
+    assert [(s["file"], s["selected"]) for s in cli] == [
+        ("gray.jpg", True),
+        ("colorful.jpg", False),
+    ]
+
+    page.goto(webui_url)
+    page.locator("#fg-enable-color input").check()
+    expect(page.locator("#fg-w-color input[type=range]")).to_have_value("0")
+    run_offline_scoring(page, str(tmp_path), top=1)
+    images = json.loads(_download_json(page, tmp_path).read_text(encoding="utf-8"))["images"]
+    assert images == cli
+
+
 # ── E8 筛选交互 ──────────────────────────────────────────────
 
 
@@ -239,9 +277,7 @@ def test_export_copies_selected_images(scored_page: Page, e2e_photo_dir: Path) -
 # ── E10 下载交互 ─────────────────────────────────────────────
 
 
-def test_download_json_delivers_file(scored_page: Page, tmp_path: Path) -> None:
-    """下载 JSON：状态提示已写入、下载组件出现，且浏览器能真正取回文件。"""
-    page = scored_page
+def _download_json(page: Page, tmp_path: Path) -> Path:
     page.locator("#fg-json-btn").click()
     _wait_status(page, EXPORT_STATUS, "已写入", timeout=30000)
     assert ".json" in _status_value(page, EXPORT_STATUS)
@@ -255,4 +291,10 @@ def test_download_json_delivers_file(scored_page: Page, tmp_path: Path) -> None:
     download = download_info.value
     target = tmp_path / download.suggested_filename
     download.save_as(target)
+    return target
+
+
+def test_download_json_delivers_file(scored_page: Page, tmp_path: Path) -> None:
+    """下载 JSON：状态提示已写入、下载组件出现，且浏览器能真正取回文件。"""
+    target = _download_json(scored_page, tmp_path)
     assert json.loads(target.read_text(encoding="utf-8"))

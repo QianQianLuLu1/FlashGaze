@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import shutil
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -25,6 +26,9 @@ if TYPE_CHECKING:
     # 注解用真实类型；运行时 gradio 由上方 importorskip 守卫
     import gradio
 
+from flashgaze.cli.parser import CLIParser
+from flashgaze.core.cv_engine import CVEngine
+from flashgaze.core.factory import make_scorer
 from flashgaze.defaults import (
     DEFAULT_API_BASE,
     DEFAULT_DEDUP_THRESHOLD,
@@ -33,13 +37,16 @@ from flashgaze.defaults import (
     DEFAULT_TOP,
     DEFAULT_VLM_PROVIDER,
     DEFAULT_WORKERS,
+    ENV_CONFIG_FILE,
+    ENV_WEIGHTS,
     SUPPORTED_SCENES,
     SUPPORTED_VLM_PROVIDERS,
 )
 from flashgaze.models.options import ScoringOptions
-from flashgaze.models.schemas import ExitCode
+from flashgaze.models.schemas import CVResult, ExitCode
 from flashgaze.webui.app import TABLE_HEADERS, _weights_from_sliders, build_app
 from flashgaze.webui.runner import ScoringResult, build_run_config
+from tests.factories import write_json
 from tests.webui_helpers import PREFILL_ENV_VARS, make_result, make_score
 
 # build_app 会在装配时读取这些环境变量预填默认值，测试前统一清空保证确定性
@@ -420,19 +427,90 @@ def test_weights_from_sliders_default() -> None:
 
 
 def test_weights_from_sliders_optional_dims() -> None:
-    """仅 >0 的可选维度进入权重；0 表示不参与。"""
-    weights = _weights_from_sliders(0.5, 0.5, 0.2, 0.0, 0.3)
+    """已启用维度可混合零和非零权重。取消勾选后忽略滑块残值。"""
+    weights = _weights_from_sliders(
+        0.5, 0.5, 0.2, 0.0, 0.3, enable_composition=True, enable_noise=True
+    )
     assert weights == {
         "sharpness": 0.5,
         "exposure": 0.5,
         "composition": 0.2,
-        "color": 0.3,
+        "noise": 0.0,
     }
 
 
 def test_weights_from_sliders_all_zero_returns_none() -> None:
     """全 0 时返回 None，回退默认权重（build_config 归一化的约定）。"""
-    assert _weights_from_sliders(0.0, 0.0, 0.0, 0.0, 0.0) is None
+    assert _weights_from_sliders(0.0, 0.0, 0.0, 0.0, 0.0, enable_color=True) is None
+    assert _weights_from_sliders(0.0, 0.0, 0.0, 0.0, 0.3) is None
+
+
+def test_on_score_zero_weights_match_cli(
+    demo: gradio.Blocks, tmp_path: Path, sharp_img: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """开启三个增强维度仍应尊重零权重，否则 80 分会降至 64 分。"""
+    photo = str(shutil.copy(sharp_img, tmp_path))
+    cv = CVResult(80, 80, 40, 40, 40)
+    monkeypatch.setattr(CVEngine, "evaluate_with_color", lambda self, path: (cv, None))
+    weights = '{"sharpness":0.5,"exposure":0.5,"composition":0,"noise":0,"color":0}'
+    cli = CLIParser().parse(
+        [
+            "score",
+            str(tmp_path),
+            "--no-vlm",
+            "--workers",
+            "1",
+            "--enable-composition",
+            "--enable-noise",
+            "--enable-color",
+            "--weights",
+            weights,
+        ]
+    )
+    result, status, *_ = _run_score(
+        demo,
+        directory=str(tmp_path),
+        no_vlm=True,
+        workers=1,
+        enable_composition=True,
+        enable_noise=True,
+        enable_color=True,
+    )[-1]
+    assert isinstance(result, ScoringResult), status
+    assert make_scorer(cli).score_paths([photo])[0].score == result.scored[0].score == 80
+    assert cli.weights == result.config.weights == json.loads(weights)
+
+
+@pytest.mark.parametrize("with_file", [False, True])
+def test_on_score_all_zero_inherits_weights(
+    demo: gradio.Blocks,
+    tmp_path: Path,
+    gray_img: str,
+    monkeypatch: pytest.MonkeyPatch,
+    with_file: bool,
+) -> None:
+    """所有滑块归零时继承文件权重，无文件时自动分配。"""
+    shutil.copy2(gray_img, tmp_path)
+    monkeypatch.delenv(ENV_WEIGHTS, raising=False)
+    if with_file:
+        expected = {"sharpness": 0.6, "exposure": 0.2, "color": 0.2}
+        path = tmp_path / "settings.json"
+        write_json(path, {"weights": expected})
+        monkeypatch.setenv(ENV_CONFIG_FILE, str(path))
+    else:
+        expected = {"sharpness": 0.45, "exposure": 0.45, "color": 0.1}
+        monkeypatch.delenv(ENV_CONFIG_FILE, raising=False)
+    result, status, *_ = _run_score(
+        demo,
+        directory=str(tmp_path),
+        no_vlm=True,
+        workers=1,
+        enable_color=True,
+        w_sharpness=0,
+        w_exposure=0,
+    )[-1]
+    assert isinstance(result, ScoringResult), status
+    assert result.config.weights == expected
 
 
 def test_on_score_empty_directory(demo: gradio.Blocks) -> None:
