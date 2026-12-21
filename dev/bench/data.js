@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797801280553,
+  "lastUpdate": 1797858709523,
   "repoUrl": "https://github.com/QianQianLuLu1/FlashGaze",
   "entries": {
     "Benchmark": [
@@ -7028,6 +7028,86 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.000007719424636357036",
             "extra": "mean: 489.9053999992021 usec\nrounds: 10"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "283140742+QianQianLuLu1@users.noreply.github.com",
+            "name": "QianQianLuLu1",
+            "username": "QianQianLuLu1"
+          },
+          "committer": {
+            "email": "283140742+QianQianLuLu1@users.noreply.github.com",
+            "name": "QianQianLuLu1",
+            "username": "QianQianLuLu1"
+          },
+          "distinct": true,
+          "id": "b96d502d6a7bde7eedb7591c00c2ca97a8d10001",
+          "message": "fix: 保留 WebUI 零权重并让 MCP 省略降采样参数时继承配置\n\n仅提交已启用维度的权重，有效滑块全零时沿用配置。MCP 预检和执行区分省略与显式 false，保持工具签名及入参类型兼容。\n\n增加表单、浏览器和五工具配置回归，使用 4K 与 2048 像素图片验证 stdio 评分、导出与清理预览。",
+          "timestamp": "2026-12-21T21:07:58+08:00",
+          "tree_id": "08b0228fdd194d062463de0ca807810a3ae2b56e",
+          "url": "https://github.com/QianQianLuLu1/FlashGaze/commit/b96d502d6a7bde7eedb7591c00c2ca97a8d10001"
+        },
+        "date": 1797858708918,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "benchmarks/test_batch_bench.py::test_score_batch_small_20",
+            "value": 14.349946491202134,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00018645454590554986",
+            "extra": "mean: 69.68667099999948 msec\nrounds: 3"
+          },
+          {
+            "name": "benchmarks/test_cv_engine_bench.py::test_evaluate_2000x1500",
+            "value": 14.065869863738886,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0025079293036977413",
+            "extra": "mean: 71.09407450000305 msec\nrounds: 8"
+          },
+          {
+            "name": "benchmarks/test_cv_engine_bench.py::test_evaluate_512x384",
+            "value": 250.012797529439,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00008751522305095857",
+            "extra": "mean: 3.999795250010152 msec\nrounds: 8"
+          },
+          {
+            "name": "benchmarks/test_cv_engine_bench.py::test_compute_sharpness_inmemory",
+            "value": 3060.8221645545705,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000011692171722817206",
+            "extra": "mean: 326.70960488340756 usec\nrounds: 1802"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_decode_bgr_jpeg_2000x1500",
+            "value": 20.500420260665877,
+            "unit": "iter/sec",
+            "range": "stddev: 0.006639471755799956",
+            "extra": "mean: 48.77948779999883 msec\nrounds: 10"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_downscale_inter_area_3840",
+            "value": 49.59562534208701,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0003594572277655414",
+            "extra": "mean: 20.163068679999014 msec\nrounds: 50"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_encode_bgr_b64_2000x1500",
+            "value": 105.3586721799423,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00025718257537550555",
+            "extra": "mean: 9.491387650483084 msec\nrounds: 103"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_iter_images_scan",
+            "value": 2038.7679888271455,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000013957523752980089",
+            "extra": "mean: 490.49229999695854 usec\nrounds: 10"
           }
         ]
       }
