@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797943307153,
+  "lastUpdate": 1797950171002,
   "repoUrl": "https://github.com/QianQianLuLu1/FlashGaze",
   "entries": {
     "Benchmark": [
@@ -7273,6 +7273,86 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.00000763851007757882",
             "extra": "mean: 485.60617000028117 usec\nrounds: 100"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "283140742+QianQianLuLu1@users.noreply.github.com",
+            "name": "QianQianLuLu1",
+            "username": "QianQianLuLu1"
+          },
+          "committer": {
+            "email": "283140742+QianQianLuLu1@users.noreply.github.com",
+            "name": "QianQianLuLu1",
+            "username": "QianQianLuLu1"
+          },
+          "distinct": true,
+          "id": "8ecf2d031077198f87e05b7719940a696d507b09",
+          "message": "fix(ci): 修复审计摘要的 UTF-8 解码问题并更新项目文档\n\n为 Bash 变量补齐边界，增加不同区域设置下的审计输出回归测试。同步 CLI、MCP 帮助和使用指南，整理维护文档与后续开发规划。",
+          "timestamp": "2026-12-22T22:34:43+08:00",
+          "tree_id": "fc4140e67476391e1a74e9cff79af3ba9f3d826a",
+          "url": "https://github.com/QianQianLuLu1/FlashGaze/commit/8ecf2d031077198f87e05b7719940a696d507b09"
+        },
+        "date": 1797950170577,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "benchmarks/test_batch_bench.py::test_score_batch_small_20",
+            "value": 15.27469868643475,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0017459768711961224",
+            "extra": "mean: 65.4677398571591 msec\nrounds: 7"
+          },
+          {
+            "name": "benchmarks/test_cv_engine_bench.py::test_evaluate_2000x1500",
+            "value": 16.4859837196819,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0009990195102809712",
+            "extra": "mean: 60.65758749998906 msec\nrounds: 8"
+          },
+          {
+            "name": "benchmarks/test_cv_engine_bench.py::test_evaluate_512x384",
+            "value": 242.69676146868457,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00006186417392252687",
+            "extra": "mean: 4.120368125015261 msec\nrounds: 8"
+          },
+          {
+            "name": "benchmarks/test_cv_engine_bench.py::test_compute_sharpness_inmemory",
+            "value": 2247.9354479130693,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000015885513337408752",
+            "extra": "mean: 444.85263174633263 usec\nrounds: 1556"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_decode_bgr_jpeg_2000x1500",
+            "value": 27.189474141040552,
+            "unit": "iter/sec",
+            "range": "stddev: 0.005494012669002909",
+            "extra": "mean: 36.778938600014044 msec\nrounds: 10"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_downscale_inter_area_3840",
+            "value": 61.54603373878091,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0007181500638660801",
+            "extra": "mean: 16.248000711862083 msec\nrounds: 59"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_encode_bgr_b64_2000x1500",
+            "value": 125.0790640655107,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0001847189141074861",
+            "extra": "mean: 7.994943098360935 msec\nrounds: 122"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_iter_images_scan",
+            "value": 2886.4080660562418,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000009421941004702265",
+            "extra": "mean: 346.45135999994636 usec\nrounds: 100"
           }
         ]
       }
