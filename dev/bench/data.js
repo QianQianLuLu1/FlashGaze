@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797950171002,
+  "lastUpdate": 1797979849581,
   "repoUrl": "https://github.com/QianQianLuLu1/FlashGaze",
   "entries": {
     "Benchmark": [
@@ -7353,6 +7353,91 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.000009421941004702265",
             "extra": "mean: 346.45135999994636 usec\nrounds: 100"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "QianQianLuLu1",
+            "username": "QianQianLuLu1",
+            "email": "283140742+QianQianLuLu1@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "QianQianLuLu1",
+            "username": "QianQianLuLu1",
+            "email": "283140742+QianQianLuLu1@users.noreply.github.com"
+          },
+          "id": "8ecf2d031077198f87e05b7719940a696d507b09",
+          "message": "fix(ci): 修复审计摘要的 UTF-8 解码问题并更新项目文档\n\n为 Bash 变量补齐边界，增加不同区域设置下的审计输出回归测试。同步 CLI、MCP 帮助和使用指南，整理维护文档与后续开发规划。",
+          "timestamp": "2026-12-22T14:34:43Z",
+          "url": "https://github.com/QianQianLuLu1/FlashGaze/commit/8ecf2d031077198f87e05b7719940a696d507b09"
+        },
+        "date": 1797979849128,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "benchmarks/test_batch_bench.py::test_score_batch_small_20",
+            "value": 19.364292625045472,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0018419092265279883",
+            "extra": "mean: 51.64144228571591 msec\nrounds: 7"
+          },
+          {
+            "name": "benchmarks/test_batch_bench.py::test_score_batch_full_100_2000x1500",
+            "value": 0.41888242823279753,
+            "unit": "iter/sec",
+            "range": "stddev: 0.04708491545258528",
+            "extra": "mean: 2.387304724666658 sec\nrounds: 3"
+          },
+          {
+            "name": "benchmarks/test_cv_engine_bench.py::test_evaluate_2000x1500",
+            "value": 18.67577825516421,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0009713947734405224",
+            "extra": "mean: 53.54529199999902 msec\nrounds: 8"
+          },
+          {
+            "name": "benchmarks/test_cv_engine_bench.py::test_evaluate_512x384",
+            "value": 283.8982192236484,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000051248267391616716",
+            "extra": "mean: 3.522389124999137 msec\nrounds: 8"
+          },
+          {
+            "name": "benchmarks/test_cv_engine_bench.py::test_compute_sharpness_inmemory",
+            "value": 2502.1579217500926,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00001695284111837458",
+            "extra": "mean: 399.65503028704387 usec\nrounds: 1882"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_decode_bgr_jpeg_2000x1500",
+            "value": 30.41787187218183,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0030931827880785437",
+            "extra": "mean: 32.87540969999725 msec\nrounds: 10"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_downscale_inter_area_3840",
+            "value": 66.53066454360795,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00011891873574955377",
+            "extra": "mean: 15.030663031248448 msec\nrounds: 64"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_encode_bgr_b64_2000x1500",
+            "value": 131.83658650298835,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00015346726481012718",
+            "extra": "mean: 7.585147844959812 msec\nrounds: 129"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_iter_images_scan",
+            "value": 3244.0582558888136,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0000061537388019061885",
+            "extra": "mean: 308.2558700000959 usec\nrounds: 100"
           }
         ]
       }
