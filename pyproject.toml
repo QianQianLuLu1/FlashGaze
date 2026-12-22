@@ -42,11 +42,8 @@ dependencies = [
     # headless 与完整版是同一套代码，非 GUI API 完全一致。
     "opencv-python-headless>=4.8.0,<6",
     "Pillow>=10.0.0,<14",
-    # 上限收紧到 3.10 支持终点：numpy 2.3 起 requires-python >=3.11；同时避开 2.5+
-    # 内置 stubs 的 PEP 695 `type` 语法，与 mypy python_version=3.10 目标冲突（语法级错误）。
-    # 维护约定：解除该上限的前提是 mypy 目标升至 3.12+ 或 numpy stubs 的 PEP 695 问题消除，
-    # 且解除前须重跑 CI extras job 验证依赖解析。
-    # PEP 695 兼容性跟踪与解锁口径（OR）：详见 docs/PEP695_COMPAT.md。
+    # NumPy 2.3 起要求 Python >=3.11。调整统一上限时，分别评估
+    # 各 Python 版本的依赖解析与类型存根兼容性，见 docs/PEP695_COMPAT.md。
     "numpy>=1.24.0,<2.3",
     "requests>=2.31.0,<3",
     # VLM 返回的 JSON 常被包在 ```json 围栏里，或带尾逗号/注释，
@@ -77,9 +74,7 @@ dedup = ["imagededup>=0.2.0,<1"]
 # 仅编程接口 VLMClient(use_litellm=True) 时需要
 vlm-multi = ["litellm>=1.40,<2"]
 # Web GUI（基于 Gradio）：pip install -e ".[gui]" 后运行 flashgaze-webui
-# gradio==6.24.0 已端到端冒烟验证（见测试记录）。区间放宽到 >=4.21,<7：
-# 下界 4.21 是 app.py 中 Gallery.object_fit 的最低要求，上界 7 之前避免未验证的 major 破坏 GUI。
-# 仅 6.24.0 经完整实测，其余 4.21–6.x 小版本仅做 API 兼容保留。
+# 4.21 提供 Gallery.object_fit，当前支持 4.21 至 6.x。
 gui = ["gradio>=4.21,<7"]
 # EXIF 元数据导出（M2）：仅 JPEG/WebP，可选依赖
 exif = ["piexif>=1.1.3,<2"]
@@ -143,13 +138,8 @@ markers = [
 # CI 由 typecheck job 执行（ubuntu / py3.13 单腿，目标版本语义由下方
 # python_version 固定，无需进测试矩阵）；本地等价命令：python -m mypy
 [tool.mypy]
-# python_version 与 [project] requires-python = ">=3.10" 的下界对齐，确保类型检查不依赖、
-# 也不放行 3.11/3.12 才引入的语法与类型特性；3.10-3.13 的运行时兼容统一由
-# CI test 矩阵兜底，mypy 只负责最低支持版本层面的类型检查。
-# 与 [project] requires-python = ">=3.10" 的下界对齐；PEP 695 语法在当前 3.10 目标下
-# 会被 mypy 报语法级错误，故代码库禁用 PEP 695、沿用 TypeVar/TypeAlias/Generic。
-# 解锁口径（OR，满足任一即可）：mypy 上游支持低版本目标的 PEP 695 向下兼容解析，
-# 或项目最低 Python 升到 3.12+。详情与迁移步骤见 docs/PEP695_COMPAT.md。
+# 目标与最低运行时一致。Python 3.10/3.11 无法解析 PEP 695 源码，
+# mypy 对第三方存根的支持需要单独评估，见 docs/PEP695_COMPAT.md。
 python_version = "3.10"
 files = ["flashgaze", "tests", "tools/bench"]  # tools/bench 本地基准脚本已纳入类型检查（仅该子目录，不覆盖整个 tools/）
 pretty = true

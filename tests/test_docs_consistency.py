@@ -2,7 +2,7 @@
 
 真源：flashgaze/core/vlm_client.py 的 `_post_with_retry` —— 所有 provider
 （qwen/openai/anthropic/ollama）默认走内置 pin-IP 直连层，litellm 仅为
-`VLMClient(use_litellm=True)` 的可选 opt-in 后端；`litellm_not_installed`
+显式设置 `use_litellm=True` 时的可选后端；`litellm_not_installed`
 错误码已从实现中移除（opt-in 且未安装时降级为 `retry_exhausted`）。
 """
 
@@ -49,16 +49,29 @@ def _read_doc(doc_name: str) -> str:
     return (REPO_ROOT / doc_name).read_text(encoding="utf-8")
 
 
+GUIDES = (
+    "docs/agent-context/architecture.md",
+    "docs/agent-context/pitfalls.md",
+    "docs/agent-context/release.md",
+)
+
+
 @pytest.mark.parametrize(
     ("empty_section", "missing_doc"),
-    [(None, False), ("3", False), ("6", False), (None, True), ("3", True)],
+    [
+        (None, None),
+        ("3", None),
+        ("6", None),
+        *((None, guide) for guide in GUIDES),
+        ("3", GUIDES[0]),
+    ],
 )
 def test_agents_md_gate(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     empty_section: str | None,
-    missing_doc: bool,
+    missing_doc: str | None,
 ) -> None:
     """空章和缺文档都应阻塞，并在同一次运行中报告两类问题。"""
     monkeypatch.setattr(check_agents_md, "find_repo_root", lambda: tmp_path)
@@ -67,10 +80,10 @@ def test_agents_md_gate(
         body = "  " if num == empty_section else "正文"
         sections.append(f"## {num}. {title}\n{body}\n")
         if num == "6":
-            sections.append("## 6a. 复用纪律\n此处不属于第六章。\n")
+            sections.append("## 6a. 其他说明\n此处不属于第六章。\n")
     (tmp_path / "AGENTS.md").write_text("\n".join(sections), encoding="utf-8")
-    for doc in check_agents_md.SCOPED_DOCS:
-        if missing_doc and doc == "docs/agent-context/fixes.md":
+    for doc in GUIDES:
+        if doc == missing_doc:
             continue
         path = tmp_path / doc
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -83,7 +96,7 @@ def test_agents_md_gate(
     if empty_section:
         assert f"## {empty_section}." in output
     if missing_doc:
-        assert "docs/agent-context/fixes.md" in output
+        assert missing_doc in output
 
 
 @pytest.mark.parametrize("doc_name", sorted(FORBIDDEN_SUBSTRINGS))
@@ -169,6 +182,8 @@ def test_readme_plugin_opt_in(heading: str, default_off: str, independent: str |
         ("README.md", ".[gui,xlsx]", ".[gui,missing]"),
         ("README.md", "-e . -r requirements-dev.txt\npython -m pytest benchmarks/", "wrong_bench"),
         ("README.md", "`FLASHGAZE_WORKERS`", "`FLASHGAZE_THREADS`"),
+        ("README.md", "Maximum VLM attempts per request", "Maximum VLM retries"),
+        ("SKILL.md", "单次 VLM 请求的尝试次数上限", "单次 VLM 请求的重试次数"),
         ("README.md", "`--task-budget SECONDS`", "`--bad-budget`"),
         ("README.md", "| `7` |", "| `88` |"),
         ("使用指南.md", "pip install -e .", "pip install -e wrong"),

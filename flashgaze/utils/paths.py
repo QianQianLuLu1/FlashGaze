@@ -1,24 +1,8 @@
-"""路径包含性/越界判定的纯函数原语（A4 治理，语义单一真源）。
+"""解析路径并判断是否位于允许的目录内。
 
-收敛此前散落在 cleanup / entry / runner / mcp_server / image_io 的 7+ 处
-「resolve + relative_to」同义实现（方案 §1.4 A4）。
-
-职责边界（方案 §2.3 第 6 条）：本模块只返回**事实**（解析结果 / bool / Path | None），
-不抛业务异常、不写日志、不 sys.exit、不记录 skipped/blocked——拒绝/跳过/告警/退出码
-四类语义由调用方显式决定并逐字保留现状。安全护栏（TOCTOU 双 stat、symlink lstat、
-删除前 stat.S_ISREG 校验等）不在本模块，保持各调用方就地。
-
-等价性契约（test_paths.py 钉住）：
-- ``is_within`` 与 ``core.cleanup.is_within_directory`` 逐字同语义：
-  ``path.resolve().relative_to(root.resolve())``，``ValueError → False``，
-  ``OSError`` 向上传播（与既有实现一致，不扩大兜底面）；
-- ``resolve_within`` 与 ``cli.entry._safe_output_path`` 的解析段同语义：
-  相对路径以 base 为基准解析、绝对路径直接 resolve；
-- ``is_within_resolved`` 与 ``is_within`` 对已 resolve 输入等价（热路径零额外
-  resolve——image_io._is_excluded 每候选图 × 每排除目录一次判定的性能红线）。
-
-utils 分层纪律：禁止 import flashgaze.core（test_import_direction.py 断言）；
-仅依赖标准库。
+resolve_within 以指定目录为基准解析相对路径。调用方用 is_within 或
+is_within_any 判断边界，并决定如何报告越界或解析失败。文件类型检查、
+符号链接检查和实际操作前的复核由各入口负责。
 """
 
 from __future__ import annotations
@@ -76,7 +60,7 @@ def is_within_any(path: str | Path, roots: Iterable[str | Path]) -> bool:
 def is_within_resolved(resolved: Path, resolved_root: Path) -> bool:
     """已 resolve 输入的零开销判定（扫描热路径专用）。
 
-    前置条件（调用方纪律，见 tasks.md §0.4）：两侧均已 ``resolve()``。
+    调用方需先对两个路径执行 ``resolve()``。
     等价性：对已 resolve 的输入，结果与 ``is_within`` 完全一致
     （``test_paths.py::test_is_within_resolved_equivalence`` 钉住）。
     """

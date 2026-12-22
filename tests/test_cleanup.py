@@ -1422,7 +1422,7 @@ def test_classify_and_delete_failure_kind_structured(
 # ──────────────────────────────────────────────────────────────────────────
 # 回收站删除 + 删除审计清单（不可逆删除防护）
 #
-# 硬要求：实际删除绝不直接 unlink——先同卷 rename 到 ws/.flashgaze_deleted/<批>/
+# 默认回收模式下先同卷 rename 到 ws/.flashgaze_deleted/<批>/
 # 保留原相对路径，再落盘审计清单（原路径 / 回收站路径 / SHA256 / 大小 / 评分），
 # 使删除可追溯、可回滚。审计与哈希均为 best-effort：失败仅告警，不阻断删除。
 # ──────────────────────────────────────────────────────────────────────────
@@ -1455,7 +1455,7 @@ def _read_manifest(path: Path) -> list[dict[str, Any]]:
 
 
 def test_actual_delete_moves_files_to_recycle_dir(tmp_path: Path, fixtures_dir: Path) -> None:
-    """实际删除不再 unlink：原文件移入 ws/.flashgaze_deleted/<批>/<名>，字节完整。"""
+    """默认回收模式下，原文件移入 ws/.flashgaze_deleted/<批>/<名>，字节完整。"""
     ws, paths = _mk_ws(tmp_path, fixtures_dir, 3)
     a, b, c = paths
     scored = _mk_scores([a, b, c], [True, False, False], [90.0, 10.0, 5.0])
@@ -2060,8 +2060,7 @@ def test_is_within_directory_dotdot_resolves_inside(tmp_path: Path) -> None:
 def test_is_within_directory_symlink_escape_blocked(tmp_path: Path) -> None:
     """符号链接 resolve 后指向 workspace 外 → False（检查点 B 拦截链接逃逸）。
 
-    这是 AGENTS.md 2.4 节记录的核心安全护栏：符号链接逃逸解析后指向 workspace 外，
-    relative_to 校验必须阻止。
+    真实路径超出工作空间时应被拦截，见 docs/agent-context/architecture.md §2.4。
     """
     ws = tmp_path / "ws"
     ws.mkdir()

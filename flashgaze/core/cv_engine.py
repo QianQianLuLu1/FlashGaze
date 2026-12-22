@@ -77,20 +77,9 @@ _BRISQUE_DOWNLOAD_TIMEOUT = 10.0
 # 正常模型 ~570KB；超过 10MB 一律视为异常响应，避免挂起或被投毒的大文件写盘
 _BRISQUE_MAX_BYTES = 10 * 1024 * 1024
 
-# 官方模型文件的 SHA256，钉死在代码里，运行时只做本地比对。
-# 【维护须知】这两个值由开发者用 sha256sum 计算官方模型后填入，命令见
-# flashgaze/models/brisque/README.md：
-#     sha256sum brisque_model_live.yml brisque_range_live.yml   # Linux
-#     shasum -a 256 ...                                          # macOS
-#     certutil -hashfile brisque_model_live.yml SHA256           # Windows
-# 纪律：必须对「从官方 URL 新鲜下载」的文件计算，下载与算哈希在同一台可信机器上
-# 完成，算完人工粘进来。绝不允许运行时联网获取校验值——校验值一旦与被校验物走
-# 同一条信道，校验本身就失去了意义。
-# 当前值：2026-08-11 对随包 flashgaze/models/brisque/ 内文件实测
-# （brisque_model_live.yml 567815 字节、brisque_range_live.yml 1356 字节）。
-# 上游更新导致校验失败时的处理流程见 flashgaze/models/brisque/README.md
-# 「完整性校验失败（供应链信号，不降级）」一节；退出码与 except 顺序的教训见
-# docs/agent-context/fixes.md §4.3（M-05）。
+# 对下载的模型按下列预置摘要校验。摘要独立于下载通道，更新前核对上游来源。
+# 获取和核验步骤见 flashgaze/models/brisque/README.md。校验失败时
+# BrisqueIntegrityError 由入口单独报告，CLI 返回 IMAGE_ERROR（4）。
 _BRISQUE_SHA256 = {
     "brisque_model_live.yml": "4c44c7eec9e5139830c0bb0e4a044c9cd351ba5bbc9e3798beca3243e2782ff4",
     "brisque_range_live.yml": "a18427f4f7ad087524bd0d63389649a3899b51ca6d44a4d5f8d8171f1f914a9c",

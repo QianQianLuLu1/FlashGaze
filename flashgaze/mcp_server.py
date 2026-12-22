@@ -1,16 +1,7 @@
-"""FlashGaze MCP Server。
+"""FlashGaze MCP 服务。使用 python -m flashgaze.mcp_server 启动 stdio 服务。
 
-将 flashgaze 的图片评分能力暴露为 MCP 工具，供 Claude Code、TRAE、Cursor、
-Codex 等支持 MCP 的 AI Agent 直接调用。
-
-支持以下工作模式：
-1. 目录评分模式 — 对指定目录下所有图片评分（递归子目录）
-2. 上传评分模式 — 对 Agent 上传的图片路径列表评分
-3. 工作空间清理模式 — 评分后原地删除低分图（仅限工作空间目录内）
-4. 清单恢复与只读调用预检，契约资源 flashgaze://contract
-
-传输方式：stdio（本地启动，最通用）。
-启动命令：python -m flashgaze.mcp_server
+提供目录、单图和上传路径列表评分、入选图片导出、工作空间清理、
+按清单恢复及只读预检。调用契约见资源 flashgaze://contract。
 """
 
 from __future__ import annotations
@@ -386,15 +377,15 @@ def score_images(
         threshold: 分数阈值，设置后忽略 top（如 75.0 表示 >=75 分入选）
         no_vlm: 是否禁用 VLM 仅用 CV 评分（默认 False，有 API Key 时启用 VLM）
         enable_composition: 是否启用构图评分（实验性，默认 False）
-        enable_noise: 是否启用 BRISQUE 噪点评分（需 opencv-contrib-python，默认 False）
+        enable_noise: 是否启用 BRISQUE 噪点评分（需 cv-enhanced 扩展，默认 False）
         enable_color: 是否启用色彩丰富度评分（默认 False）
         enable_portrait: 是否启用人像专项评分（需 face_recognition，默认 False）
         dedup: 是否启用 PHash 图片去重（需 imagededup，默认 False）
         dedup_threshold: PHash 汉明距离阈值（默认 8，越小越严格）
-        workers: 并发线程数（默认 4）
-        vlm_provider: VLM 提供商（qwen / openai / anthropic / ollama，默认 qwen；所有 provider 走内置 pin-IP 直连层，无需 litellm，litellm 仅可选兜底）
+        workers: CV 进程和 VLM 线程的并发数（默认 4）
+        vlm_provider: VLM 提供商（qwen / openai / anthropic / ollama，默认 qwen；默认使用内置直连客户端，无需 LiteLLM）
         scene: 场景模式（auto / portrait / landscape / still_life，默认 auto 由 VLM 自行判断）
-        no_downscale: 省略时继承配置。True 使用原始分辨率，False 将长边限制为 2048 像素（默认）。
+        no_downscale: 省略时继承配置。True 跳过 CV 的 2048 像素长边预缩放，其他尺寸限制仍然生效。
 
     Returns:
         JSON 字符串，包含 summary 和 images 数组。
@@ -449,13 +440,13 @@ def score_single_image(
         image_path: 图片文件的绝对路径（必须位于允许扫描根内）
         no_vlm: 是否禁用 VLM 仅用 CV 评分（默认 False）
         enable_composition: 是否启用构图评分（实验性，默认 False）
-        enable_noise: 是否启用 BRISQUE 噪点评分（需 opencv-contrib-python，默认 False）
+        enable_noise: 是否启用 BRISQUE 噪点评分（需 cv-enhanced 扩展，默认 False）
         enable_color: 是否启用色彩丰富度评分（默认 False）
         enable_portrait: 是否启用人像专项评分（需 face_recognition，默认 False）
         dedup_threshold: PHash 汉明距离阈值（默认 8，单图模式仅用于配置一致性）
-        vlm_provider: VLM 提供商（qwen / openai / anthropic / ollama，默认 qwen；所有 provider 走内置 pin-IP 直连层，无需 litellm，litellm 仅可选兜底）
+        vlm_provider: VLM 提供商（qwen / openai / anthropic / ollama，默认 qwen；默认使用内置直连客户端，无需 LiteLLM）
         scene: 场景模式（auto / portrait / landscape / still_life，默认 auto 由 VLM 自行判断）
-        no_downscale: 省略或 None 时继承配置。True 使用原始分辨率，False 将长边限制为 2048 像素（默认）。
+        no_downscale: 省略或 None 时继承配置。True 跳过 CV 的 2048 像素长边预缩放，其他尺寸限制仍然生效。
 
     Returns:
         JSON 字符串，包含该图的 sharpness/exposure/score 等字段。
@@ -516,7 +507,7 @@ def export_selected_images(
         threshold: 分数阈值（替代 top）
         no_vlm: 是否禁用 VLM（默认 False）
         enable_composition: 是否启用构图评分（实验性，默认 False）
-        enable_noise: 是否启用 BRISQUE 噪点评分（需 opencv-contrib-python，默认 False）
+        enable_noise: 是否启用 BRISQUE 噪点评分（需 cv-enhanced 扩展，默认 False）
         enable_color: 是否启用色彩丰富度评分（默认 False）
         enable_portrait: 是否启用人像专项评分（需 face_recognition，默认 False）
         dedup: 是否启用 PHash 图片去重（需 imagededup，默认 False）
@@ -526,10 +517,10 @@ def export_selected_images(
         scored: 可传入 score_images 返回的 images，默认仅复用损坏标记，分数重算。
         trust_scored: 显式信任预评分时复用有限且位于 [0,100] 的分数，补评新增图片，
             按当前 top/threshold 重选。来源见 summary.scored_source。
-        workers: 并发线程数
-        vlm_provider: VLM 提供商（qwen / openai / anthropic / ollama，默认 qwen；所有 provider 走内置 pin-IP 直连层，无需 litellm，litellm 仅可选兜底）
+        workers: CV 进程和 VLM 线程的并发数
+        vlm_provider: VLM 提供商（qwen / openai / anthropic / ollama，默认 qwen；默认使用内置直连客户端，无需 LiteLLM）
         scene: 场景模式（auto / portrait / landscape / still_life，默认 auto 由 VLM 自行判断）
-        no_downscale: 省略时继承配置。True 使用原始分辨率，False 将长边限制为 2048 像素（默认）。
+        no_downscale: 省略时继承配置。True 跳过 CV 的 2048 像素长边预缩放，其他尺寸限制仍然生效。
 
     Returns:
         JSON 字符串，包含评分摘要和导出数量。零失败时 status="success"、
@@ -661,15 +652,15 @@ def score_uploaded_images(
         threshold: 分数阈值，设置后忽略 top
         no_vlm: 是否禁用 VLM 仅用 CV 评分（默认 False）
         enable_composition: 是否启用构图评分（实验性，默认 False）
-        enable_noise: 是否启用 BRISQUE 噪点评分（需 opencv-contrib-python，默认 False）
+        enable_noise: 是否启用 BRISQUE 噪点评分（需 cv-enhanced 扩展，默认 False）
         enable_color: 是否启用色彩丰富度评分（默认 False）
         enable_portrait: 是否启用人像专项评分（需 face_recognition，默认 False）
         dedup: 是否启用 PHash 图片去重（需 imagededup，默认 False）
         dedup_threshold: PHash 汉明距离阈值（默认 8，越小越严格）
-        workers: 并发线程数（默认 4）
-        vlm_provider: VLM 提供商（qwen / openai / anthropic / ollama，默认 qwen；所有 provider 走内置 pin-IP 直连层，无需 litellm，litellm 仅可选兜底）
+        workers: CV 进程和 VLM 线程的并发数（默认 4）
+        vlm_provider: VLM 提供商（qwen / openai / anthropic / ollama，默认 qwen；默认使用内置直连客户端，无需 LiteLLM）
         scene: 场景模式（auto / portrait / landscape / still_life，默认 auto 由 VLM 自行判断）
-        no_downscale: 省略时继承配置。True 使用原始分辨率，False 将长边限制为 2048 像素（默认）。
+        no_downscale: 省略时继承配置。True 跳过 CV 的 2048 像素长边预缩放，其他尺寸限制仍然生效。
 
     Returns:
         JSON 字符串，包含 summary 和 images 数组。
@@ -732,30 +723,29 @@ def cleanup_workspace_images(
     confirm_fingerprint: str | None = None,
     recycle: bool = True,
 ) -> str:
-    """对指定工作空间目录下的图片评分，并原地删除不符合要求的低分图。
+    """预览或移除工作空间内未入选的可评分图片。
 
-    递归扫描子目录。安全保证：
-    - 仅删除 workspace 目录内的图片文件，绝不影响目录外任何文件
-    - 严格路径穿越检查，防止符号链接或 ../ 路径逃逸
-    - 默认 dry_run=True 只报告不删除，确认后设 dry_run=False 才真正删除
-    - 删除前再次校验路径在工作空间内
+    递归扫描工作空间，默认仅预览。核对清单后设 dry_run=False 执行，
+    默认移入同卷回收站。损坏图保留在原处。启用去重时，重复图即使达到
+    分数阈值或进入前 N 名，也可能成为清理候选，不会自动补足入选数量。
+    执行前逐项检查路径边界、符号链接和文件类型。
 
     Args:
-        workspace: 工作空间目录的绝对路径（所有删除操作严格限制在此目录内）
-        top: 保留前 N 张高分图，其余删除（默认 30）
-        threshold: 分数阈值，低于此值的图片将被删除（替代 top）
+        workspace: 待清理的工作空间目录。
+        top: 按分数取前 N 张入选，默认 30。
+        threshold: 设定最低入选分数，优先于 top。
         no_vlm: 是否禁用 VLM 仅用 CV 评分（默认 False）
         enable_composition: 是否启用构图评分（实验性，默认 False）
-        enable_noise: 是否启用 BRISQUE 噪点评分（需 opencv-contrib-python，默认 False）
+        enable_noise: 是否启用 BRISQUE 噪点评分（需 cv-enhanced 扩展，默认 False）
         enable_color: 是否启用色彩丰富度评分（默认 False）
         enable_portrait: 是否启用人像专项评分（需 face_recognition，默认 False）
         dedup: 是否启用 PHash 图片去重（需 imagededup，默认 False）
         dedup_threshold: PHash 汉明距离阈值（默认 8，越小越严格）
         dry_run: 试运行模式，只报告将要删除哪些文件，不实际删除（默认 True）
-        workers: 并发线程数
-        vlm_provider: VLM 提供商（qwen / openai / anthropic / ollama，默认 qwen；所有 provider 走内置 pin-IP 直连层，无需 litellm，litellm 仅可选兜底）
+        workers: CV 进程和 VLM 线程的并发数
+        vlm_provider: VLM 提供商（qwen / openai / anthropic / ollama，默认 qwen；默认使用内置直连客户端，无需 LiteLLM）
         scene: 场景模式（auto / portrait / landscape / still_life，默认 auto 由 VLM 自行判断）
-        no_downscale: 省略时继承配置。True 使用原始分辨率，False 将长边限制为 2048 像素（默认）。
+        no_downscale: 省略时继承配置。True 跳过 CV 的 2048 像素长边预缩放，其他尺寸限制仍然生效。
         scored: 预评分结果（ImageScore 列表，通常来自先前的 score_images 调用）。**默认
             不信任入参分数**：仅复用损坏标记（error 非 None 的图归入 unevaluated、不重
             解码），分数一律重算（C-09：防伪造预评分指定删除集合——伪造分数 + top=N
@@ -777,7 +767,8 @@ def cleanup_workspace_images(
             → status="blocked"，一张不删。两步确认：先 dry_run 核对、后 force 放行。
         recycle: 默认 True，删除的图片同卷移入 workspace 内 .flashgaze_deleted/
             回收站（字节完整可恢复），并逐张落盘 .flashgaze_deleted_*.jsonl 审计
-            清单（原路径/回收站路径/SHA256）。False 时直接删除（无回滚点），仍写审计。
+            清单（原路径/回收站路径/SHA256）。False 时直接删除，无法恢复。
+            该选项本身不要求 force，比例护栏仍适用。两种模式均尝试写入审计清单。
 
     Returns:
         JSON 字符串，包含评分摘要和将要删除/已删除的文件列表。

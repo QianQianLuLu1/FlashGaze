@@ -102,7 +102,7 @@ def test_page_loads(page: Page, webui_url: str) -> None:
 
 
 def test_no_vlm_toggle_disables_vlm_config(page: Page, webui_url: str) -> None:
-    """勾选禁用 VLM：VLM 配置区输入禁用、并发线程数保持可编辑；取消后恢复。
+    """勾选禁用 VLM：VLM 配置区输入禁用、并发数保持可编辑；取消后恢复。
 
     gradio 对禁用的表现因组件而异（实证 Gradio 6）：密码框/下拉保留 input 并置
     disabled，普通文本框（api_base/model）直接移除 input 渲染为静态文本。

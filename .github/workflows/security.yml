@@ -70,7 +70,7 @@ jobs:
             > "$RUNNER_TEMP/pip-audit.json" 2> "$RUNNER_TEMP/pip-audit.log" || rc=$?
           echo "exit_code=$rc" >> "$GITHUB_OUTPUT"
           if [[ $rc -gt 1 || ! -s "$RUNNER_TEMP/pip-audit.json" ]]; then
-            echo "::warning::pip-audit 结构化审计失败（退出码 $rc），详见 pip-audit.log"
+            echo "::warning::pip-audit 结构化审计失败（退出码 ${rc}），详见 pip-audit.log"
             exit 1
           fi
 
@@ -155,7 +155,7 @@ jobs:
               echo "- 文本门禁未完成有效审计，请检查安装及执行日志。"
             fi
             if [[ "$JSON_AUDIT" == failure ]]; then
-              echo "- JSON 审计失败（退出码 $AUDIT_EXIT），未生成 SARIF，详见 pip-audit.log。"
+              echo "- JSON 审计失败（退出码 ${AUDIT_EXIT}），未生成 SARIF，详见 pip-audit.log。"
             elif [[ "$JSON_AUDIT" != success ]]; then
               echo "- 未生成 SARIF，JSON 审计未完成，请检查前置步骤。"
             elif [[ "$SARIF" == failure ]]; then
@@ -168,9 +168,9 @@ jobs:
               echo "- SARIF 已生成，无漏洞记录。"
             fi
             case "$UPLOAD" in
-              success) echo "- Code Scanning 上传及处理步骤已通过，SARIF ID 为 $SARIF_ID。" ;;
+              success) echo "- Code Scanning 上传及处理步骤已通过，SARIF ID 为 ${SARIF_ID}。" ;;
               failure) echo "- Code Scanning 上传或处理失败，请检查权限及上传步骤日志。" ;;
               *) echo "- Code Scanning 未上传。外部 PR 或报告不可用时跳过。" ;;
             esac
-            echo "- pip-audit-report 归档 $ARCHIVE。"
+            echo "- pip-audit-report 归档 ${ARCHIVE}。"
           } >> "$GITHUB_STEP_SUMMARY"

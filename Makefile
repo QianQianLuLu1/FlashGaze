@@ -1,6 +1,6 @@
 # FlashGaze 本地代码质量守护（Makefile）
 #
-# 提供与 CI lint / typecheck job 等价的本地一键命令，全部复用 pyproject.toml
+# 提供 Ruff 和多平台 mypy 本地检查，全部复用 pyproject.toml
 # 中的 [tool.ruff] / [tool.mypy] 规则与 requirements-dev.txt 钉定的工具版本。
 #
 # 常用目标：
@@ -15,8 +15,8 @@
 #   make check         完整本地守护：lint + format-check + typecheck + typecheck-posix + typecheck-windows
 #   make verify        跨平台完整验证（静态、文档、覆盖率与黄金快照复验）
 #   make test          运行测试（python -m pytest tests/ -q；默认口径自动排除 e2e，见 pyproject addopts）
-#   make test-all      全量测试（-o addopts= 解除默认过滤，含 e2e；无 e2e 依赖时自动跳过）
-#   make hooks         对所有文件运行 pre-commit（等价于 CI 全量预检）
+#   make test-all      运行 tests/，含 e2e，不含 benchmarks/（缺少 e2e 依赖时跳过）
+#   make hooks         对所有文件运行本地 pre-commit 钩子
 #   make dist          本地构建并校验发布产物（python -m build + twine check --strict）
 #
 # 注意：Makefile 需放在仓库根（pyproject.toml 所在目录）执行。

@@ -414,6 +414,67 @@ def test_security_upload_requires_conversion_and_permission_but_not_a_green_gate
         assert "${{ runner.temp }}/pip-audit" + suffix in archive
 
 
+def _audit_script(name: str) -> str:
+    step = _step_block(_read_text(SECURITY_YML), "- name: " + name)
+    return textwrap.dedent(step.split("run: |\n", 1)[1]) + "\n"
+
+
+@pytest.mark.parametrize("name", ["Audit installed dependencies (JSON)", "Write audit summary"])
+def test_audit_bash_variables_have_unambiguous_utf8_boundaries(name: str) -> None:
+    """有些 runner 没装单字节 locale，也要拦住变量名吞掉 UTF-8 首字节的写法。"""
+    unsafe = re.findall(r"\$[a-zA-Z_][a-zA-Z0-9_]*[^\x00-\x7f]", _audit_script(name))
+    assert not unsafe, f"{name} 的变量紧邻非 ASCII 字符，请用花括号界定变量名: {unsafe}"
+
+
+def _audit_summary(tmp_path: Path, env: dict[str, str]) -> str:
+    script = _audit_script("Write audit summary")
+    bash = [_bash(), "--noprofile", "--norc", "-e"]
+    summary = tmp_path / "summary.md"
+    subprocess.run(
+        [*bash, "-c", script],
+        env={**env, "GITHUB_STEP_SUMMARY": summary.as_posix()},
+        check=True,
+    )
+    text = summary.read_text(encoding="utf-8")
+
+    # CI #53：单字节区域设置下，Bash 可能把中文标点的首字节当作变量名的一部分。
+    # 从 stdin 传原始 UTF-8，避开 Windows 的命令行转码。两次输出必须独立。
+    other = tmp_path / "summary-latin1.md"
+    subprocess.run(
+        [*bash, "-s"],
+        input=script.encode("utf-8"),
+        cwd=tmp_path,
+        env={
+            **env,
+            "LC_ALL": "en_US.ISO-8859-1",
+            "RUNNER_TEMP": ".",
+            "GITHUB_STEP_SUMMARY": other.name,
+        },
+        check=True,
+    )
+    assert other.read_text(encoding="utf-8") == text
+    return text
+
+
+def test_audit_summary_preserves_sarif_id_and_archive_failure(tmp_path: Path) -> None:
+    text = _audit_summary(
+        tmp_path,
+        {
+            **os.environ,
+            "RUNNER_TEMP": tmp_path.as_posix(),
+            "GATE": "success",
+            "JSON_AUDIT": "success",
+            "AUDIT_EXIT": "0",
+            "SARIF": "success",
+            "UPLOAD": "success",
+            "SARIF_ID": "4217",
+            "ARCHIVE": "failure",
+        },
+    )
+    assert "SARIF ID 为 4217。" in text
+    assert "归档 failure。" in text
+
+
 @pytest.mark.parametrize(
     ("rc", "payload", "gate_rc", "diagnosis"),
     [
@@ -429,7 +490,6 @@ def test_audit_workflow_keeps_text_gate_independent(
     tmp_path: Path, rc: int, payload: str, gate_rc: int, diagnosis: str
 ) -> None:
     """仅替换外部 pip-audit，重放 Bash、真实转换器、管道退出码和任务摘要。"""
-    security = _read_text(SECURITY_YML)
     sample = tmp_path / "sample.json"
     if payload in {"clean", "findings"}:
         findings = [{"id": "PYSEC-2099-1", "fix_versions": []}] if payload == "findings" else []
@@ -438,13 +498,11 @@ def test_audit_workflow_keeps_text_gate_independent(
     else:
         sample.write_text(payload, encoding="utf-8")
     output = tmp_path / "output"
-    summary = tmp_path / "summary.md"
     env = {
         **os.environ,
         "RUNNER_TEMP": tmp_path.as_posix(),
         "TEST_PYTHON": Path(sys.executable).as_posix(),
         "GITHUB_OUTPUT": output.as_posix(),
-        "GITHUB_STEP_SUMMARY": summary.as_posix(),
         "PIP_AUDIT_IGNORE": "one two",
         "RC": str(rc),
         "GATE_RC": str(gate_rc),
@@ -467,36 +525,42 @@ def test_audit_workflow_keeps_text_gate_independent(
     }
     """
 
-    def replay(name: str) -> int:
-        step = _step_block(security, "- name: " + name)
-        body = textwrap.dedent(step.split("run: |\n", 1)[1])
+    def replay(name: str) -> subprocess.CompletedProcess[bytes]:
         return subprocess.run(
-            [_bash(), "--noprofile", "--norc", "-e", "-c", commands + body],
+            [_bash(), "--noprofile", "--norc", "-e", "-c", commands + _audit_script(name)],
             cwd=REPO_ROOT,
             env=env,
+            stdout=subprocess.PIPE,
             check=False,
-        ).returncode
+        )
 
     scan = replay("Audit installed dependencies (JSON)")
+    assert scan.returncode == int(rc > 1 or not payload)
+    if scan.returncode:
+        assert f"退出码 {rc}）" in scan.stdout.decode("utf-8")
     assert output.read_text().strip() == f"exit_code={rc}"
     assert "scanner diagnostics" in (tmp_path / "pip-audit.log").read_text()
     env["AUDIT_EXIT"] = str(rc)
-    env["JSON_AUDIT"] = "failure" if scan else "success"
+    env["JSON_AUDIT"] = "failure" if scan.returncode else "success"
     env["SARIF"] = "skipped"
-    if not scan:
+    if not scan.returncode:
         conversion = replay("Convert audit JSON to SARIF")
-        env["SARIF"] = "failure" if conversion else "success"
+        env["SARIF"] = "failure" if conversion.returncode else "success"
     assert (tmp_path / "pip-audit.sarif").exists() == (payload in {"clean", "findings"} and rc < 2)
-    assert replay("Audit installed dependencies (gate)") == gate_rc
+    assert replay("Audit installed dependencies (gate)").returncode == gate_rc
     env["GATE"] = "failure" if gate_rc else "success"
     env["UPLOAD"] = "failure" if env["SARIF"] == "success" else "skipped"
     env["ARCHIVE"] = "success"
-    assert replay("Write audit summary") == 0
-    text = summary.read_text(encoding="utf-8")
+    text = _audit_summary(tmp_path, env)
     assert diagnosis in text
+    if scan.returncode:
+        assert f"退出码 {rc}）" in text
+    assert "归档 success。" in text
+    assert ("文本门禁通过" in text) == (gate_rc == 0)
     assert ("文本门禁发现已知漏洞" in text) == (gate_rc == 1)
     assert ("未完成有效审计" in text) == (gate_rc == 2)
     assert ("上传或处理失败" in text) == (env["UPLOAD"] == "failure")
+    assert ("Code Scanning 未上传" in text) == (env["UPLOAD"] == "skipped")
 
 
 def test_governance_profiles_are_blocking_and_cover_all_three_systems() -> None:

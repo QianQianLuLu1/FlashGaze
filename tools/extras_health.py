@@ -122,9 +122,7 @@ def _collect_coverage(root: ET.Element, result: dict[str, dict]) -> None:
         if match is None:
             continue
         lines = cls.find("lines")
-        # 不写 `lines or []`：ElementTree 元素的真值判定已弃用（未来版本恒为 True，会让
-        # 空 <lines> 与缺失 <lines> 分不开），且每次解析都会在 stderr 抛一条
-        # DeprecationWarning —— 夜间治理线的日志噪声本身就难归因（见 AGENTS.md §4.6）。
+        # 显式判断缺失的 <lines>，避免依赖 ElementTree 已弃用的元素真值测试。
         line_nodes = [] if lines is None else lines.findall("line")
         hits = [int(ln.attrib["hits"]) for ln in line_nodes]
         if any(n < 0 for n in hits):

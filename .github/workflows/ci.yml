@@ -150,7 +150,7 @@ jobs:
 
   # ── 静态类型检查（mypy）─────────────────────────────────────────
   # 与 test 并行、阻塞主流程。目标版本语义由 pyproject [tool.mypy] 的
-  # python_version 固定，单腿即可，无需进测试矩阵；本地等价命令：python -m mypy。
+  # python_version 固定。Ubuntu 上分别检查默认平台和 --platform win32。
   typecheck:
     name: mypy
     runs-on: ubuntu-latest
@@ -202,11 +202,7 @@ jobs:
       - name: Test health alert and weekly report handling
         run: node --test .github/scripts/extras-health.test.cjs
 
-  # ── AGENTS.md 完整性检查（跨会话项目上下文守护）────────────────────
-  # F3 fix：强制 AGENTS.md 存在且包含必要章节（1-9 节），作为 Qoder Agent
-  # 每次会话开始时自动读取的跨会话项目上下文载体。与 lint/typecheck 并行、
-  # 阻塞主流程。纯标准库检查，无需安装项目依赖。
-  # 本地等价命令：python -m tools.check_agents_md
+  # 检查开发指南的章节、三份配套文档和覆盖率策略生成内容。
   agents-md-integrity:
     name: AGENTS.md integrity
     runs-on: ubuntu-latest
@@ -257,41 +253,10 @@ jobs:
     name: extras (${{ matrix.os }}, py${{ matrix.python-version }})
     needs: [test, check-strict]
     runs-on: ${{ matrix.os }}
-    # 阻塞 job（M-12 修复）：下方 Coverage gate (hard floors) 步骤必须能真实
-    # 失败才能拦住可选模块覆盖率劣化。夜间 sentinel 锁
-    # （.github/extras-strict.lock）保留为加严升级机制：锁存在时 strict 步骤
-    # 把 5 模块总下限抬到 60（治理 R1 告警线），强制修复直至恢复达标。
-    #
-    # 40 分钟是按实测取的，不是拍的（原值 20 让 macOS 腿在 58% 进度处被 runner 杀掉，
-    # CI run 40107357212；派生的 Coverage gate 步骤再报「无覆盖率数据」，看着像门禁失败
-    # 其实是超时）：
-    #   - ubuntu 全程 11m23s（install 6m07s + pytest 5m06s），20 分钟对它够；
-    #   - 同一停点（前 628 条用例结果行）ubuntu 97s vs macOS 824s = **8.5 倍**，而默认
-    #     矩阵的 ubuntu→macOS 只有 1.46 倍：extras 集合里的真进程池用例在 macOS 是
-    #     spawn 启动 + 只有 3 核，单条 test_score_batch_is_deterministic_without_vlm
-    #     就 145.6s，test_hybrid_scorer.py 合计 457s、test_cli_main.py 271s；
-    #   - 据此 pytest ≈24.8 分钟 + setup/install 5m33s + 门禁与上传 ≈ 31 分钟 → 取 40 留余量。
-    # 上面那条「≈31 分钟」外推**已被 CI run 40174423841 证伪**：抬到 40 后该腿的测试步独自
-    # 跑到 2091s（job 全程 2428s）仍未结束就被杀掉，即单步 > 34 分钟。58% 停点根本非线性——
-    # 后半程集中了真进程池用例，其成本是「池数 × worker 数 × worker 冷启动 import」，而
-    # hybrid_scorer 曾在模块级导入 deduplicator / portrait_engine / vlm_client，使每个 spawn
-    # worker 都重付一遍 imagededup / face_recognition / litellm 的 import（默认矩阵不装这三
-    # 个，所以同一平台只慢 1.46 倍——差额就是这笔税，不是 macOS 本身慢）。
-    # 修的是那个乘法：改为按需导入，见 flashgaze/core/hybrid_scorer.py 的 TYPE_CHECKING 块
-    # 与回归凭证 tests/test_worker_import_budget.py。**预算与上方全部阈值一条都没改**——
-    # 继续抬 timeout 只是花钱把根因买下来，不解决它；真跑超了再按 fixes.md 的退路处理。
-    # 修复实测（连续三轮全绿：run 40183752144 / 40186485850 / 40189037679）：macOS 测试步
-    # 380 / 375 / 505s、job 全程 661 / 681 / 882s，对比修复前两轮「881s 未完」与「2091s 未完」
-    # 双双被 runner 杀掉。三轮自身也有 ±35% 波动（第三轮 install 也从 252s 跳到 349s），
-    # 所以稳定的结论只有一条：**三轮全部跑完，最差 882s = 14.7 分钟**。
-    # ubuntu 侧**没有可测变化**（修复前 306 / 404s，修复后 302 / 382 / 384s，同一区间）——
-    # 这正符合机理：Linux 默认 fork，worker 不重新导入本模块，那笔税只在 spawn 平台存在。
-    # 所以 macOS/ubuntu 由 ≥5.2 倍（2091s 未完对 404s 的下界比值）回到 0.98~1.31 倍，
-    # 与默认矩阵的 1.46 倍同带，平台异常消失，佐证根因定位正确。
-    # 真实需求因此 ≤15 分钟：**40 现在是刻意留的余量天花板（最差一轮仍有 ≥2.7 倍 headroom），
-    # 不是实测需求**。
-    # 下限与这三个 run 号（起点 40107357212 / 证伪 40174423841 / 实测 40183752144）由
-    # tests/test_coverage_gate_contract.py 钉住，缺任何一个都让这个数字重新变成无出处的自选值。
+    # 40 分钟给可选依赖安装和 macOS 子进程留出余量。排查耗时先看
+    # tests/test_worker_import_budget.py 和 docs/agent-context/pitfalls.md §3.13。
+    # 依据为 20 分钟超时（40107357212）、增加预算仍超时（40174423841）
+    # 以及按需加载可选依赖后的复测（40183752144）。
     timeout-minutes: 40
     strategy:
       fail-fast: false        # 单腿失败不取消其他腿

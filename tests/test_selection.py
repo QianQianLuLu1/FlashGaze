@@ -1,10 +1,4 @@
-"""core/selection.py 入选算法单测（P2-3.2，全分支覆盖）。
-
-分支矩阵（tasks.md §3.2）：threshold 命中/未命中、top 正常/None/<1（回退
-下界保护）/top>len(valid)、含 error 项（不参与）、含 deduped 项（强制
-不入选）、空列表/全 error 列表、排序稳定性（同分按 path）、原地修改且
-返回同一引用。
-"""
+"""覆盖阈值、前 N 张、同分排序、异常项和去重项的入选规则。"""
 
 from __future__ import annotations
 

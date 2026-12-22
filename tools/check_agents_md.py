@@ -1,37 +1,8 @@
-"""FlashGaze AGENTS.md 完整性检查脚本（纯标准库，无第三方依赖）。
+"""检查仓库根目录的 AGENTS.md 及配套开发文档。
 
-用途：
-  作为 pre-commit hook 与 CI job 的检查入口，强制 AGENTS.md 存在且包含
-  必要章节（1-9 节），守护跨会话项目上下文的 SSoT。
-
-背景（F3 fix）：
-  Qoder Agent 每次会话开始时自动读取 AGENTS.md（如果存在），作为静态上下文注入。
-  本脚本确保该文件存在且结构完整，避免 Agent 每次从零理解项目上下文。
-
-检查规则：
-  1. AGENTS.md 必须存在于仓库根目录
-  2. 必须包含 9 个必要章节（## 1. 项目概述 ~ ## 9. 维护约定）
-  3. 每个章节必须有实质内容（非空）
-  4. docs/agent-context/ 作用域文档必须存在（architecture/pitfalls/fixes/release）
-
-注意（易踩）：规则 4 只看文件在不在磁盘上，不看它进没进版本库。四篇作用域文档留在
-工作区而未 git add 时，本地检查照样 PASS，但 CI 在干净 checkout 上取不到它们 →
-`agents-md-integrity` job 必红。提交前用
-`git ls-files docs/agent-context tools/check_agents_md.py` 复核（应为 5 条）。
-
-退出码：
-  0 - 检查通过
-  1 - 检查失败（文件不可用、章节缺失或为空）
-
-本地等价命令：
-  python -m tools.check_agents_md
-
-CI 等价步骤：
-  - name: Check AGENTS.md integrity
-    run: python -m tools.check_agents_md
-
-勿加 shebang：本文件在版本库里是 mode 644（不可执行），一旦加上 `#!/usr/bin/env python3`，
-Linux 腿的 `ruff check` 就报 EXE001；Windows 无 exec 位语义，本地怎么跑都测不出来。
+pre-commit 和 CI 都通过 python -m tools.check_agents_md 运行本检查。
+检查 1 至 9 节的编号与非空正文，以及架构、排障和发布文档是否存在。
+检查通过返回 0，缺失、无法读取或章节为空返回 1。仅依赖标准库。
 """
 
 from __future__ import annotations
@@ -45,7 +16,7 @@ REQUIRED_SECTIONS = [
     ("1", "项目概述"),
     ("2", "关键架构决策"),
     ("3", "已知陷阱"),
-    ("4", "历史修复经验"),
+    ("4", "回归验证与排障"),
     ("5", "关键命令"),
     ("6", "关键文件路径"),
     ("7", "CI 门禁矩阵"),
@@ -57,7 +28,6 @@ REQUIRED_SECTIONS = [
 SCOPED_DOCS = [
     "docs/agent-context/architecture.md",
     "docs/agent-context/pitfalls.md",
-    "docs/agent-context/fixes.md",
     "docs/agent-context/release.md",
 ]
 
@@ -124,8 +94,7 @@ def main() -> int:
     exists, agents_md = check_agents_md_exists(repo_root)
     if not exists:
         print(f"[check_agents_md] ERROR: AGENTS.md 不存在于 {agents_md}")
-        print("[check_agents_md] 修复: 创建 AGENTS.md 作为跨会话项目上下文载体")
-        print("[check_agents_md] 参考: AGENTS.md §9 维护约定 + docs/agent-context/ 作用域文档")
+        print("[check_agents_md] 请检查仓库根目录中的开发指南 AGENTS.md")
         return 1
 
     print(f"[check_agents_md] OK: AGENTS.md 存在: {agents_md}")
@@ -173,7 +142,7 @@ def main() -> int:
         print("[check_agents_md] ERROR: 缺少作用域文档:")
         for doc_path in missing_docs:
             print(f"[check_agents_md]   - {doc_path}")
-        print("[check_agents_md] 修复: 创建缺失的作用域文档（从 AGENTS.md 拆分的详细章节）")
+        print("[check_agents_md] 修复: 检查上述开发文档的路径及版本跟踪状态")
     else:
         print(f"[check_agents_md] OK: 所有作用域文档存在 ({len(SCOPED_DOCS)} 个)")
 

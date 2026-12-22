@@ -1,16 +1,7 @@
-"""入选算法双路径等价契约测试（P2-3.3，A1 治理的防退化守卫）。
+"""核对评分和清理是否使用相同的入选规则。
 
-三层断言（tasks.md §3.3）：
-1. 旧双实现一致性：同输入下 ``cleanup._reselect`` 与 ``hybrid_scorer
-   ._mark_selected``（经排序前置的 score_paths 语义）产出同一 selected 集合
-   ——委托前的行为基线；
-2. 唯一实现等价：``core.selection.mark_selected`` 与 ``_reselect`` 同输入
-   同输出（委托后由本断言钉住零漂移）；
-3. 端到端口径：cleanup dry-run 的 ``pending_delete`` 文件名集合 == 评分
-   报告 ``selected=False`` 且非损坏的文件名集合（「评分报告入选 == 清理
-   删除集合」的信任锚，与黄金快照 fingerprint 自洽互为佐证）。
-
-覆盖分支：threshold / top / top<1 / top>len / 含 error / 含 deduped。
+比较评分入口、清理入口和 mark_selected 的结果，并核对试运行的待删集合
+等于评分报告中未入选且无评分错误的文件集合。
 """
 
 from __future__ import annotations

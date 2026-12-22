@@ -1,8 +1,6 @@
-"""utils/jsonl_log.py 落盘原语单测（P1-2.8，三类场景 + 等价性契约）。
+"""验证 JSONL、路径命名与文件摘要工具。
 
-失败分支的「只读目录 → False」在 Windows 上对目录级 ACL 不可靠
-（AGENTS.md §3.9：只读目标语义分平台、须互为反向 skipif）——改用
-mock 注入 OSError 验证返回值语义，平台差异交 CI 12 腿兜底。
+通过模拟 OSError 测试追加失败，避免依赖 Windows 与 POSIX 不同的只读权限行为。
 """
 
 from __future__ import annotations

@@ -130,7 +130,7 @@ _SERIAL_HUNG_BUDGET_MULTIPLIER = 4
 _TERMINATE_JOIN_SEC = 5.0
 
 # 阶段 1 worker 的返回类型（img_path, CVResult, PortraitResult, phash），
-# 仅用于看门狗集合的类型注解。传统赋值别名——本项目 mypy 目标 3.10，禁用 PEP 695。
+# 仅用于看门狗集合的类型注解。使用赋值别名以兼容 Python 3.10 和 3.11。
 _Phase1Result = tuple[str, CVResult, PortraitResult, object]
 _Phase1Future = Future[_Phase1Result]
 _T = TypeVar("_T")

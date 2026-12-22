@@ -1,12 +1,4 @@
-"""测试数据工厂（B1–B4 治理）：ImageScore / Config 构造单一模板。
-
-收敛 9+ 个测试文件各自复制的 ``ImageScore(...)`` 模板构造（方案 §1.4 B1）。
-默认模板：``sharpness=80.0, exposure=1.0, composition=None,
-vlm_adjustment=0.0, score=80.0``；与各文件现状模板不一致的字段用
-**overrides 显式对齐**（不改用例语义——迁移纪律，tasks.md §2.10）。
-
-仅测试层使用，不进生产包；mypy strict 全注解（与 tests 目录口径一致）。
-"""
+"""测试共用的 ImageScore 和 Config 工厂。通过关键字参数覆盖默认字段。"""
 
 from __future__ import annotations
 

@@ -119,16 +119,13 @@ SCORE_TASK_ID_PATTERN = r"[A-Za-z0-9_-]{1,64}"
 # 否则目录混有损坏图时比例被稀释、护栏失效（80 张可评分图全低分 + 20 张损坏
 # → 80/100=80%<95%，一次删空全部可评分图、只剩损坏图）。
 CLEANUP_MAX_DELETE_RATIO = 0.95
-# 护栏启用的最小样本量：评分图少于此数量时不启用护栏。已从 20 下调为 6（不可逆
-# 删除防护）：回收站 + force 指纹确认落地后，误拦的代价只是多一步 dry_run 核对，
-# 而小目录同样暴露在 threshold 配置错误之下（如 --threshold 100 全不达标一次删空）。
-# 可经 Config.cleanup_guard_min_sample（CLI --guard-min-sample / 配置文件）覆盖，
-# 下限钳到 1——护栏不可经配置关闭，放行须走 --force + 清单指纹。
+# 最小样本量按评分记录总数计算（含损坏图）。CLI 可用 --guard-min-sample
+# 或配置文件中的 cleanup_guard_min_sample 调整，下限为 1。
 CLEANUP_GUARD_MIN_SAMPLE = 6
 
 # ── 删除回收站与审计清单（core/cleanup.classify_and_delete）──
-# 实际删除绝不再直接 unlink：先同卷 rename 进 workspace 内回收站（字节完整、可回滚），
-# 再落盘审计清单（原路径 / 回收站路径 / SHA256 / 大小 / 评分），使删除可追溯。
+# 默认移入同卷回收站。recycle=False 时直接删除，没有可恢复的副本。
+# 两种模式都尝试记录原路径、回收路径、SHA256、大小和评分。
 # 目录与清单名均以 "." 开头——iter_images 整体跳过以 . 开头的目录与文件，回收站副本
 # 与清单不会被 score / export / cleanup 二次扫描，故无需加入 exclusion_dirs。
 CLEANUP_RECYCLE_DIR_NAME = ".flashgaze_deleted"

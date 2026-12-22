@@ -15,9 +15,6 @@
 统计值仅供观察；扫描或写入失败时退出码非零。输出 JSON 到
 ``--json`` 指定路径（默认 ``_dup_anchors.json``，gitignore 前缀 ``_``）与
 stdout 人读表格。
-
-注意（AGENTS.md §3.8）：本文件**不加 shebang**——lint job 跑 ubuntu，
-``EXE001`` 在 NTFS 恒不可见，CI 侧会误报。
 """
 
 from __future__ import annotations

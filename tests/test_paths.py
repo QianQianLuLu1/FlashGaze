@@ -5,8 +5,7 @@
 ``cli.entry._safe_output_path`` 解析段同语义（后者抛异常的入口语义不在
 本模块职责内，由 test_cli_main.py 既有用例守护）。
 
-平台差异经 CI 12 腿兜底（AGENTS.md §3.8/§3.9 纪律：不在单测里模拟 OS，
-Windows 盘符大小写行为仅做当前平台事实断言，不做跨平台假设）。
+Windows 盘符大小写行为在对应平台上测试。
 """
 
 from __future__ import annotations
@@ -101,8 +100,7 @@ def test_is_within_absolute_outside(base: Path, tmp_path_factory: pytest.TempPat
 def test_is_within_symlink_escape(base: Path) -> None:
     """符号链接解析后逃逸判定 False（resolve 解引用是既有语义）。
 
-    跳过无 symlink 权限的平台（Windows 无 Developer Mode 时 os.symlink 抛
-    OSError；pytest.skipif 而非 pragma，AGENTS.md §3.7 纪律）。
+    当前环境不支持创建符号链接或缺少相关权限时跳过。
     """
     outside = base.parent / "outside_target"
     outside.mkdir(exist_ok=True)

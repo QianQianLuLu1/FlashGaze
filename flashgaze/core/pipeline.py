@@ -1,31 +1,9 @@
-"""评分编排单一真源（A2/A3 治理）：目录评分的「扫描 → 评分」编排收敛。
+"""CLI、MCP 和 Web GUI 共用的评分流程。
 
-收敛此前散落在 MCP ``score_images`` / CLI ``_cmd_score`` / WebUI ``run_scoring``
-三入口的近乎逐字编排段（方案 §1.4 A2/A3）：
-
-- ``prepare``：resolve workspace + ``iter_images(exclude_dirs=exclusion_dirs(...))``
-  （C-01：扫描排除导出副本目录与 EXIF 备份目录）；
-- ``score_prepared``：``make_scorer`` + ``score_paths`` + 评分段计时 +
-  ``phase1_stats`` 副本；
-- ``TaskScorer``：可恢复任务逐图评分、熔断回放与全量入选；
-- ``summary_extras``：``vlm_sampling`` 回显（键集合冻结 CR-6）。
-
-职责边界（spec §6.4 / design §2.5）：
-- **纯编排、零业务拒绝**——不校验目录存在性（空 images 合法值，由调用方
-  决定 NO_IMAGES / CONFIG_ERROR 等错误语义）、不校验 VLM key、不校验 top
-  边界；空图/缺 key 的拒绝文案与错误码逐字留在三入口薄壳；
-- **零异常映射/零 print/零 sys.exit**——评分异常（含
-  ``BrisqueIntegrityError``、构造期 ValueError）向上抛出**不包装**，
-  「异常 → 码」分支按错误语义留入口层（CLI 的构造期/评分期二分映射、
-  MCP 的六字段收敛、WebUI 的元组文案均保留在各自入口）；
-- **不在 spawn worker 导入链上**——本模块由清理、任务和入口层导入，
-  worker 按 ``module+qualname`` 重导入的 ``hybrid_scorer``
-  不触及本模块（§3.13 导入预算红线）；
-- ``build_config`` 装配链零触碰（CR-9：ScoringOptions → to_config_kwargs
-  三条硬约束不经过本模块）。
-
-依赖方向：core 内下层（factory.make_scorer /
-utils.image_io / models / core.vlm_client 的纯函数）。
+prepare 扫描工作空间并排除导出目录与 EXIF 备份。score_prepared 计量
+评分器构造和评分耗时，返回第一阶段统计信息。TaskScorer 为可恢复任务
+逐图评分、回放熔断状态并汇总入选结果。summary_extras 提供 VLM 采样参数。
+配置、输入校验、错误映射与报告展示由调用入口处理。
 """
 
 from __future__ import annotations

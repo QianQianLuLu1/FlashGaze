@@ -1,8 +1,6 @@
-# 性能基准（自动化基准测试与趋势跟踪）
+# 性能基准与趋势跟踪
 
-**PR 在同一台机器上做三组配对测量。** 先看 [Benchmark 运行记录](https://github.com/QianQianLuLu1/FlashGaze/actions/workflows/benchmark.yml)
-的 Job Summary，按用例核对三组耗时比。历史趋势仅供观察，已关闭趋势评论。
-下文保留 2026-12-14 的邮件复盘，便于区分旧版 **Performance Alert** 和现行 PR 判定。
+PR 通过三组同机配对测量判断回归。先打开 [Benchmark 运行记录](https://github.com/QianQianLuLu1/FlashGaze/actions/workflows/benchmark.yml)中的 Job Summary，核对基线、被测版本和各用例的三组耗时。跨运行的趋势仅供观察。
 
 ## 基准清单
 
@@ -31,8 +29,8 @@
 
 [工作流](../../.github/workflows/benchmark.yml) 使用 `ubuntu-latest` 和 Python 3.12。
 [开发依赖](../../requirements-dev.txt) 固定 `pytest==9.1.1`、`pytest-benchmark==5.3.0`。
-升级前在独立环境复跑兼容性探针，并验证 Python 3.10–3.13。曾有测试引擎在 fixture
-构造阶段失败，详见 [pitfalls §3.14](../agent-context/pitfalls.md) 和 [fixes §4.12](../agent-context/fixes.md)。
+
+升级测试工具时，可先运行下方 quick 集，确认插件能够创建 fixture、收集用例并输出结果。
 
 | 事件 | 运行集 | 同机性能门禁 | 推送趋势数据 |
 |---|---|---|---|
@@ -66,7 +64,7 @@ fork 和 Dependabot PR 从运行摘要和产物查阅。CI 上传 `report.md`、
 
 `rhysd/github-action-benchmark@v1` 对比 `benchmark-head.json` 和历史吞吐量，将结果写入 Job Summary。
 `alert-threshold: '115%'` 只用于观察历史趋势，不会因超阈值而判失败。
-push、nightly 和手动运行均不发趋势评论，因而不会再由这种提交评论触发邮件。
+push、nightly 和手动运行均不发趋势评论。
 手动运行遇到尚未创建的 `gh-pages` 分支时跳过趋势对比。
 
 Action 配置 `auto-push: false`。仅 `main` / `master` 的 push 和 nightly 调用
@@ -74,91 +72,6 @@ Action 配置 `auto-push: false`。仅 `main` / `master` 的 push 和 nightly �
 最多推送 5 次，间隔 10、20、30、40 秒。权限错误或同步冲突会提前停止，推送成功后尝试
 用 `ls-remote` 回验。这个重试循环不会重发评论。即使 Pages 网站未启用，仍可查看
 [`gh-pages/dev/bench/`](https://github.com/QianQianLuLu1/FlashGaze/tree/gh-pages/dev/bench)。
-
-## 2026-12-14 旧版工作流成功后收到告警的原因
-
-**判定为跨次测量波动，未发现 `fc444f9` 引入产品性能退化。**
-[Benchmark #81](https://github.com/QianQianLuLu1/FlashGaze/actions/runs/49288188811/job/151648364028)
-和 [#82](https://github.com/QianQianLuLu1/FlashGaze/actions/runs/49292904020/job/151664683519)
-均由 push 触发，均为 8 项通过、1 项未选，跳过 PR 基线。
-[旧版工作流](https://github.com/QianQianLuLu1/FlashGaze/blob/fc444f9b9e147241580c2599f2ae2b33cd0a8db0/.github/workflows/benchmark.yml)
-对所有事件启用 `comment-on-alert`，当时 `fail-on-alert` 为 false。#82 的三条警告合成
-[一条提交评论](https://github.com/QianQianLuLu1/FlashGaze/commit/fc444f9b9e147241580c2599f2ae2b33cd0a8db0#commitcomment-215116976)
-（HTTP 201）。邮件注明收件人为讨论作者。两次趋势推送均为 `attempt=1/5 push=ok`。
-
-| 用例 | #81 `d4e5ce8`（次/秒） | #82 `fc444f9`（次/秒） | 平均耗时变化 |
-|---|---:|---:|---:|
-| `test_score_batch_small_20` | 16.4023 | 12.5697 | +30.49% |
-| `test_compute_sharpness_inmemory` | 3062.5270 | 2386.4859 | +28.33% |
-| `test_iter_images_scan` | 2017.4188 | 1431.0226 | +40.98% |
-
-[提交差异](https://github.com/QianQianLuLu1/FlashGaze/compare/d4e5ce8...fc444f9) 仅涉及两份文档和
-`tests/test_image_io.py`，后者不在基准收集范围内。两次 Worker ID 不同，Ubuntu 镜像版本、
-Python 3.12.16、测试引擎、NumPy、OpenCV 和 Pillow 版本一致。旧流程在 quick 前也恢复全量语料缓存，
-按系统、Python 版本、脚本哈希匹配，支持前缀回退。两次都命中相同缓存，随后仍重写图片并输出
-`generated 100`，与 quick 实际使用的语料独立。没有证据将差异归因于具体 CPU、负载、缓存未命中或语料改变。
-
-### 如何复核重复告警
-
-使用 [2026-12-14 固定快照](https://github.com/QianQianLuLu1/FlashGaze/blob/78330ea29c2698f5e308e02d16aa7440cbabb2de/dev/bench/data.js)
-的 `entries.Benchmark`，按存储顺序分析 78 条记录（29 个提交），区分以下两种统计。
-
-1. **复算评论。** 对每条记录向前找最近的不同 `commit.id`，按 `benches[].name`
-   匹配共同用例，用原始 `value` 检验 **Previous 吞吐量 ÷ Current 吞吐量 > 1.15**。
-   71 个越线指标按运行合并，对应 17 个提交上的
-   27 条机器人告警评论，已按评论中的 SHA、用例名和数值核对。评论数不能代表实际送达的邮件数。
-   例如 `c5b90fb` 的 [push](https://github.com/QianQianLuLu1/FlashGaze/commit/c5b90fb1ed58bc4ddb7f4581e396d3db023d913c#commitcomment-214983866)
-   和 [nightly](https://github.com/QianQianLuLu1/FlashGaze/commit/c5b90fb1ed58bc4ddb7f4581e396d3db023d913c#commitcomment-215074270)
-   均与 `9933428` 比较，各产生一条评论。重复运行同一 SHA 仍可能反复越线。
-2. **估计波动。** 只取相邻、SHA 和用例集合均相同的 41 对结果。按同样的比值计算，
-   21 对至少一项越线，其中 10 对同时命中上表三项。这组对照只衡量重复测量的差异。
-   本地 Windows、Python 3.12.10 对相同代码连续跑三轮 quick，均通过。第二轮相对第一轮
-   上表三项耗时依次增加 46.84%、29.96%、47.08%。同机仍有波动，不跨平台比较绝对耗时。
-
-对每条评论的 Previous 和 Current 提交执行以下命令，27 条中有 19 条在这些路径上无差异。
-其他提交仍需逐条核实。遇到新告警，先核对改动是否进入被测路径，再做同机复测。
-
-```bash
-git diff --quiet "$PREVIOUS" "$CURRENT" -- flashgaze benchmarks .github/workflows/benchmark.yml \
-    tools/bench requirements-dev.txt pyproject.toml requirements.txt  # 退出码 0 表示无差异
-```
-
-### 2026-12-15 本地复测旧版单组判定
-
-旧 PR 门禁只测一组，`--benchmark-compare-fail=mean:15%` 下任一用例超限一次即可阻断 PR。
-在 Windows、Python 3.12.10 的独立环境中，修正导入路径后，使用这两个提交的源码和当时的基准
-（20 图批量计时 3 轮、目录扫描计时 10 轮）分别运行。
-两版 `flashgaze/` 内 49 个文件逐一校验均相同。两次对比都从各自根目录加载实现，
-各有 8 个 `fullname` 完全匹配，且都按原阈值触发了 `PerformanceRegression`。
-
-| 测量顺序 | 第二轮平均耗时增加超过 15% 的用例 |
-|---|---|
-| `d4e5ce8` → `fc444f9` | 20 张小图批量评分、两项单图评分、JPEG 解码、目录扫描 |
-| `fc444f9` → `d4e5ce8` | 仅 base64 编码 |
-
-交换顺序后，越线用例完全不同。以小图批量评分为例，四轮均值依次为 187.83、447.72、
-177.19、173.31 毫秒。另用固定计时器验证旧版 pytest 命令，基线取 100，
-耗时为 114、115 时退出码为 0，为 116 时退出码为 1。上述结果来自本地验证。
-
-### 2026-12-15 三组门禁实测
-
-在 Windows、Python 3.12.10 上用新版基准重新测量 A = `d4e5ce8`、B = `fc444f9`。
-两端 `flashgaze/` 的 Git tree 均为 `f1db1565046eb6df6e7192f50bf277c7c8bf6e93`。
-六次 quick 各测得 8 项，24 次比较均未越线。邮件涉及的三项结果如下。
-
-| 用例 | 第 1 组 AB | 第 2 组 BA | 第 3 组 AB | 耗时变化中位数 |
-|---|---:|---:|---:|---:|
-| 20 张小图批量评分 | ≈0.00% | +0.10% | +2.60% | +0.10% |
-| 内存清晰度计算 | +3.96% | −0.34% | −1.56% | −0.34% |
-| 目录扫描 | −0.01% | −0.04% | +1.83% | −0.01% |
-
-表内始终以 A 为分母，按原始均值判定后再取两位小数。旧版四次测量按此方向复算，
-分别有 5 项和 3 项越线，只有 JPEG 解码两次都越线。旧数据只能组成两组，
-且采样轮数不同，未与此次结果拼接。
-
-另用固定计时器将基线设为 100，分别构造 0、1、2、3 组越线。产品目录树不同时，
-只有 2/3 和 3/3 判为回归，脚本退出码为 1。目录树相同时，越线项均标记为波动，
-脚本退出码为 0。两种情况下 115 都不计入越线，116 计入。
 
 ## 本地运行
 
@@ -177,21 +90,28 @@ python -m pytest benchmarks/ -m "not bench_full" --benchmark-disable-gc --benchm
 
 ### 同机复测 PR
 
-在独立虚拟环境内按上节安装一次依赖，从被测仓库根目录运行。将 `BASE` 设为干净的
-merge-base 独立检出目录的绝对路径。两份 Git 检出的 `flashgaze/` 均须无未提交改动，
-`OUT` 指向新目录或空目录。无需在六次运行之间重新安装。
+在独立虚拟环境内按上节安装一次依赖，从被测仓库根目录运行。以下 Bash 示例假设目标分支为
+`origin/main`，且本地已有对应的最新远端跟踪引用。两份检出的 `flashgaze/` 均需与各自提交一致。
+脚本使用独立的空结果目录，避免混入前次测量数据。
 
 ```bash
-OUT="$(mktemp -d)/results"
+RUN_DIR="$(mktemp -d)"
+BASE="$RUN_DIR/baseline"
+OUT="$RUN_DIR/results"
+git worktree add --detach "$BASE" "$(git merge-base origin/main HEAD)"
 python -m tools.bench.run_pr --baseline "$BASE" --output-dir "$OUT" --threshold '15%'
 ```
 
-先看 `$OUT/report.md` 和 `$OUT/result.json`，再查看 `{1..3}-{base,head}.json` 共六份原始结果和日志。
+先看 `$OUT/report.md` 的结论和 `$OUT/result.json` 中的 `status`。结果为 `pass` 或 `noise` 时脚本返回 0，
+`regression` 或 `error` 时返回 1。若测量失败，先查 `error` 字段和对应的 `.log` 文件。
+完整运行会留下 `{1..3}-{base,head}.json` 共六份原始结果。
 如只需复核其中一对用例是否匹配，仍可单独使用双文件检查。该检查不进行三组回归判定。
 
 ```bash
 python tools/bench/check_pair.py "$OUT/1-base.json" "$OUT/1-head.json"
 ```
+
+复验结束后，可用 `git worktree remove "$BASE"` 移除临时基线检出。测量结果保留在 `$OUT`。
 
 常规 `pytest tests/` 不收集 `benchmarks/`。可单独验证门禁判定、
 [工作流](../../.github/scripts/benchmark-workflow.test.cjs)和 [PR 评论](../../.github/scripts/benchmark-comment.test.cjs)逻辑。
@@ -200,56 +120,3 @@ python tools/bench/check_pair.py "$OUT/1-base.json" "$OUT/1-head.json"
 python -m pytest tests/test_benchmark_gate.py
 node --test .github/scripts/benchmark-*.test.cjs
 ```
-
-## 附录：hybrid_scorer 并行重构基准（2026-08，手动）
-
-> 以下为自动化基准上线前的手动测量记录，方法论已被 `benchmarks/` 取代。
-
-`flashgaze/core/hybrid_scorer.py` 的 CVEngine 复用重构（每 worker 只构造一次引擎，
-而非每张图构造一次）前后对比。原始逐图明细已丢弃，此处只保留汇总。
-
-### 采集环境
-
-| 项 | 值 |
-|---|---|
-| 平台 | Windows，本地开发机 |
-| 采集时间 | 2026-08-10 |
-| 样本 | 100 张固定种子生成图，见 `tools/bench/make_images.py` |
-| 大图场景 | 2000×1500，JPEG q90 |
-| 小图场景 | 256×256 |
-| 命令 | `python -m flashgaze <dir> --no-vlm --enable-noise --workers N --top 100 --json` |
-| 取值 | 每组 3 次运行，下表为落盘 JSON 中的 `summary.elapsed_ms` |
-
-### 结果
-
-#### 大图（2000×1500）
-
-| workers | before | after | 变化 |
-|---|---|---|---|
-| 1 | 13456 ms | 12612 ms | −6.3% |
-| 4 | 4505 ms | 4468 ms | −0.8% |
-
-#### 小图（256×256）
-
-| workers | before | after | 变化 |
-|---|---|---|---|
-| 1 | 1543 ms | 1027 ms | −33.4% |
-| 4 | 721 ms | 588 ms | −18.4% |
-
-### 结论
-
-- `avg_score` 在所有 4 组中前后完全一致（大图 65.59、小图 90.61），重构行为等价。
-- 收益与单张图的处理耗时成反比：小图场景下引擎构造开销占比高，提速明显；
-  大图场景下像素计算占主导，提速有限。
-- 引擎复用的正确性由 `tools/bench/probe_count.py` 单独验证
-  （同一 worker 进程内 engine id 恒定）。
-
-### 复现
-
-```bash
-python tools/bench/make_images.py     # 生成样本图到 tools/bench/images/（已 gitignore）
-python tools/bench/probe_count.py     # 验证每 worker 只建一次 CVEngine
-```
-
-> 原 `bench.sh` / `bench_small.sh` 未纳入版本控制：它们在运行中会用 `.bak` 副本
-> 覆盖 `flashgaze/core/hybrid_scorer.py`，且硬编码了本机 Python 路径，属一次性产物。

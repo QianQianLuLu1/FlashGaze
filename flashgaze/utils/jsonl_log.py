@@ -1,25 +1,7 @@
-"""JSONL 追加写与文件名/哈希工具原语（A8/A9 治理，落盘行为单一真源）。
+"""清理和 EXIF 写回共用的 JSONL 追加、时间戳、文件摘要与路径工具。
 
-收敛 ``core/cleanup.py`` 的 ``_DeleteAudit._append`` / ``_sha256_file`` /
-``_utc_stamp`` / ``_recycle_target`` 与 ``core/exif_writer.py`` 的
-``_append_undo_log`` 等同义实现（方案 §1.4 A8/A9）。
-
-职责边界（方案 §3.1）：
-- ``append_jsonl`` 只做「mkdir + 追加写 + OSError → False」——**失败标志、
-  每批次/每进程一次的告警抑制、首次成功 INFO 全部留调用方**（两处现状的
-  抑制口径不同：cleanup 按实例、exif_writer 按进程，收敛为统一口径属行为
-  变更，本期不做；design §2.5 决策）；
-- **不定义记录字段 schema**（字段由 cleanup / exif_writer 各自决定，
-  CR-10 数据兼容：旧清单仍可被 ``restore`` 读取）；
-- ``json.dumps`` 的 ``TypeError``（不可序列化对象）向上传播（0.3 错误
-  处理规范：数据缺陷不兜底）；
-- ``sha256_file`` 与 ``cleanup._sha256_file`` 逐字同语义（1MB 分块流式、
-  失败返回 None best-effort）；
-- ``unique_path`` 仅收敛 ``_recycle_target`` 的「已存在追加 .1/.2…」语义；
-  ``exporter._resolve_conflict_fast`` 与 ``exif_writer._bak_path`` 的格式
-  契约不同（序号后缀格式 / pid+seq 命名），**保持就地不迁移**。
-
-utils 分层纪律：仅标准库；不 import core；不做任何告警/日志输出。
+记录字段和告警由调用方决定。append_jsonl 写入遇到 OSError 返回 False，
+JSON 序列化错误向上传播。sha256_file 读取失败返回 None。
 """
 
 from __future__ import annotations

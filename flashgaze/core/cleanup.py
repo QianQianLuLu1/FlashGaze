@@ -1,46 +1,16 @@
-"""工作空间清理核心：评分后安全地原地删除低分图。
+"""工作空间内的图片清理与按清单恢复。
 
-抽取自 `flashgaze/mcp_server.py::cleanup_workspace_images` 的「分类 + 删除 +
-安全校验」逻辑，供 CLI（run_cleanup）与 MCP（classify_and_delete）复用。
-评分（make_scorer）由调用方负责：MCP 因契约测试会在 `flashgaze.mcp_server`
-层 mock make_scorer，故本模块不替调用方做评分，只接收已评分的 `ImageScore` 列表。
+CLI 和 MCP 共用 classify_and_delete。默认预览，候选项为未入选的可评分图片。
+复用外部报告时默认只保留错误标记，显式 trust_scored=True 才接受经过校验的
+有限分数。入选标记按当前条件重算。
 
-安全护栏（不可"简化"）：
-1. dry_run 默认开启：未显式 apply 绝不 unlink。
-2. relative_to 边界校验：删除前 resolve 后 relative_to(ws) 必须成功，否则拦截
-   （符号链接逃逸解析后指向 workspace 外，因此被拒）。
-3. 删除前 stat 校验（TOCTOU）：对同一已解析路径重新 stat，非 S_ISREG
-   （设备/FIFO/socket/目录）或 OSError 时拦截，绝不删除。
-4. 双重解析不缓存：删除阶段重新 resolve + stat，规避检查→删除时间窗内的替换。
-5. 批量删除比例护栏（FIX #sec-threshold）：实际删除模式下待删比例超过
-   CLEANUP_MAX_DELETE_RATIO（0.95）且样本量达到 CLEANUP_GUARD_MIN_SAMPLE 时，
-   整批拦截（一张不删）并全部计入 blocked，须调用方显式传 force=True 才放行。
-   防御 threshold 越界/配置错误（如 150 → 全部不达标）一次调用删空工作空间。
-6. 回收站 + 审计清单（不可逆删除防护）：实际删除绝不直接 unlink，而是同卷 rename
-   到 <ws>/.flashgaze_deleted/<批>/<原相对路径>（字节完整、可按原路径恢复），
-   并逐张落盘审计清单 <ws>/.flashgaze_deleted_<UTC>_<pid>.jsonl（原路径、回收站
-   路径、SHA256、大小、评分）。回收站目录与清单均以 "." 开头，iter_images 不扫描，
-   不会污染后续评分/清理。recycle=False（CLI --no-recycle）仍强制写审计清单。
-   SHA256 与清单落盘是 best-effort：失败只告警（每批次一次）、绝不阻断删除——
-   安全增强不得把原本可成功的删除变成可用性回退。
-7. force 与 dry_run 清单指纹强绑定：force=True 不再是「无条件放行」。调用方必须先
-   dry_run 拿到 summary.fingerprint、人工核对待删清单，再回填 confirm_fingerprint；
-   缺失或与当前清单不符 → 整批拦截（一张不删，kind="confirm_required"）。
-   指纹只取决于待删**路径集合**（不含分数）：VLM 抖动会改分数但不改待删路径，
-   而路径增减才真正意味着「用户核对过的那份清单已经变了」。
-8. 符号链接路径拦截（检查点 A0，H-4）：对 s.path 本体做 lstat 判定（is_symlink，
-   不解析）。扫描层 `iter_images` 已过滤链接文件（H-4/M-16 主修复），此处专防
-   scored 来自内部扫描之外的来源（预评分/测试注入）：若解析后作用于链接目标本体，
-   会出现「报告/审计记的是链接、实际删的是目标」的不一致。命中计入 blocked
-   （kind="symlink_path"）并跳过，绝不触碰目标本体。
-9. 预评分来源可信度分级（C-09）：scored 入参的分数默认不被信任——仅复用损坏
-   标记（error 占位），分数一律由评分引擎重算，删除集合不能被调用方逐图指定
-   （伪造分数 + top=N 即可让「除伪造高分外全部被删」，且 _reselect 只重算
-   selected 不重算 score，伪造在 summary 中不可见）。分数复用须显式传
-   trust_scored=True，且传入分数须为有限值并落在 [0, 100]（任一违反整体拒绝
-   执行，不静默钳制），实际口径以 summary.scored_source 三态（engine /
-   caller / engine_with_caller_errors）透明标注。伪造 error 最多把图推入
-   unevaluated（不删不入选、报告可见），危害收敛为「少删」。
+达到最小样本量且待删数占可评分图片的比例超过 95% 时，常规实删被拦截。
+样本量包含损坏图，比例分母排除损坏图。强制实删还需核对预览中的待删路径
+指纹。逐文件操作前检查符号链接、真实路径边界和普通文件类型。
+
+默认在同卷移入工作空间内的回收站，移动失败时保留源文件。显式设置
+recycle=False 会直接删除，无法恢复。两种方式均尝试写入 JSONL 审计清单。
+审计失败时检查 summary.audit_failed，清单可能不完整。
 """
 
 from __future__ import annotations

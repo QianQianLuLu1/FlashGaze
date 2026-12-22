@@ -1,6 +1,6 @@
 """CVEngine BRISQUE 噪点评分测试（M2）。
 
-依赖 opencv-contrib-python 的 cv2.quality.QualityBRISQUE 模块 + 模型文件。
+依赖 cv-enhanced 扩展提供的 cv2.quality.QualityBRISQUE 模块 + 模型文件。
 依赖缺失时 pytest.skip，不阻塞 CI。
 """
 
@@ -22,7 +22,7 @@ _HAS_BRISQUE = (
 )
 pytestmark = pytest.mark.skipif(
     not _HAS_BRISQUE,
-    reason="BRISQUE 依赖（opencv-contrib-python）或模型文件缺失，跳过测试",
+    reason="BRISQUE 接口或模型文件缺失，跳过测试",
 )
 
 

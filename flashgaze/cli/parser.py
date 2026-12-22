@@ -2,7 +2,7 @@
 
 支持三种子命令（旧用法 `flashgaze <目录>` 等价于 `flashgaze score <目录>`）：
 - score   ：目录评分（原默认行为，承载全部既有参数）
-- cleanup ：工作空间清理（评分后原地删除低分图，默认 --dry-run）
+- cleanup ：工作空间清理（预览或移除未入选的可评分图片，默认 --dry-run）
 - restore ：按审计清单恢复回收站文件
 
 纯函数式，parse() 返回 Config dataclass（评分/导出域）。配置优先级：CLI > env > file > default。
@@ -116,7 +116,7 @@ class CLIParser:
         )
         self._add_score_args(score_sp)
 
-        cleanup_sp = sub.add_parser("cleanup", help="工作空间清理：评分后原地删除低分图")
+        cleanup_sp = sub.add_parser("cleanup", help="工作空间清理：默认预览未入选图片")
         self._add_cleanup_args(cleanup_sp)
 
         restore_sp = sub.add_parser("restore", help="按删除审计清单把回收站文件恢复到原路径")
@@ -147,7 +147,7 @@ class CLIParser:
             dest="enable_noise",
             action="store_true",
             default=None,
-            help="启用 BRISQUE 无参考噪点评分（需 opencv-contrib-python + 模型文件）",
+            help="启用 BRISQUE 无参考噪点评分（需 cv-enhanced 扩展和随包模型）",
         )
         p.add_argument(
             "--enable-color",
@@ -183,23 +183,23 @@ class CLIParser:
             dest="no_downscale",
             action="store_true",
             default=None,
-            help="禁用大图降采样，使用原始分辨率处理（默认长边超 2048px 时降采样以降低内存占用）",
+            help="跳过 CV 的 2048 像素长边预缩放，清晰度、噪点和 VLM 编码仍有各自的尺寸限制",
         )
-        p.add_argument("--workers", type=int, default=None, help="并发线程数")
+        p.add_argument("--workers", type=int, default=None, help="CV 进程和 VLM 线程的并发数")
         p.add_argument(
             "--guard-min-sample",
             dest="cleanup_guard_min_sample",
             type=int,
             default=None,
-            help=f"删除护栏最小样本量：评分图少于此数量时不启用 95%% 比例护栏"
-            f"（默认 {CLEANUP_GUARD_MIN_SAMPLE}，下限 1，护栏不可关闭）",
+            help=f"清理时启用 95%% 比例护栏的最少评分记录数"
+            f"（默认 {CLEANUP_GUARD_MIN_SAMPLE}，下限 1）",
         )
         p.add_argument(
             "--vlm-provider",
             dest="vlm_provider",
             default=None,
             choices=list(SUPPORTED_VLM_PROVIDERS),
-            help="VLM 提供商（默认 qwen，所有 provider 均走内置 pin-IP 直连层，无需 litellm；litellm 仅作可选兜底）",
+            help="VLM 提供商（默认 qwen，内置直连客户端无需 LiteLLM）",
         )
         p.add_argument(
             "--scene",
@@ -334,7 +334,7 @@ class CLIParser:
         """cleanup 子解析器：目录位置参数 + 评分旋钮 + 清理专用开关。"""
         p.add_argument("directory", help="待清理工作空间目录（所有删除严格限制在此目录内）")
         self._add_scoring_args(p)
-        # 互斥组：默认 --dry-run（绝不默认删除），显式 --apply 才真正 unlink
+        # 默认预览，仅显式传入 --apply 才执行清理。
         grp = p.add_mutually_exclusive_group()
         grp.add_argument(
             "--dry-run",
@@ -348,10 +348,9 @@ class CLIParser:
             dest="apply",
             action="store_true",
             default=False,
-            help="实际删除低分图（确认无误后使用）",
+            help="实际清理未入选的可评分图片，默认移入同卷回收站",
         )
-        # FIX(#sec-threshold): 95% 删除护栏的显式确认开关。待删比例超过 95% 且
-        # 图片数 >= 20 时护栏会整批拦截（一张不删），确认无误后加 --force 才放行。
+        # 最小样本量按记录总数计算，删除比例以可评分图片数为分母。
         p.add_argument(
             "--force",
             dest="force",
@@ -371,7 +370,7 @@ class CLIParser:
             dest="no_recycle",
             action="store_true",
             default=False,
-            help="直接删除而非移入 .flashgaze_deleted/ 回收站（无回滚点，须配合 --force）",
+            help="永久删除，无法恢复。需同时提供 --force 和 --confirm-fingerprint",
         )
         p.add_argument(
             "--json",

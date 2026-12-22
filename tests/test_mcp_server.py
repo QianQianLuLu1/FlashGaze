@@ -1413,18 +1413,14 @@ class TestNoDownscaleSignature:
 class TestAllMcpToolsExposeMcpKnobs:
     """遍历所有 @mcp.tool 注册的函数，断言其签名包含该工具应暴露的全部 MCP 旋钮。
 
-    防回归核心：旧测试以点名方式逐个校验 score_images / score_uploaded_images，
-    留下 score_single_image 漏接旋钮的盲区（计划 §1.3）。本测试从注册表取全部工具，
-    今后任一 MCP 工具漏接 knobs_for(ENTRY_MCP) 中任意旋钮都会立即变红。
+    从注册表读取全部工具，检查单张和批量评分入口的参数覆盖范围。
     """
 
     def test_all_tools_expose_expected_knobs(self) -> None:
         import inspect
 
-        MCP_KNOBS = knobs_for(ENTRY_MCP)  # 13 个应在 MCP 暴露的旋钮
-        # 单图模式按设计故意不含 top / threshold / workers / dedup（score_single_image 注释明确）；
-        # F-02：export / cleanup 现与 score 一致暴露 no_downscale，闭合计划 §5 已知缺口，
-        # 故二者契约放宽到完整 MCP_KNOBS（不再减去 no_downscale）。
+        MCP_KNOBS = knobs_for(ENTRY_MCP)
+        # 单图模式没有入选、并发和去重参数。导出和清理支持完整的评分参数。
         EXPECTED_PER_TOOL = {
             "score_images": MCP_KNOBS,
             "score_single_image": MCP_KNOBS - {"top", "threshold", "workers", "dedup"},

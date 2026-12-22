@@ -1,4 +1,4 @@
-"""解析生产包源码的静态导入图，检查分层和环（AGENTS.md §6a）。
+"""解析生产包源码的静态导入图，检查分层和环，分层见 docs/agent-context/architecture.md §2.5。
 
 每个源文件只解析一次。所有导入位置（含函数内、TYPE_CHECKING）都计入。
 包与其子模块同层，from X import y 在 y 为子模块时指向 X.y，否则指向 X。

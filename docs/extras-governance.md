@@ -1,28 +1,26 @@
-# FlashGaze 可选模块长期监控与治理规范
+# FlashGaze 可选模块的覆盖率与健康监控
 
-> 配套文件：`.github/workflows/extras-health.yml`、`tools/extras_health.py`、`codecov.yml`、`ci.yml`（`check-strict` job）。
-> 适用范围：5 个可选模块 `mcp_server` / `webui.app` / `core.xlsx_exporter` / `core.deduplicator` / `core.portrait_engine`。
+## 1. 测试范围
 
-## 1. 为什么要治理可选模块
+[主 CI](../.github/workflows/ci.yml) 的 `test` 和 `extras` 分别验证主功能与可选模块。[夜间工作流](../.github/workflows/extras-health.yml)跟踪覆盖率变化和失败用例。
 
-主矩阵总门槛见 §2.1，涵盖 `mcp_server`、`webui/app` 和 `exif_writer`，排除 `xlsx_exporter`、`deduplicator` 和 `portrait_engine`。`extras` 另按 §2.1 度量五个模块，push / PR 的 pytest 失败或覆盖率不达标均阻断。夜间 `extras-health` 在用例失败后保留 JUnit 采集和告警。
-
-两条 extras 工作流从 [同一依赖清单](../.github/requirements-extras.txt) 安装，先验证 `face_recognition_models` 能导入。`setuptools<82` 只约束 CI 测试环境。缺少 `pkg_resources` 时人像评分不可用。导入守卫会隔离 `quit()` 对 MCP 输入流的影响，原问题见 [CI #47–#48 复核](agent-context/fixes.md)。两条工作流均排除 `golden_cv`，保留签名和轻量对照。主矩阵的 Python 3.12 三个系统负责两轮完整快照。
+- 主矩阵在 Ubuntu、Windows 和 macOS 上分别运行 Python 3.10–3.13。基础测试安装 `.[mcp,gui,exif,heic]`，三个系统的 3.12 任务额外安装 `.[xlsx]` 并各跑两轮完整快照。主矩阵覆盖率包含 MCP、WebUI 和 EXIF，排除 XLSX、去重和人像模块。
+- `extras` 在 Ubuntu 和 macOS 的 Python 3.12 上运行，夜间采集使用 Ubuntu 和 Python 3.12。两者均安装[可选依赖清单](../.github/requirements-extras.txt)，验证 `face_recognition_models` 可以导入，再运行排除 `e2e` 和 `golden_cv` 的测试。
+- `setuptools<82` 仅约束可选模块测试环境。当人像模型依赖的 `pkg_resources` 缺失时，人像评分不可用。运行时导入保护会隔离标准流并捕获依赖导入时的退出，避免影响 MCP 输入流。
 
 ## 2. 监控与门禁总览
 
-| 防线 | 机制 | 是否阻塞 PR | 触发频率 |
-|---|---|---|---|
-| 可视化 | Codecov `extras-*` flag（informational）+ gh-pages 趋势图 + 每周 Issue 摘要 | 否 | 每次 PR / 每日 / 每周一 |
-| 告警 | `extras-health.yml` 判定命中 → 建立或更新专用告警（标签 `extras-health`） | 否 | nightly |
-| 硬门槛 | `extras` 通过导入预检、pytest、§2.1 中的总下限和逐模块下限 | **是（始终）** | push / PR |
-| 加严升级 | 临界命中 → 写 `.github/extras-strict.lock` → `ci.yml` 读锁后按 §2.1 提高总下限 | **是（临时）** | nightly |
+| 环节 | 判定依据 | 对 PR 的影响 |
+|---|---|---|
+| 主矩阵 | pytest、主覆盖率下限和相应的快照分组 | 失败会阻断 |
+| `extras` | 导入预检、pytest、五模块合计和三个逐模块下限 | 任一失败会阻断 |
+| 严格模式 | `check-strict` 从当前检出读取 `.github/extras-strict.lock` | 文件存在时增加一项更高的合计覆盖率检查 |
+| Codecov 上传、趋势图和周报 | 各任务报告、已发布采样历史 | 上传及展示失败不阻断 |
+| 夜间监控 | 按第 4 节判定，维护告警和严格模式标记 | 通过标记影响后续 CI |
 
-定时治理线通过单一事实 `.github/extras-strict.lock` 解耦：定时任务**写锁**，`ci.yml` 的 `check-strict` job **读锁**，互不耦合、可独立演进；硬门槛防线不依赖锁，`tests/test_coverage_gate_contract.py` 锁定其配置契约防退化。
+### 2.1 覆盖率范围与下限
 
-### 2.1 逐模块下限取值基线（M-12 硬门槛溯源）
-
-[覆盖率规则](../tools/coverage_policy.py)维护门槛、模块范围与夜间默认值。冻结下限按历史实测行覆盖率取整后减 5，最低 55，且至少低于实测 2 个百分点。
+[覆盖率策略](../tools/coverage_policy.py)定义门槛、模块和夜间默认值。表中的实测值来自制定下限时的历史样本，当前覆盖率以对应提交的报告为准。
 
 <!-- BEGIN module-floors -->
 主矩阵下限为 **80%**。五个可选模块合计下限为 **50%**，严格模式提高至 **60%**。CI 门禁合并计算语句和分支，夜间规则使用行覆盖率。
@@ -36,37 +34,36 @@
 | `flashgaze/core/portrait_engine.py` | 47.62% | 仅观测 | 否 |
 <!-- END module-floors -->
 
-去重和人像的历史基线来自缺少 `imagededup` 和 `face_recognition` 的降级路径。CI run 40107357212 的 Ubuntu 环境安装 `imagededup` 后实测 83.72%。两个模块均计入合计覆盖率，不设单项下限。
+去重和人像的历史数据来自缺少相关依赖时的降级路径。两者均计入五模块总量，且有独立的趋势数据，未设置单项下限。主矩阵的完整快照会使用 XLSX，覆盖率统计仍排除该模块。
 
-- **实测环境**：本地 Python 3.12.10，extras 口径全量测试激活（`--cov-config=.coveragerc-extras`，source 为上表 5 个模块）。门禁本身也做过实证：逐模块 `coverage report --fail-under` 全部 EXIT=0，反例 `--fail-under=99` 时 `mcp_server` 与 `webui.app` 均 EXIT=2，证明门槛真实生效而非只报告。
-- **主矩阵安装集后续已扩围**：这批下限冻结于主矩阵只装 `.[mcp]` 之时；2026-09 起 `ci.yml` 的 `test` job 实装 `.[mcp,gui,exif,heic]`（见 §1）。扩围只改变主门禁哪些模块被真实考核，不影响上表逐模块下限的数值。
-- 修改策略后执行 `python -m tools.coverage_policy --write`，再用 `--check` 核对两个 coverage 配置、Codecov 与本文件。调整冻结阈值还需评审独立的验收断言。运行 `python -m tools.coverage_policy --gate` 复现 CI 硬门槛，在其通过后追加 `--strict` 检查加严门槛。
-- **上表数字直到 2026-10-24 才第一次在 CI 上被真实比对**（2026-10-24 补注）：extras job 自 M-12
-  起虽为阻塞门禁，但此后每次 CI run 都被 `needs: test` 连带 `skipped`，且真的跑起来时 pytest 在
-  收集阶段就被 `face_recognition` 的 import 期 `quit()` 打死（`SystemExit` 穿透了只兜
-  `ImportError` 的守卫），门禁只拿到 `No data to report.`。因此上表的「2026-09-06 实测」一直是
-  **唯一口径来源**，从未与 CI 数据对过账。修复与逐条取证见 `docs/agent-context/fixes.md` §4.9、
-  `docs/agent-context/pitfalls.md` §3.11。
+修改策略后，用 `python -m tools.coverage_policy --write` 同步两个 coverage 配置、Codecov 的核心范围和本文两张受管表。再用 `python -m tools.coverage_policy --check` 检查一致性。调整阈值时一并核对[独立的测试断言](../tests/test_coverage_gate_contract.py)。
 
 ## 3. 趋势监控与可视化（不阻塞合并）
 
-1. **Codecov 上传与核验**　`ci.yml` 的 `test` 和 `extras` 分别保存覆盖率及 JUnit。独立的 `codecov` 矩阵在 Ubuntu 上通过 GitHub OIDC 逐份下载并上传同次运行的 `coverage.xml`。只给上传任务 `contents: read` 和 `id-token: write`。外部 fork PR、Dependabot 和已取消的运行跳过上传。
-   - 主矩阵的 12 份报告使用 `coverage-<os>-py<version>`，flag 分别是 `ubuntu-latest`、`windows-latest`、`macos-latest`。扩展报告 `coverage-extras-ubuntu-latest-py3.12`、`coverage-extras-macos-latest-py3.12` 分别对应 `extras-ubuntu`、`extras-macos`。修改矩阵后运行 `tests/test_coverage_gate_contract.py::test_codecov_uploads_match_all_coverage_artifacts` 核对映射。
-   - 先检查本次运行的产物与任务摘要，再检查 `Get OIDC token` 和 Codecov CLI 的认证与入队日志。按报告名逐份核对 Codecov 服务端接收情况。PR 使用源分支 HEAD，其他事件使用 `github.sha`。两个 extras flag 启用了 `carryforward`，核对时间和提交，避免把沿用的旧值计入本次验收。
-   - `fail_ci_if_error: false` 保留上传的非阻塞策略。`status.patch.core` 仍检查核心代码，extras 标记仍为 `informational`。历史运行 [40107357212](https://github.com/QianQianLuLu1/FlashGaze/actions/runs/40107357212) 被拒绝匿名上传，日志无法区分密钥缺失、无效或受事件权限限制。新方案的线上接收情况需另行验证。
-2. **gh-pages 长期趋势图**：`extras-health.yml` 的 `charts` job 复用 `benchmark.yml` 的 `rhysd/github-action-benchmark` 模式，把每模块覆盖率写入 `gh-pages/dev/extras-health/`，渲染折线图（与 `dev/bench/` 同处一处，统一运维心智）。访问路径：`https://<org>.github.io/<repo>/dev/extras-health/`。
-   - **2026-10-24 前从未落盘**：`charts` 步骤把入参名写成 `raw-data-file`（并多写一个
-     `output-storage`），两者都不是该 action 的入参；唯一的必填项 `output-file-path` 于是回退成
-     仓库目录，runner 报 `Invalid value for 'output-file-path' input: … is not a file`，
-     趋势图从未成功发布（`gh-pages` 存在，`dev/extras-health/` 404）。且因为 `collect` 腿对
-     缺失 `coverage.xml` 是「按无数据处理」的优雅降级，`benchmark.json` 一直是 `[]` 而 job 恒绿，
-     R1-R4 从未真跑过。现由 `tests/test_coverage_gate_contract.py` 钉注入参名与
-     `$GITHUB_OUTPUT` 两类「配了但没接线」的缺陷。
-3. **每周 Issue 摘要** 每周一 UTC 09:09 向固定看板 #11 评论最近一份已发布的夜间采样，包括各模块覆盖率、失败用例和趋势图链接。默认分支手动触发并勾选 `force_report` 也可发送摘要。周报不采样，手动采集只生成预览产物。
+### 核对 Codecov 接收情况
 
-## 4. 劣化熔断与升级机制（阈值规则）
+`test` 和 `extras` 分别保存覆盖率及 JUnit 产物。独立的 `codecov` 任务在 Ubuntu 上下载同次运行的 `coverage.xml`，使用 GitHub OIDC 上传。仅上传任务申请 `id-token: write`。外部 fork PR、Dependabot 和已取消的运行跳过上传。
 
-`tools/extras_health.py` 的 `evaluate()` 使用覆盖率策略中的 `HEALTH_RULES`。本地模拟可传 `--config` 覆盖夜间阈值。
+| 来源 | 预期报告名 | Codecov flag | 份数 |
+|---|---|---|---:|
+| 三系统主矩阵 | `coverage-<os>-py<version>` | `ubuntu-latest`、`windows-latest`、`macos-latest`，与 `<os>` 一致 | 12 |
+| Ubuntu 可选模块 | `coverage-extras-ubuntu-latest-py3.12` | `extras-ubuntu` | 1 |
+| macOS 可选模块 | `coverage-extras-macos-latest-py3.12` | `extras-macos` | 1 |
+
+1. 选择一次有上传权限的工作流运行，记录对应的目标提交。PR 使用源分支 HEAD，其他事件使用 `github.sha`。对照表格核对 14 份产物及各任务摘要。
+2. 对每份报告检查下载结果、文件是否有效、OIDC 认证和 Codecov CLI 的入队日志。缺失时先查对应测试任务的产物，认证失败时核对事件和工作流权限。
+3. 按提交、报告名、flag 和时间核对 Codecov 服务端的接收记录。`fail_ci_if_error: false` 使上传失败不阻断 CI，任务成功本身无法证明报告已入库。两个 extras flag 使用 `carryforward`，核验时排除沿用的历史值。
+4. 修改矩阵后运行 `python -m pytest tests/test_coverage_gate_contract.py::test_codecov_uploads_match_all_coverage_artifacts` 验证产物映射。此测试仅检查本地工作流配置。另见 [Codecov 配置](../codecov.yml)中的核心补丁检查和 extras 信息标记。
+
+### 趋势图与周报
+
+夜间历史发布成功后，`charts` 任务从 `extras-health-out` 读取 `benchmark.json`，把各模块覆盖率写入 `gh-pages` 的 [dev/extras-health/](https://github.com/QianQianLuLu1/FlashGaze/tree/gh-pages/dev/extras-health)。启用 Pages 后可在网站查看趋势。
+
+每周一 UTC 09:09，工作流把最近一次已发布的夜间采样摘要发送到[固定看板 #11](https://github.com/QianQianLuLu1/FlashGaze/issues/11)。周报仅读取历史。手动采集可预览判定结果，不会推进历史、修改锁或专用告警。在默认分支手动触发并勾选 `force_report` 还可发送周报。
+
+## 4. 夜间告警与严格模式
+
+[判定程序](../tools/extras_health.py)使用覆盖率策略的 `HEALTH_RULES`。R1、R2、R4 的覆盖率条件和 R5 只检查设置了逐模块下限的 MCP、WebUI 和 XLSX（`JUDGED_MODULES`）。R3 跟踪整个采样测试集，持续失败也可升级为 R4。
 
 <!-- BEGIN health-rules -->
 | 规则 | 条件 | 级别 | 动作 |
@@ -78,113 +75,50 @@
 | **R5** 恢复 | 连续 2 份有效夜间采样均无告警，判定模块均达到 70%，有用例实际执行且 pytest 成功、无失败 | recovered | 确认清锁后关闭专用告警 |
 <!-- END health-rules -->
 
-**历史与有效性**
+### 历史与有效性
 
-- 默认分支的夜间任务（UTC 19:17）独立检出 `gh-pages`，从 `dev/extras-health/history.json` 读取历史数组。仅在分支可读且尚无此文件时从空数组开始。文件损坏、读取失败或发布时历史已被并发改写都会中止操作。
-- 每条新记录使用 `schema_version=2`，包括 `run_id`、时间、覆盖率、失败用例、pytest 结果、有效性、判定和按规则及对象区分的连续告警次数。每次仅追加一条，推送并从远端核对成功后才可更改锁或告警。已发布及更早的运行编号会跳过，重跑不会重复采样或重放操作。若下游失败，下一夜根据最新判定再执行。
-- 缺失任一判定模块的覆盖率、无有效 JUnit、全部用例跳过或报告与 pytest 结果矛盾，都会使本次样本无效。无效样本仍记录，和旧格式历史一样会打断连续判定。已知覆盖率仍可触发 R1 或 R4 绝对线。真实失败且报告一致的测试运行可以参与 R3。
-- 例如同一用例连续失败五夜，第三夜发出告警，第五夜加锁。之后至少两夜连续达标才会清锁。单独的 R1 告警不会因时间累积升级。
-- 告警仅复用或关闭带 `extras-health` 标签、由 `github-actions[bot]` 创建且正文以 `<!-- flashgaze:extras-health-alert:v1 -->` 开头的 Issue。固定看板 #11、其他 Issue 和 PR 均排除。
+- 默认分支的夜间任务在 UTC 19:17 触发，独立检出 `gh-pages`，从 `dev/extras-health/history.json` 读取历史。分支可读但文件尚不存在时从空数组开始。损坏或并发变更的历史会中止发布。
+- 每次追加一条 `schema_version=2` 的记录，包含运行编号、时间、覆盖率、失败用例、pytest 结果、有效性、判定和按对象区分的连续告警次数。重复或过旧的运行编号会跳过。只有推送并回读确认后才更新严格模式和告警。
+- 缺少任一判定模块的覆盖率、JUnit 无效、全部用例跳过或报告与 pytest 结果矛盾会使样本无效。无效样本和旧格式历史会打断连续判定，已知覆盖率仍可触发 R1 或 R4 绝对线。真实失败且报告一致的测试可计入 R3。
+- 例如同一用例连续失败五夜，第三夜告警，第五夜升级并加锁。单独的 R1 告警不会随时间升级。
 
-> **「判定集内」= `JUDGED_MODULES`（`mcp_server` / `webui.app` / `xlsx_exporter`，即覆盖率策略中
-> 设有逐模块下限的 3 个）**。`deduplicator` / `portrait_engine` 只观测不判死，
-> 理由与代价见本节下方的口径说明。R3 不设模块范围。
+### 判定结果与锁
 
-> **✅ 与 §2.1 的口径冲突（2026-10-24 记录 → 2026-10-25 已采方向②收口）**：§2.1 明确接受
-> `deduplicator` / `portrait_engine` 的**降级路径**数字（52.33% / 47.62%，因本地缺
-> `imagededup` / `face_recognition`），故**不给它们设逐模块 floor**；而本表的 R1/R4 原是按
-> 「任一模块」的绝对线判定的。链路接通后这条冲突立即生效：CI run `40134963461` 的
-> `decision.json` 实测 `decision=critical`，criticals 唯一一条即 R4 `portrait_engine 47.62%`
-> ——一个**测量口径问题伪装成质量临界**，并且要把 `.github/extras-strict.lock` 真的推进 `main`。
->
-> **采方向②**：R1/R2/R4/R5 的判定集合限定为 `JUDGED_MODULES` = 「已设逐模块 floor 的 3 个
-> 模块」（`mcp_server` / `webui.app` / `xlsx_exporter`），另两模块**只观测不判死**——仍进
-> `snapshot.json` / `benchmark.json` / 趋势图，Issue 表格里逐行标注「（观测项，不参与
-> R1/R2/R4/R5 判定）」，避免读 Issue 的人把「没告警」误读成「没数据」。
-> - **判定集与 floor 表锁死**：`tests/test_coverage_gate_contract.py::
->   test_extras_health_judged_modules_match_ci_floors` 双向相等，将来给 dedup/portrait 补
->   逐模块 floor 却忘了同步判定集（或反过来）立即判红。
-> - **R5 必须同步收敛**（否则口径不一致会往另一个方向坏）：恢复条件若仍按全集判，
->   portrait 的降级口径会让「锁一旦写上就永远解不掉」，自愈机制形同虚设。
->   由 `tests/test_extras_health_rules.py::test_persistent_failure_escalates_and_two_clean_runs_recover` 验证。
-> - **R3 不受影响**：用例持续失败是平台无关的质量信号，仍对全部测试生效。
-> - **观测边界** 预检模型导入不改变 `JUDGED_MODULES`。dedup 和 portrait 的覆盖率仍进入总量和趋势图，单项下滑不单独触发加锁。
->
-> **同时修掉的管道缺陷**：`tools/extras_health.py` 用退出码 2 表达 critical，而
-> `Evaluate health` 步骤未兜非零码 → 步骤判红 → 下方「写锁 / 建 Issue / 关 Issue」三处
-> （均无 `if: always()`）整批 skipped，即 R4 熔断**被自己的退出码第二次掐断**（第一次是
-> 引号 heredoc 里 `$GITHUB_OUTPUT` 不展开，见 §4.9）。现步骤只放行 rc=2、其它非零码原样退出。
-> 详见 pitfalls §3.12 与 fixes §4.10。
+`extras_health.py` 正常完成判定后，以 0 表示 `ok`、`warning` 或 `recovered`，以 2 表示 `critical`。工作流会读取 `decision.json` 决定后续动作，其他非零退出码会中止该步骤。测试失败时夜间任务继续采集 JUnit，主 CI 的 `extras` 仍会失败。
 
-**退出码语义（调用方必读）：**
+写锁或清锁前，工作流核对默认分支最新提交和测试期间锁文件的变化。它只在最新提交上更改锁文件，最多尝试五次，推送后复查提交及锁状态。检测到锁被人工修改或分支历史被改写时停止。写锁失败仍尝试告警，清锁失败则保留告警。若分支保护禁止机器人直推，可通过 PR 维护锁文件。
 
-| rc | 含义 | 调用方应做 |
-|---|---|---|
-| 0 | `ok` / `warning` / `recovered` | 继续执行下游步骤 |
-| 2 | `critical`（R4 命中） | **不是崩溃**：继续执行，由写锁 / 建 Issue 步骤落实动作 |
-| 其它 | 脚本崩溃 / 输入异常 | 步骤判红，需查脚本或输入文件 |
+只更新或关闭由 `github-actions[bot]` 创建、带 `extras-health` 标签且正文以 `<!-- flashgaze:extras-health-alert:v1 -->` 开头的专用告警。固定看板、其他 Issue 和 PR 均排除。
 
+## 5. 本地复验与配置
 
-**严格模式如何加严覆盖率门槛**
-
-```
-nightly 采集 → extras_health.py 判定 → 发布并回读核对历史
-   ├─ critical → git commit .github/extras-strict.lock（推回分支）
-   │             ↓ 下次任意 PR
-   │     ci.yml check-strict job 检出锁 → strict=true
-   │             ↓
-   │     extras job strict 步骤：5 模块总下限在无条件 hard floors（50%）之上
-   │     加严到 60（治理 R1 告警线）
-   │             ↓
-   │     覆盖率未修回标线的 PR 被阻塞，强制修复
-   └─ recovered → git rm .github/extras-strict.lock → extras 恢复基础硬门槛
-```
-
-定时任务按上表 R5 的恢复条件自动清锁。
-
-**推送与并发** 工作流串行执行。每次写锁或清锁前先获取默认分支最新提交，检查测试期间锁文件是否变动。已锁不重写，已清不重删。无关提交保留，只在最新提交上更改锁文件，最多尝试 5 次。推送后再次核对远端提交和锁状态。锁被人工修改或分支历史被改写时停止，避免覆盖。写锁失败仍尝试发出告警，清锁失败则保留告警。若默认分支保护规则禁止机器人直推，需另行安排通过 PR 修改锁。
-
-> sentinel 必须被 git 跟踪（不被 `.gitignore` 忽略）才能被 PR checkout 读到——它由 CI 提交进仓库，天然满足。
-
-## 5. 工程落地与日常规范
-
-### 5.1 仓库接入与告警负责人
-
-1. 本仓库使用[固定看板 #11](https://github.com/QianQianLuLu1/FlashGaze/issues/11)。在其他仓库部署时，先设置 `extras-health.yml` 的 `env.EXTRAS_HEALTH_ISSUE`，使用目标仓库的看板编号。
-2. 确认仓库已启用 **Settings → Pages**，源分支 `gh-pages`（benchmark.yml 已在使用，通常已就绪）。
-3. GitHub Actions 为任务提供 `GITHUB_TOKEN`，写锁、发布历史与维护告警需要相应权限。Codecov 通过独立任务申请 OIDC 短时令牌。按 §3 核对接收记录。
-4. 新建或更新专用告警后，默认追加负责人 `QianQianLuLu1`。可在 `tools/extras_health.py` 的 `MODULE_OWNERS` 按模块点号名覆盖，或在 `--config` 文件中设置 `"module_owners": {"flashgaze.webui.app": "username"}`。只接受 GitHub 用户名。R3 无对应模块时由默认负责人处理。指派按用户名去重，保留现有负责人。权限不足或 GitHub 未接受指派时仅在运行日志发出警告。固定看板 #11、周报、恢复关单和手动采集均不指派。
-5. 当 `--config` 文件不可读、JSON 结构错误或规则参数无效时，判定程序会告警并使用默认配置。单个模块的用户名无效时只回退该负责人的设置。阈值和窗口参数的合法范围见 `tools/extras_health.py` 中的 `_health_config`。
-
-### 5.2 开发者日常规范
-
-在仓库根目录用独立虚拟环境复现 CI 的 extras 测试。逐模块门槛见 §2.1。
+在仓库根目录的独立 Python 3.12 环境中复现可选模块检查。
 
 ```bash
 python -m pip install -r .github/requirements-extras.txt
 python -c "import face_recognition_models"
-python -m pytest tests/ -v -m "not e2e and not golden_cv" --cov=flashgaze --cov-config=.coveragerc-extras
+python -m pytest tests/ -v -m "not e2e and not golden_cv" --cov=flashgaze --cov-config=.coveragerc-extras --cov-report=xml:coverage.xml --junitxml=junit.xml
+python -m tools.coverage_policy --gate
 ```
 
-- **关注每周摘要 Issue**：趋势下滑或新增告警时优先处理，避免在 R4 临界后被锁阻塞。
-- **dependabot / 升级后**：重型依赖（gradio、mcp、face_recognition）版本变动可能拉低覆盖率或引入失败，留意 `extras-health` Issue。
-- **被锁阻塞时** 修复可选模块质量，达到 R5 后等待自动清锁。需要连续两次有效且健康的夜间采样。
-- **紧急放行** 如确需人工改锁，维护者应在告警中记录原因。若与夜间任务并发，任务检测到变更后会停止改锁。
+存在严格模式标记时，额外执行 `python -m tools.coverage_policy --gate --strict`。该命令单独检查加严后的合计下限，基础门槛和逐模块检查仍由上面的 `--gate` 执行。
 
-### 5.3 维护成本与边界
+```bash
+python -m pytest tests/test_coverage_gate_contract.py tests/test_extras_health_rules.py tests/test_health_history.py
+node --test .github/scripts/extras-health.test.cjs
+```
 
-- 夜间任务使用 Ubuntu 和 Python 3.12，周报仅读取已发布历史。两者独立于日常 PR 门禁。
-- 用 `python -m pytest tests/test_extras_health_rules.py tests/test_health_history.py` 验证判定、退出码和历史发布。用 `node --test .github/scripts/extras-health.test.cjs` 验证写锁、告警和周报。测试只使用本地临时 Git 仓库和模拟的 Issue 接口。
-- 夜间阈值由 `tools/coverage_policy.py` 的 `HEALTH_RULES` 定义，`DEFAULT_CONFIG` 引用这份规则。修改默认值后按 §2.1 同步并复验。`--config` 仅覆盖当前执行。
-- 主矩阵、extras 覆盖率下限、锁定时的加严规则和快照分流由 `tests/test_coverage_gate_contract.py` 核对。
+- 在其他仓库部署时，设置工作流的 `EXTRAS_HEALTH_ISSUE`，检查写入趋势分支、锁文件和 Issue 所需的权限。
+- 专用告警默认指派给 `QianQianLuLu1`。可通过 `MODULE_OWNERS` 按模块覆盖。程序的 `--config` 参数可在单次运行中调整规则和 `module_owners`。配置不可读、结构错误或规则参数无效时，程序告警并使用默认值。无效用户名只影响对应的负责人设置。
+- 指派时保留已有负责人。指派失败会显示警告。固定看板、周报、恢复关单和手动预览均不指派负责人。
 
 ## 6. 故障排查
 
-| 现象 | 可能原因 | 处理 |
-|---|---|---|
-| 趋势图不更新 | gh-pages 未启用或 `charts` job 权限不足 | 检查 Settings→Pages 与 `permissions: contents: write` |
-| 每周摘要未发 | `EXTRAS_HEALTH_ISSUE` 为空 | 填入 tracking Issue 编号 |
-| 重复出现告警 | 专用告警被移除标记或标签 | 检查机器人身份、正文标记、`extras-health` 标签和开放状态 |
-| 历史未推进 | 取消、重复或过旧的运行、手动采集、历史校验失败 | 查看 `history`、`eval` 和 `persist` 步骤及远端历史。损坏的历史应从 Git 记录中恢复 |
-| 一直未解锁 | 有无效样本、持续告警或远端锁发生变更 | 查看最近两条记录的 `valid`、`pytest_outcome`、模块覆盖率与判定，再核对 `sentinel` 步骤 |
-| 锁误触发 | 覆盖率数据异常（如某模块源码被整文件 omit） | 检视 `coverage.xml` 是否被 `.coveragerc-extras` 正确 source；必要时人工清锁并记录 |
+| 现象 | 核查步骤 |
+|---|---|
+| 趋势图未更新 | 先核对夜间历史是否已发布，再检查 `charts` 的输入产物和推送权限。分支已有数据但网页未更新时，检查 Pages 来源。 |
+| 周报未发送 | 核对默认分支、定时事件或 `force_report`、固定看板编号及 Issue 写入权限。 |
+| 反复创建告警 | 检查机器人身份、正文标记、标签和现有告警的开放状态。 |
+| 历史未推进 | 查看 `history`、`eval` 和 `persist` 步骤，区分手动预览、重复运行、取消和历史校验失败。 |
+| 严格模式未解除 | 检查最近两条记录的有效性、pytest 结果、覆盖率及判定，再核对 `sentinel` 步骤和远端锁状态。 |
+| 覆盖率异常 | 核对 `.coveragerc-extras` 的测量和报告范围，检查覆盖率数据库是否包含分支信息及五个模块。 |

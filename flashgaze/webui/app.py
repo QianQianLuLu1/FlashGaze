@@ -361,9 +361,9 @@ def build_app(
                     )
                     no_downscale = gr.Checkbox(
                         elem_id="fg-no-downscale",
-                        label="禁用降采样",
+                        label="跳过 CV 预缩放",
                         value=False,
-                        info="--no-downscale",
+                        info="--no-downscale，清晰度和噪点评分仍会限制尺寸",
                     )
 
                 dedup_threshold = gr.Number(
@@ -408,16 +408,16 @@ def build_app(
                         label="VLM 提供商",
                         choices=list(SUPPORTED_VLM_PROVIDERS),
                         value=env_provider,
-                        info="对应 --vlm-provider；所有 provider 走内置 pin-IP 直连层，无需 litellm（litellm 仅可选兜底）",
+                        info="对应 --vlm-provider，内置直连客户端无需 LiteLLM",
                     )
                     workers = gr.Number(
                         elem_id="fg-workers",
-                        label="并发线程数",
+                        label="并发数",
                         value=env_workers,
                         precision=0,
                         minimum=1,
                         maximum=64,
-                        info="对应 --workers",
+                        info="对应 --workers，控制 CV 进程和 VLM 线程的并发数",
                     )
                 api_key = gr.Textbox(
                     elem_id="fg-api-key",
