@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797806079496,
+  "lastUpdate": 1797903393550,
   "repoUrl": "https://github.com/QianQianLuLu1/FlashGaze",
   "entries": {
     "FlashGaze Extras Coverage": [
@@ -3542,6 +3542,63 @@ window.BENCHMARK_DATA = {
             "range": "RANGE",
             "unit": "%",
             "extra": "2026-12-20T22:34:24.569491+00:00"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "QianQianLuLu1",
+            "username": "QianQianLuLu1",
+            "email": "283140742+QianQianLuLu1@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "QianQianLuLu1",
+            "username": "QianQianLuLu1",
+            "email": "283140742+QianQianLuLu1@users.noreply.github.com"
+          },
+          "id": "b96d502d6a7bde7eedb7591c00c2ca97a8d10001",
+          "message": "fix: 保留 WebUI 零权重并让 MCP 省略降采样参数时继承配置\n\n仅提交已启用维度的权重，有效滑块全零时沿用配置。MCP 预检和执行区分省略与显式 false，保持工具签名及入参类型兼容。\n\n增加表单、浏览器和五工具配置回归，使用 4K 与 2048 像素图片验证 stdio 评分、导出与清理预览。",
+          "timestamp": "2026-12-21T13:07:58Z",
+          "url": "https://github.com/QianQianLuLu1/FlashGaze/commit/b96d502d6a7bde7eedb7591c00c2ca97a8d10001"
+        },
+        "date": 1797903392603,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "flashgaze.mcp_server",
+            "value": 90.82,
+            "range": "RANGE",
+            "unit": "%",
+            "extra": "2026-12-22T01:36:04.987393+00:00"
+          },
+          {
+            "name": "flashgaze.webui.app",
+            "value": 86,
+            "range": "RANGE",
+            "unit": "%",
+            "extra": "2026-12-22T01:36:04.987393+00:00"
+          },
+          {
+            "name": "flashgaze.core.xlsx_exporter",
+            "value": 100,
+            "range": "RANGE",
+            "unit": "%",
+            "extra": "2026-12-22T01:36:04.987393+00:00"
+          },
+          {
+            "name": "flashgaze.core.deduplicator",
+            "value": 86.05,
+            "range": "RANGE",
+            "unit": "%",
+            "extra": "2026-12-22T01:36:04.987393+00:00"
+          },
+          {
+            "name": "flashgaze.core.portrait_engine",
+            "value": 62.22,
+            "range": "RANGE",
+            "unit": "%",
+            "extra": "2026-12-22T01:36:04.987393+00:00"
           }
         ]
       }
