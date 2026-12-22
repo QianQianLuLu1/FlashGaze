@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797858709523,
+  "lastUpdate": 1797898331324,
   "repoUrl": "https://github.com/QianQianLuLu1/FlashGaze",
   "entries": {
     "Benchmark": [
@@ -7108,6 +7108,91 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.000013957523752980089",
             "extra": "mean: 490.49229999695854 usec\nrounds: 10"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "QianQianLuLu1",
+            "username": "QianQianLuLu1",
+            "email": "283140742+QianQianLuLu1@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "QianQianLuLu1",
+            "username": "QianQianLuLu1",
+            "email": "283140742+QianQianLuLu1@users.noreply.github.com"
+          },
+          "id": "b96d502d6a7bde7eedb7591c00c2ca97a8d10001",
+          "message": "fix: 保留 WebUI 零权重并让 MCP 省略降采样参数时继承配置\n\n仅提交已启用维度的权重，有效滑块全零时沿用配置。MCP 预检和执行区分省略与显式 false，保持工具签名及入参类型兼容。\n\n增加表单、浏览器和五工具配置回归，使用 4K 与 2048 像素图片验证 stdio 评分、导出与清理预览。",
+          "timestamp": "2026-12-21T13:07:58Z",
+          "url": "https://github.com/QianQianLuLu1/FlashGaze/commit/b96d502d6a7bde7eedb7591c00c2ca97a8d10001"
+        },
+        "date": 1797898330309,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "benchmarks/test_batch_bench.py::test_score_batch_small_20",
+            "value": 18.517255573107608,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0008801931740027578",
+            "extra": "mean: 54.00368299999533 msec\nrounds: 3"
+          },
+          {
+            "name": "benchmarks/test_batch_bench.py::test_score_batch_full_100_2000x1500",
+            "value": 0.41600930563339344,
+            "unit": "iter/sec",
+            "range": "stddev: 0.013919897890494536",
+            "extra": "mean: 2.4037923826666656 sec\nrounds: 3"
+          },
+          {
+            "name": "benchmarks/test_cv_engine_bench.py::test_evaluate_2000x1500",
+            "value": 17.411682185773948,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000784530280363276",
+            "extra": "mean: 57.43270462500405 msec\nrounds: 8"
+          },
+          {
+            "name": "benchmarks/test_cv_engine_bench.py::test_evaluate_512x384",
+            "value": 262.2210754422518,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000063774929062646",
+            "extra": "mean: 3.8135759999970986 msec\nrounds: 8"
+          },
+          {
+            "name": "benchmarks/test_cv_engine_bench.py::test_compute_sharpness_inmemory",
+            "value": 2511.983094220401,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000016590383796409962",
+            "extra": "mean: 398.0918511357864 usec\nrounds: 2069"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_decode_bgr_jpeg_2000x1500",
+            "value": 28.82934179372165,
+            "unit": "iter/sec",
+            "range": "stddev: 0.003916705467194772",
+            "extra": "mean: 34.68688280000123 msec\nrounds: 10"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_downscale_inter_area_3840",
+            "value": 66.018029078114,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00016560162797579512",
+            "extra": "mean: 15.14737737500127 msec\nrounds: 64"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_encode_bgr_b64_2000x1500",
+            "value": 130.90032412178223,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0002878858883660602",
+            "extra": "mean: 7.639400488188683 msec\nrounds: 127"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_iter_images_scan",
+            "value": 3206.446753607267,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000009443177824162035",
+            "extra": "mean: 311.87169999782327 usec\nrounds: 10"
           }
         ]
       }
