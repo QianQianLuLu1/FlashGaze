@@ -17,6 +17,7 @@ from typing import Any
 
 import pytest
 
+from flashgaze.cli.entry import main
 from flashgaze.core.cv_engine import CVEngine
 from flashgaze.core.hybrid_scorer import HybridScorer
 from flashgaze.models.schemas import Config, ImageScore
@@ -58,6 +59,65 @@ def test_discover_builtin() -> None:
     names = [p.name for p in plugins]
     assert "aesthetics" in names
     assert any(isinstance(p, AestheticsPlugin) for p in plugins)
+
+
+@pytest.mark.parametrize(
+    ("enabled", "user_setting", "extra", "expected"),
+    [
+        pytest.param(False, "1", True, set(), id="stage-off"),
+        pytest.param(True, None, False, set(), id="builtin-only"),
+        pytest.param(True, "1", False, {"user"}, id="user-opt-in"),
+        pytest.param(True, None, True, {"extra"}, id="extra-only"),
+        pytest.param(True, "0", True, {"extra"}, id="user-off"),
+        pytest.param(True, "1", True, {"user", "extra"}, id="both"),
+    ],
+)
+def test_cli_plugin_directories(
+    tmp_path: Path,
+    sharp_img: str,
+    monkeypatch: pytest.MonkeyPatch,
+    enabled: bool,
+    user_setting: str | None,
+    extra: bool,
+    expected: set[str],
+) -> None:
+    """分别观察模块加载和实际评分，避免加载后跳过评分掩盖用户目录误启用。"""
+    photos = tmp_path / "photos"
+    photos.mkdir()
+    shutil.copy2(sharp_img, photos)
+    user_dir = tmp_path / ".flashgaze" / "plugins"
+    extra_dir = tmp_path / "trusted-plugins"
+    monkeypatch.setattr("flashgaze.plugins._USER_PLUGIN_DIR", user_dir)
+    monkeypatch.delenv("FLASHGAZE_CONFIG_FILE", raising=False)
+    if user_setting is None:
+        monkeypatch.delenv("FLASHGAZE_USER_PLUGINS", raising=False)
+    else:
+        monkeypatch.setenv("FLASHGAZE_USER_PLUGINS", user_setting)
+
+    scripts = [user_dir / "user.py", extra_dir / "extra.py"]
+    for script in scripts:
+        script.parent.mkdir(parents=True)
+        script.write_text(
+            "__flashgaze_plugin__ = True\n"
+            "from pathlib import Path\n"
+            "from flashgaze.plugins.base import ScoringPlugin\n"
+            "source = Path(__file__)\n"
+            "source.with_suffix('.loaded').touch()\n"
+            "class Probe(ScoringPlugin):\n"
+            "    name = source.stem\n"
+            "    def evaluate(self, img_path):\n"
+            "        source.with_suffix('.evaluated').touch()\n",
+            encoding="utf-8",
+        )
+
+    args = ["score", str(photos), "--no-vlm", "--workers", "1"]
+    if enabled:
+        args.append("--enable-plugins")
+    if extra:
+        args.extend(["--plugin-dir", str(extra_dir)])
+    assert main(args) == 0
+    for suffix in (".loaded", ".evaluated"):
+        assert {s.stem for s in scripts if s.with_suffix(suffix).exists()} == expected
 
 
 def test_plugin_evaluate(fixtures_dir: Path, tmp_path: Path) -> None:
@@ -375,3 +435,25 @@ def test_plugin_valid_score_applied(monkeypatch: pytest.MonkeyPatch, photo_dir: 
     for path, base in baseline.items():
         expected = round(max(0.0, min(100.0, base + added)), 2)
         assert scores[path] == expected
+
+
+@pytest.mark.parametrize("stage", ["module", "constructor"])
+def test_plugin_exit_isolated_after_marker_check(
+    stage: str, tmp_path: Path, capsys: pytest.CaptureFixture[str], caplog: pytest.LogCaptureFixture
+) -> None:
+    failure = "print('unexpected stdout'); raise SystemExit(17)"
+    if stage == "constructor":
+        failure = (
+            "from flashgaze.plugins.base import ScoringPlugin\n"
+            "class Broken(ScoringPlugin):\n"
+            "    name = 'broken'\n"
+            "    def evaluate(self, img_path): return None\n"
+            "    def __init__(self): " + failure
+        )
+    (tmp_path / "broken.py").write_text(
+        "__flashgaze_plugin__ = True\n" + failure + "\n", encoding="utf-8"
+    )
+    plugins = discover_plugins(str(tmp_path))
+    assert "aesthetics" in {p.name for p in plugins}
+    assert "broken.py" in caplog.text
+    assert "unexpected stdout" not in capsys.readouterr().out

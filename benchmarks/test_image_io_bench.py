@@ -42,6 +42,6 @@ def test_encode_bgr_b64_2000x1500(benchmark: BenchmarkFixture, large_jpeg: str) 
 
 def test_iter_images_scan(benchmark: BenchmarkFixture, mixed_dir: str) -> None:
     """扫描 12 张混合图的目录（os.walk + 扩展名过滤 + 排序）。"""
-    found = benchmark.pedantic(lambda: list(iter_images(mixed_dir)), rounds=10, warmup_rounds=1)
+    found = benchmark.pedantic(lambda: list(iter_images(mixed_dir)), rounds=100, warmup_rounds=1)
     assert len(found) == 12
     assert all(Path(p).suffix == ".jpg" for p in found)

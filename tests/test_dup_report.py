@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -81,6 +82,51 @@ def test_report_uses_one_parse_per_file_and_no_fabricated_counts(
     assert "待核对" in manual and "7+" not in manual
 
 
+def test_over_target_report_matches_json(sources: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """两种窗口都超出目标时，仍成功输出同一次扫描的实际值。"""
+    sample = "".join(f"value = {i}\n" for i in range(14))
+    for directory in ("tests", "benchmarks"):
+        (sources / directory / "sample.py").write_text(sample, encoding="utf-8")
+    # 给各行不同的计数，互换两行的值也必须能检出。两个日志函数各含一次序列化。
+    code = (
+        "def mark_selected(): pass\n"
+        "def log_a(path):\n    with path.open('a') as f: f.write(json.dumps(1))\n"
+        "def log_b(path):\n    with path.open('a') as f: f.write(json.dumps(2))\n"
+        + "ScoringOptions()\n" * 4
+        + "CVResult(sharpness=0.0)\n" * 5
+        + "PortraitResult(face_count=0)\n" * 6
+        + "_error(3)\n" * 8
+        + "path.resolve()\n" * 9
+        + "json.dumps(1)\n" * 8
+        + "int(ExitCode.SUCCESS)\n" * 11
+    )
+    (sources / "flashgaze" / "sample.py").write_text(code, encoding="utf-8")
+    output = sources / "report.json"
+    assert dup_report.main(["--json", str(output)]) == 0
+    report = json.loads(output.read_bytes())
+    text = capsys.readouterr().out
+    assert report["files_scanned"] == 3 and "文件数: 3" in text
+    # 独立按展示名称取行，避免与渲染器共用同一份字段映射。
+    for label, field, count, target in (
+        ("8 行", "cross_file_dup_groups_8", 7, "≤6"),
+        ("12 行", "cross_file_dup_groups_12", 3, "0"),
+        ("ScoringOptions(", "scoring_options_calls", 4, "≤18"),
+        ("CVResult(", "cv_error_placeholders", 5, "≤2"),
+        ("PortraitResult(", "portrait_placeholders", 6, "≤3"),
+        ("_error(", "error_magic_calls", 8, "0"),
+        (".resolve()", "resolve_calls", 9, "≤70"),
+        ("noqa:", "ble001_noql_comments", 0, "≤35"),
+        ("json.dumps(", "json_dumps_calls", 10, "≤30"),
+        ("入选算法", "selection_implementations", 1, "1"),
+        ("JSONL", "jsonl_implementations", 2, "1 套"),
+    ):
+        assert report[field] == count
+        (row,) = (line for line in text.splitlines() if line.startswith(label))
+        assert re.search(rf"\s+{count}\s+{target}$", row), row
+    assert report["error_exitcode_calls"] == 11
+    assert "_error 魔数 8 次 / int(ExitCode.*) 11 次" in text
+
+
 @pytest.mark.parametrize("problem", ["missing", "empty", "syntax"])
 def test_incomplete_scan_fails_without_publishing(sources: Path, problem: str) -> None:
     script = sources / "tools" / "dup_report.py"
@@ -98,6 +144,7 @@ def test_incomplete_scan_fails_without_publishing(sources: Path, problem: str) -
     )
     assert result.returncode != 0
     assert b"benchmarks" in result.stderr
+    assert not result.stdout
     assert not (sources / "_dup_anchors.json").exists()
 
 

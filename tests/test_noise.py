@@ -6,8 +6,11 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
+from flashgaze.core import cv_engine as cvm
 from flashgaze.core.cv_engine import _BRISQUE_API, _BRISQUE_MODEL_DIR, CVEngine
 
 # 模块级探测：依赖或模型缺失则跳过本文件全部测试
@@ -78,3 +81,38 @@ def test_evaluate_with_noise_does_not_affect_default(sharp_img: str) -> None:
     assert off_result.exposure == on_result.exposure
     assert off_result.composition == on_result.composition
     assert off_result.error == on_result.error
+
+
+def test_brisque_model_in_unicode_directory(
+    tmp_path: Path, sharp_img: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """OpenCV 在 Windows 上无法按 UTF-8 文件名打开打包模型。"""
+    assert _BRISQUE_MODEL_DIR is not None
+    folder = tmp_path / "安装位置" / "模型"
+    folder.mkdir(parents=True)
+    for name in cvm._BRISQUE_FILENAMES:
+        (folder / name).write_bytes((_BRISQUE_MODEL_DIR / name).read_bytes())
+    monkeypatch.setattr(cvm, "_BRISQUE_MODEL_DIR", folder)
+    monkeypatch.setattr(cvm, "_BRISQUE_CACHE_DIR", tmp_path / "unavailable")
+    monkeypatch.setattr(cvm, "_BRISQUE_FAILURE", None)
+    engine = CVEngine(enable_noise=True)
+    result = engine.compute_noise(sharp_img)
+    assert result is not None and 0 <= result <= 100
+    assert cvm._BRISQUE_FAILURE is None
+    assert {p.name for p in folder.iterdir()} == set(cvm._BRISQUE_FILENAMES)
+
+    # cwd 可以含非 ASCII 字符。将同一份模型以纯 ASCII 相对路径传给原生工厂，
+    # 确认没有改变 SVM 或 range 的读取方式及最终分数。
+    monkeypatch.chdir(folder)
+    monkeypatch.setattr(cvm, "_BRISQUE_MODEL_DIR", Path("."))
+    assert CVEngine(enable_noise=True).compute_noise(sharp_img) == result
+
+
+def test_brisque_memory_rejects_oversized_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model, ranges = (tmp_path / name for name in cvm._BRISQUE_FILENAMES)
+    model.write_bytes(b"too large")
+    monkeypatch.setattr(cvm, "_BRISQUE_MAX_BYTES", 8)
+    with pytest.raises(ValueError, match="文件过大"):
+        cvm._brisque_from_memory(_BRISQUE_API, model, ranges)

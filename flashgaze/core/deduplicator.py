@@ -7,22 +7,15 @@
 from __future__ import annotations
 
 import logging
-from typing import Any, cast
 
 from flashgaze.models.schemas import ImageScore
+from flashgaze.utils.optional import import_optional_or_none
 
 logger = logging.getLogger(__name__)
 
-# 模块级探测 imagededup 依赖
-try:
-    from imagededup.methods import PHash
-
-    _IMAGEDEDUP_AVAILABLE = True
-except ImportError:
-    # cast(Any)：装/不装 imagededup 两种环境下 mypy 都能通过
-    # （缺失时导入经 overrides 忽略为 Any，已装时 PHash 是真实类）
-    PHash = cast(Any, None)
-    _IMAGEDEDUP_AVAILABLE = False
+# 探测失败保持静默，available 供调用方区分降级。
+PHash = getattr(import_optional_or_none("imagededup.methods"), "PHash", None)
+_IMAGEDEDUP_AVAILABLE = PHash is not None
 
 
 class Deduplicator:
@@ -35,7 +28,7 @@ class Deduplicator:
         # threshold=None 时使用默认值 8（由调用方传入解析后的值）
         self.threshold = threshold if threshold is not None else 8
         self.available = _IMAGEDEDUP_AVAILABLE
-        self._phash = PHash() if _IMAGEDEDUP_AVAILABLE else None
+        self._phash = PHash() if self.available and PHash is not None else None
 
     def find_duplicates(
         self,

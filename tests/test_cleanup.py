@@ -509,34 +509,34 @@ def test_run_cleanup_reraises_brisque_integrity(
 # ──────────────────────────────────────────────────────────────────────────
 
 
-def test_exclusion_dirs_relative_export_and_backup(tmp_path: Path) -> None:
+def test_exclusion_dirs_relative_export_and_backup(canonical_tmp: Path) -> None:
     """相对 export_dir 解析到 ws 自身；backup 为 ws/.flashgaze_backup（C-01）。"""
     from flashgaze.utils.config import build_config
 
-    ws = tmp_path / "ws"
+    ws = canonical_tmp / "ws"
     ws.mkdir()
     config = build_config(str(ws), no_vlm=True)  # 默认 export_dir = "./精选"
 
-    excl = exclusion_dirs(config, ws.resolve())
+    excl = exclusion_dirs(config, ws)
     assert isinstance(excl, set)
-    assert (ws / "精选").resolve() in excl
-    assert (ws / ".flashgaze_backup").resolve() in excl
+    assert (ws / "精选") in excl
+    assert (ws / ".flashgaze_backup") in excl
     # 仅两项，不污染其它目录
-    assert excl == {(ws / "精选").resolve(), (ws / ".flashgaze_backup").resolve()}
+    assert excl == {(ws / "精选"), (ws / ".flashgaze_backup")}
 
 
-def test_exclusion_dirs_absolute_export_resolved_as_is(tmp_path: Path) -> None:
+def test_exclusion_dirs_absolute_export_resolved_as_is(canonical_tmp: Path) -> None:
     """绝对 export_dir 按原值 resolve，不拼到 ws（C-01）。"""
     from flashgaze.utils.config import build_config
 
-    ws = tmp_path / "ws"
+    ws = canonical_tmp / "ws"
     ws.mkdir()
-    abs_export = (tmp_path / "somewhere_else" / "out").resolve()
+    abs_export = canonical_tmp / "somewhere_else" / "out"
     config = build_config(str(ws), no_vlm=True, export_dir=str(abs_export))
 
-    excl = exclusion_dirs(config, ws.resolve())
+    excl = exclusion_dirs(config, ws)
     assert abs_export in excl
-    assert (ws / "精选").resolve() not in excl
+    assert (ws / "精选") not in excl
 
 
 def test_score_scan_excludes_export_dir(tmp_path: Path, fixtures_dir: Path) -> None:
@@ -566,93 +566,43 @@ def test_score_scan_excludes_export_dir(tmp_path: Path, fixtures_dir: Path) -> N
     assert "bk.jpg" not in seen  # 备份图被排除
 
 
-def test_score_images_passes_exclude_dirs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """score_images 入口把 exclusion_dirs 传入 iter_images（与 cleanup 对齐，C-01）。"""
-    # mcp 为可选 extras 依赖：缺失时跳过而非报错（与 tests/test_mcp_server.py:20 守卫对齐）
-    pytest.importorskip("mcp")
-    import flashgaze.mcp_server as mcp
-
-    calls: dict[str, Any] = {}
-    monkeypatch.setattr(
-        "flashgaze.core.pipeline.iter_images",
-        lambda directory, recursive=True, exclude_dirs=(): (
-            calls.setdefault("args", (directory, exclude_dirs)) or []
-        ),
-    )
-
-    ws = tmp_path / "ws"
+@pytest.mark.parametrize(
+    "tool", ["score_images", "export_selected_images", "cleanup_workspace_images", "run_cleanup"]
+)
+def test_shared_scan_passes_exclude_dirs(
+    canonical_tmp: Path, monkeypatch: pytest.MonkeyPatch, tool: str
+) -> None:
+    """MCP 和本地清理共用扫描入口，导出和备份目录不会进入待删集（C-01）。"""
+    ws = canonical_tmp / "ws"
     ws.mkdir()
     monkeypatch.setenv(ENV_MCP_ALLOWED_ROOTS, str(ws))
-    mcp.score_images(str(ws), no_vlm=True, workers=1)
+    calls: list[tuple[str, set[Path]]] = []
 
-    assert "args" in calls, "iter_images 应被 score_images 调用"
-    _, exclude_dirs_arg = calls["args"]
-    assert exclude_dirs_arg, "score_images 必须传入非空 exclude_dirs"
-    assert (ws / "精选").resolve() in exclude_dirs_arg
-    assert (ws / ".flashgaze_backup").resolve() in exclude_dirs_arg
+    def scan(
+        directory: str, recursive: bool = True, exclude_dirs: tuple[Path, ...] = ()
+    ) -> list[str]:
+        calls.append((directory, set(exclude_dirs)))
+        return []
 
+    monkeypatch.setattr("flashgaze.core.pipeline.iter_images", scan)
+    expected = {ws / "精选", ws / ".flashgaze_backup"}
+    kwargs: dict[str, Any] = {}
+    if tool == "export_selected_images":
+        dest = ws / "exported"
+        dest.mkdir()
+        kwargs["dest_dir"] = str(dest)
+        expected.add(dest)
+    if tool == "run_cleanup":
+        config = Config(directory=str(ws), no_vlm=True)
+        with pytest.raises(CleanupError, match="无支持格式"):
+            run_cleanup(str(ws), config, dry_run=True)
+    else:
+        pytest.importorskip("mcp")
+        import flashgaze.mcp_server as mcp
 
-def test_export_selected_images_passes_exclude_dirs(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """export_selected_images 入口把 exclusion_dirs 传入 iter_images（C-01）。"""
-    # mcp 为可选 extras 依赖：缺失时跳过而非报错（与 tests/test_mcp_server.py:20 守卫对齐）
-    pytest.importorskip("mcp")
-    import flashgaze.mcp_server as mcp
+        getattr(mcp, tool)(str(ws), no_vlm=True, workers=1, **kwargs)
 
-    calls: dict[str, Any] = {}
-    monkeypatch.setattr(
-        "flashgaze.core.pipeline.iter_images",
-        lambda directory, recursive=True, exclude_dirs=(): (
-            calls.setdefault("args", (directory, exclude_dirs)) or []
-        ),
-    )
-
-    ws = tmp_path / "ws"
-    ws.mkdir()
-    # dest_dir 必须位于 workspace 内（M2 路径穿越防护）；不可为 ws 的兄弟目录，否则
-    # export_selected_images 在调用 iter_images 前即返回参数错误。
-    dest = ws / "exported"
-    dest.mkdir()
-    monkeypatch.setenv(ENV_MCP_ALLOWED_ROOTS, str(ws))
-    mcp.export_selected_images(str(ws), no_vlm=True, workers=1, dest_dir=str(dest))
-
-    assert "args" in calls, "iter_images 应被 export_selected_images 调用"
-    _, exclude_dirs_arg = calls["args"]
-    assert exclude_dirs_arg, "export_selected_images 必须传入非空 exclude_dirs"
-    assert (ws / "精选").resolve() in exclude_dirs_arg
-    assert (ws / ".flashgaze_backup").resolve() in exclude_dirs_arg
-
-
-def test_cleanup_workspace_images_passes_exclude_dirs(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """cleanup_workspace_images（MCP 清理入口）也复用 exclusion_dirs 单一真源（C-01）。
-
-    同时验证 backup 目录经 resolve 后生效——此前该入口内联逻辑未对 backup 做
-    resolve，与 iter_images 内部按绝对路径比对不一致，会导致备份目录实际未被排除。
-    """
-    # mcp 为可选 extras 依赖：缺失时跳过而非报错（与 tests/test_mcp_server.py:20 守卫对齐）
-    pytest.importorskip("mcp")
-    import flashgaze.mcp_server as mcp
-
-    calls: dict[str, Any] = {}
-    monkeypatch.setattr(
-        "flashgaze.core.pipeline.iter_images",
-        lambda directory, recursive=True, exclude_dirs=(): (
-            calls.setdefault("args", (directory, exclude_dirs)) or []
-        ),
-    )
-
-    ws = tmp_path / "ws"
-    ws.mkdir()
-    mcp.cleanup_workspace_images(str(ws), no_vlm=True, workers=1)
-
-    assert "args" in calls, "iter_images 应被 cleanup_workspace_images 调用"
-    _, exclude_dirs_arg = calls["args"]
-    assert exclude_dirs_arg, "cleanup_workspace_images 必须传入非空 exclude_dirs"
-    assert (ws / "精选").resolve() in exclude_dirs_arg
-    assert (ws / ".flashgaze_backup").resolve() in exclude_dirs_arg
+    assert calls == [(str(ws), expected)]
 
 
 # ── C-05：cleanup 复用预评分，避免对已损坏/已评图重复解码与重算 ──
@@ -682,13 +632,13 @@ def _call_tracking_factory(calls: list[list[str]]) -> Callable[[Config], Any]:
 
 
 def test_resolve_scored_reuses_and_rescores(
-    tmp_path: Path, fixtures_dir: Path, monkeypatch: pytest.MonkeyPatch
+    canonical_tmp: Path, fixtures_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """_resolve_scored：scored 覆盖的复用、缺失的重算，最终顺序以 images 为准
     （trust_scored=True 显式信任路径，C-09）。"""
     from flashgaze.core.cleanup import _resolve_scored
 
-    ws = tmp_path / "ws"
+    ws = canonical_tmp / "ws"
     ws.mkdir()
     a, b, c = _copy_images(ws, ["a.jpg", "b.jpg", "c.jpg"], fixtures_dir)
     scored = _mk_scores([a, b], [True, False], [90.0, 10.0])  # a,b 已评分
@@ -700,9 +650,9 @@ def test_resolve_scored_reuses_and_rescores(
     # 仅 a,c 在磁盘（b 不在 images 中 → 被丢弃；c 缺失 → 重算）
     final, source = _resolve_scored([str(a), str(c)], scored, config, trust_scored=True)
 
-    paths = [Path(s.path).resolve() for s in final]
+    paths = [Path(s.path) for s in final]
     assert source == "caller"  # C-09：信任路径返回 caller 口径
-    assert paths == [a.resolve(), c.resolve()]
+    assert paths == [a, c]
     assert final[0].selected is True  # 默认 top=30 复算后复用项仍入选
     assert len(calls) == 1  # 仅 c 触发重算
     assert {Path(p).name for p in calls[0]} == {"c.jpg"}
@@ -921,7 +871,7 @@ def test_cleanup_workspace_images_reuse_scored_top_honored(
 
 
 def test_resolve_scored_untrusted_ignores_forged_scores(
-    tmp_path: Path, fixtures_dir: Path, monkeypatch: pytest.MonkeyPatch
+    canonical_tmp: Path, fixtures_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """默认（trust_scored=False）不信任入参分数：伪造高分无效，分数一律重算。
 
@@ -930,7 +880,7 @@ def test_resolve_scored_untrusted_ignores_forged_scores(
     """
     from flashgaze.core.cleanup import _resolve_scored
 
-    ws = tmp_path / "ws"
+    ws = canonical_tmp / "ws"
     ws.mkdir()
     a, b = _copy_images(ws, ["a.jpg", "b.jpg"], fixtures_dir)
     forged = _mk_scores([a, b], [True, False], [95.0, 5.0])  # 伪造：a 留 b 删
@@ -950,9 +900,9 @@ def test_resolve_scored_untrusted_ignores_forged_scores(
     config = build_config(str(ws), no_vlm=True)
     final, source = _resolve_scored([str(a), str(b)], forged, config)
 
-    by_path = {Path(s.path).resolve(): s for s in final}
-    assert by_path[a.resolve()].score == 5.0  # 引擎值；伪造的 95 分被丢弃
-    assert by_path[b.resolve()].score == 95.0
+    by_path = {Path(s.path): s for s in final}
+    assert by_path[a].score == 5.0  # 引擎值；伪造的 95 分被丢弃
+    assert by_path[b].score == 95.0
     assert source == "engine_with_caller_errors"
     assert len(calls) == 1
     assert {Path(p).name for p in calls[0]} == {"a.jpg", "b.jpg"}  # 全量重算
@@ -1522,9 +1472,9 @@ def test_actual_delete_moves_files_to_recycle_dir(tmp_path: Path, fixtures_dir: 
     assert all(p.read_bytes() == fixture_bytes for p in moved)  # 字节完整
 
 
-def test_actual_delete_writes_audit_manifest(tmp_path: Path, fixtures_dir: Path) -> None:
+def test_actual_delete_writes_audit_manifest(canonical_tmp: Path, fixtures_dir: Path) -> None:
     """每次实际删除在 workspace 内落盘审计清单，逐张含原路径/回收站路径/SHA256。"""
-    ws, paths = _mk_ws(tmp_path, fixtures_dir, 3)
+    ws, paths = _mk_ws(canonical_tmp, fixtures_dir, 3)
     scored = _mk_scores(paths, [True, False, False], [90.0, 10.0, 5.0])
 
     result = classify_and_delete(ws, scored, dry_run=False)
@@ -1533,7 +1483,7 @@ def test_actual_delete_writes_audit_manifest(tmp_path: Path, fixtures_dir: Path)
     assert raw_manifest is not None
     manifest = Path(raw_manifest)
     assert manifest.is_file()
-    assert manifest.parent == ws.resolve()
+    assert manifest.parent == ws
     assert manifest.name.startswith(".flashgaze_deleted_") and manifest.suffix == ".jsonl"
 
     records = _read_manifest(manifest)
@@ -1541,7 +1491,7 @@ def test_actual_delete_writes_audit_manifest(tmp_path: Path, fixtures_dir: Path)
     assert len(result["delete_audit"]) == 2
     fixture = fixtures_dir / "sharp.jpg"
     for rec in records:
-        assert rec["workspace"] == str(ws.resolve())
+        assert rec["workspace"] == str(ws)
         assert rec["mode"] == "recycle"
         assert rec["sha256"] == _sha256(fixture)
         assert rec["size"] == fixture.stat().st_size

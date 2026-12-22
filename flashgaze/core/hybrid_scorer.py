@@ -35,7 +35,7 @@ from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass, replace
 from pathlib import Path
 from queue import Empty
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from flashgaze.core.cv_engine import BrisqueIntegrityError, CVEngine
 from flashgaze.core.selection import mark_selected
@@ -48,6 +48,7 @@ from flashgaze.models.schemas import (
 )
 from flashgaze.utils.image_io import iter_images
 from flashgaze.utils.logging import get_logger
+from flashgaze.utils.optional import guard_import
 from flashgaze.utils.results import (
     cv_error_placeholder,
     empty_portrait_result,
@@ -132,6 +133,31 @@ _TERMINATE_JOIN_SEC = 5.0
 # 仅用于看门狗集合的类型注解。传统赋值别名——本项目 mypy 目标 3.10，禁用 PEP 695。
 _Phase1Result = tuple[str, CVResult, PortraitResult, object]
 _Phase1Future = Future[_Phase1Result]
+_T = TypeVar("_T")
+
+
+def _run_with_watchdog(evaluate: Callable[[], _T]) -> Future[_T] | None:
+    """只返回已完成的结果。超时后由调用方隔离挂起的引擎并决定如何降级。
+
+    OpenCV 可能卡在 C 层，不能用退出时会等待线程结束的线程池。
+    守护线程只持有本次调用的 Future，不会把迟到的结果发给下一张图。
+    """
+    outcome: Future[_T] = Future()
+
+    def run() -> None:
+        try:
+            outcome.set_result(evaluate())
+        except Exception as exc:  # noqa: BLE001 — 将评估异常传给调用线程，保留原异常类型
+            outcome.set_exception(exc)
+
+    watcher = threading.Thread(target=run, daemon=True)
+    watcher.start()
+    watcher.join(timeout=PER_IMAGE_TIMEOUT_SEC)
+    if watcher.is_alive():
+        return None
+    if not outcome.done():
+        raise RuntimeError("CV 评估线程意外退出")
+    return outcome
 
 
 class _StartSignals:
@@ -362,21 +388,22 @@ def _evaluate_cv_and_portrait(
         portrait_engine = portrait_engine_module.PortraitEngine(enable=True)
     cv, color = cv_engine.evaluate_with_color(img_path)
     if cv.error:
-        return img_path, cv, PortraitResult(face_count=0), None
+        return img_path, cv, empty_portrait_result(), None
     # 复用 CV 阶段已解码的全分辨率 BGR，避免人像评分二次解码磁盘。
-    # 关闭人像时直接给 PortraitResult(face_count=0)：与 PortraitEngine(enable=False).evaluate()
+    # 关闭人像时直接给 empty_portrait_result()：与 PortraitEngine(enable=False).evaluate()
     # 的早返回（flashgaze/core/portrait_engine.py）逐字段相同，不构造引擎也不改语义。
     portrait = (
         portrait_engine.evaluate(img_path, preloaded_color=color)
         if portrait_engine is not None
-        else PortraitResult(face_count=0)
+        else empty_portrait_result()
     )
     # 复用子进程已读图：在此时计算 PHash 编码，避免主进程 Deduplicator 重复读盘。
     # imagededup 不可用 / 编码失败时不阻塞主流程，phash_encoding 留 None。
     phash_encoding: object = None
     if enable_dedup:
         try:
-            from imagededup.methods import PHash
+            with guard_import("imagededup.methods"):
+                from imagededup.methods import PHash
 
             # encode_image 返回 16 字符 hex 字符串（失败时 None），
             # 正是 Deduplicator.find_duplicates 的 encoding_map 期望的值类型，直接透传。
@@ -402,7 +429,7 @@ def _serial_subprocess_worker(
     到），参数全为基本类型（同 _evaluate_cv_and_portrait 的跨进程约束）。
     BrisqueIntegrityError 单独标记而不并入 error：供应链信号（模型哈希不符）
     必须由父进程 raise 穿透，绝不能降级为逐图 error 占位——与线程路径
-    （err_holder["brisque"]）和进程池路径（except BrisqueIntegrityError: raise）
+    （检查 Future.exception()）和进程池路径（except BrisqueIntegrityError: raise）
     同一契约。
     """
     try:
@@ -634,34 +661,18 @@ class HybridScorer:
         子进程托管（M-02），不得让本路径无限连续处理挂起图。
         """
         logger = get_logger()
-        # 看门线程:畸形图触发 OpenCV C 层死锁时 _evaluate_cv_and_portrait 永不返回,
-        # 串行路径会无限阻塞整批。置于子线程并 join(timeout),超时则放弃该图标 error,
-        # 主线程继续下一张。注:C 层死锁线程无法被 Python 杀掉,只能放弃(daemon 线程)。
-        err_holder: dict[str, Any] = {}
-        state: dict[str, Any] = {}
-
-        def _run() -> None:
-            try:
-                # 闭包只引用本次调用的局部变量（img_path 等均为方法参数），
-                # 无跨图共享状态，不存在 B023 晚绑定问题。
-                state["v"] = _evaluate_cv_and_portrait(
-                    img_path,
-                    enable_comp,
-                    enable_noise,
-                    enable_color,
-                    self.config.enable_portrait,
-                    downscale,
-                    self.config.dedup,
-                )
-            except BrisqueIntegrityError as be:
-                err_holder["brisque"] = be
-            except Exception as ex:  # noqa: BLE001
-                err_holder["ex"] = ex
-
-        watcher = threading.Thread(target=_run, daemon=True)
-        watcher.start()
-        watcher.join(timeout=PER_IMAGE_TIMEOUT_SEC)
-        if watcher.is_alive():
+        outcome = _run_with_watchdog(
+            lambda: _evaluate_cv_and_portrait(
+                img_path,
+                enable_comp,
+                enable_noise,
+                enable_color,
+                self.config.enable_portrait,
+                downscale,
+                self.config.dedup,
+            )
+        )
+        if outcome is None:
             # 单图超时(挂起型 worker):标 error 占位并继续,不中断批量
             logger.warning(
                 "阶段1串行单图超时(>%ds),标error占位: %s",
@@ -680,19 +691,14 @@ class HybridScorer:
                 None,
                 True,
             )
-        if "brisque" in err_holder:
-            # 供应链信号（模型哈希不符）必须响亮失败，绝不降级为逐图 error 占位
-            raise err_holder["brisque"]
-        if "ex" in err_holder:
-            # 串行模式异常兜底：语义与多进程分支一致
-            error_cv, error_portrait = worker_error_result(str(err_holder["ex"]))
-            return (
-                error_cv,
-                error_portrait,
-                None,
-                False,
-            )
-        _, cv, portrait, phash_enc = state["v"]
+        exc = outcome.exception()
+        if isinstance(exc, BrisqueIntegrityError):
+            # 模型哈希不符必须中止整批。
+            raise exc
+        if exc is not None:
+            error_cv, error_portrait = worker_error_result(str(exc))
+            return error_cv, error_portrait, None, False
+        _, cv, portrait, phash_enc = outcome.result()
         return cv, portrait, phash_enc, False
 
     def _score_one_subprocess(
@@ -726,10 +732,8 @@ class HybridScorer:
             )
             self.phase1_stats["timed_out"] += 1
             return (
-                CVResult(
-                    sharpness=0.0, exposure=0.0, error=f"阶段1超时(>{PER_IMAGE_TIMEOUT_SEC}s)"
-                ),
-                PortraitResult(face_count=0),
+                cv_error_placeholder(f"阶段1超时(>{PER_IMAGE_TIMEOUT_SEC}s)"),
+                empty_portrait_result(),
                 None,
                 True,
             )
@@ -923,14 +927,10 @@ class HybridScorer:
         # (cv_results[p][0].error) 与末尾组装循环 (cv_results[img_path]) 会抛 KeyError，
         # 且不在单图错误隔离内，会冲垮 score_paths 整批——违背"错误不中断批处理"原则。
         # 阶段1真实结果会覆盖占位；串行回退路径(_score_serial 先 clear 再全量重写)亦兼容。
-        _stub_portrait = PortraitResult(face_count=0)
+        _stub_portrait = empty_portrait_result()
         for _p in image_paths:
             cv_results[_p] = (
-                CVResult(
-                    sharpness=0.0,
-                    exposure=0.0,
-                    error="未提交CV评分（缺失占位，应被阶段1结果覆盖）",
-                ),
+                cv_error_placeholder("未提交CV评分（缺失占位，应被阶段1结果覆盖）"),
                 _stub_portrait,
             )
 
@@ -1225,38 +1225,18 @@ class HybridScorer:
         避免单图请求线程被永久阻塞、功能不可用。C 层死锁线程无法被 Python 杀掉，
         超时后随进程退出回收（daemon 线程）。
         """
-        # 看门狗必须用裸 daemon 线程 + join(timeout)（同 _score_serial），禁用
-        # ThreadPoolExecutor + fut.result(timeout)：超时抛 TimeoutError 后 with 块
-        # 退出触发 shutdown(wait=True)，对卡死在 OpenCV C 层的线程无限 join，
-        # except TimeoutError 永不可达，看门狗失效。
-        err_holder: dict[str, Any] = {}
-        state: dict[str, Any] = {}
-
-        def _run() -> None:
-            try:
-                state["v"] = self.cv_engine.evaluate_with_color(img_path)
-            except Exception as ex:  # noqa: BLE001
-                err_holder["ex"] = ex
-
-        watcher = threading.Thread(target=_run, daemon=True)
-        watcher.start()
-        watcher.join(timeout=PER_IMAGE_TIMEOUT_SEC)
-        if watcher.is_alive():
+        engine = self.cv_engine
+        outcome = _run_with_watchdog(lambda: engine.evaluate_with_color(img_path))
+        if outcome is None:
             # 挂起型 worker（C 层死锁线程无法被 Python 杀掉）：放弃该图标 error
             get_logger().warning("单图CV超时(>%ds),标error: %s", PER_IMAGE_TIMEOUT_SEC, img_path)
             # MED-1: 挂起线程仍持有 self.cv_engine；重建实例让后续调用拿全新引擎，
             # 挂起线程独占旧实例，消除对同一引擎的并发调用（见 _rebuild_cv_engine）。
             self._rebuild_cv_engine()
-            cv = CVResult(
-                sharpness=0.0,
-                exposure=0.0,
-                error=f"单图CV超时(>{PER_IMAGE_TIMEOUT_SEC}s)",
-            )
+            cv = cv_error_placeholder(f"单图CV超时(>{PER_IMAGE_TIMEOUT_SEC}s)")
             color = None
-        elif "ex" in err_holder:
-            raise err_holder["ex"]
         else:
-            cv, color = state["v"]
+            cv, color = outcome.result()
         portrait = (
             self.portrait_engine.evaluate(img_path, preloaded_color=color)
             if not cv.error

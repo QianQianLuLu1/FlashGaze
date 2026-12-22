@@ -4,25 +4,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import IntEnum
 
-from flashgaze.defaults import (
-    CLEANUP_GUARD_MIN_SAMPLE,
-    DEFAULT_API_BASE,
-    DEFAULT_API_BASE_ALLOWLIST,
-    DEFAULT_EXPORT_DIR,
-    DEFAULT_MAX_RETRIES,
-    DEFAULT_MODEL,
-    DEFAULT_SCENE,
-    DEFAULT_TIMEOUT_SEC,
-    DEFAULT_TOP,
-    DEFAULT_VLM_BREAKER_THRESHOLD,
-    DEFAULT_VLM_MAX_ADJUSTMENT,
-    DEFAULT_VLM_PROVIDER,
-    DEFAULT_VLM_SEED,
-    DEFAULT_VLM_TEMPERATURE,
-    DEFAULT_WEIGHTS,
-    DEFAULT_WORKERS,
-    VLM_REASON_MAX_CHARS,
-)
+from flashgaze import defaults
 
 # 清单列定义单一来源：CSV / XLSX / 导出契约共用，避免多处置裂（C-09）。
 # 顺序即 to_row() 返回值顺序，改动需同步 ImageScore.to_row()。
@@ -119,7 +101,7 @@ class VLMResult:
         # 早期强制截断：无论来源（_parse_response 成功/失败路径、hybrid_scorer
         # 兜底、或未来新路径），reason 在对象诞生即受契约约束（≤20 字，按字符计），
         # 保证 JSON/CSV/EXIF 三 sink 输出一致。frozen 允许 __post_init__ 改字段。
-        object.__setattr__(self, "reason", (self.reason or "")[:VLM_REASON_MAX_CHARS])
+        object.__setattr__(self, "reason", (self.reason or "")[: defaults.VLM_REASON_MAX_CHARS])
 
 
 @dataclass
@@ -220,7 +202,7 @@ class Config:
     frozen=True 强制装配后不可变，所有变更必须通过 dataclasses.replace 生成副本，
     避免共享状态突变（如 MCP export_selected_images 改 export/move 字段）。
     注意：weights 字段虽不可重新赋值，但若底层为可变 dict 仍可原地修改；
-    已通过 C-07 将 DEFAULT_WEIGHTS 改为 MappingProxyType 不可变映射，
+    已通过 C-07 将 defaults.DEFAULT_WEIGHTS 改为 MappingProxyType 不可变映射，
     配合此处 Mapping[str, float] 类型注解，彻底封堵原地修改路径。
 
     字段职责分组（C-16 轻量方案：保持单一 Config，文档标注职责）：
@@ -237,7 +219,7 @@ class Config:
     # ── 评分核心字段（CLI 与 MCP 共用）─────────────────────
     directory: str
     # 默认值单一真源：与 CLI/WebUI/MCP 三处预填共用 defaults.DEFAULT_TOP
-    top: int = DEFAULT_TOP
+    top: int = defaults.DEFAULT_TOP
     threshold: float | None = None
     no_vlm: bool = False
     enable_composition: bool = False
@@ -250,17 +232,17 @@ class Config:
     # 降采样：默认 False（启用降采样），传 --no-downscale 时置 True 使用原始分辨率
     no_downscale: bool = False
     api_key: str | None = None
-    api_base: str = DEFAULT_API_BASE
-    model: str = DEFAULT_MODEL
-    timeout_sec: int = DEFAULT_TIMEOUT_SEC
-    max_retries: int = DEFAULT_MAX_RETRIES
-    workers: int = DEFAULT_WORKERS
-    weights: Mapping[str, float] = field(default_factory=lambda: DEFAULT_WEIGHTS)
-    vlm_max_adjustment: float = DEFAULT_VLM_MAX_ADJUSTMENT
+    api_base: str = defaults.DEFAULT_API_BASE
+    model: str = defaults.DEFAULT_MODEL
+    timeout_sec: int = defaults.DEFAULT_TIMEOUT_SEC
+    max_retries: int = defaults.DEFAULT_MAX_RETRIES
+    workers: int = defaults.DEFAULT_WORKERS
+    weights: Mapping[str, float] = field(default_factory=lambda: defaults.DEFAULT_WEIGHTS)
+    vlm_max_adjustment: float = defaults.DEFAULT_VLM_MAX_ADJUSTMENT
     # ── VLM 批量熔断（core/vlm_client）──────────────────
     # 连续失败多少张图后熔断（剩余图跳过 VLM、纯 CV 口径）；0 = 关闭熔断。
     # 与 vlm_max_adjustment 同类：仅 env / 配置文件可达，不设 CLI 旗标。
-    vlm_breaker_threshold: int = DEFAULT_VLM_BREAKER_THRESHOLD
+    vlm_breaker_threshold: int = defaults.DEFAULT_VLM_BREAKER_THRESHOLD
     # ── VLM 采样参数（可复现性，PLAN-vlm-sampling-reproducibility）──
     # 默认 temperature=0 + 固定 seed=42，收敛「启用 VLM 时」的采样随机性（此前
     # payload 从未携带采样参数，同一批图两次运行得分可能不同）。payload 注入与
@@ -268,13 +250,13 @@ class Config:
     # None = 不注入该参数（旧行为逃生舱，仅配置文件 null 可达——overrides/env 语义
     # 中 None 是「不覆盖」）。与 vlm_breaker_threshold 同类：仅 env / 配置文件可达，
     # 不设 CLI 旗标。
-    vlm_temperature: float | None = DEFAULT_VLM_TEMPERATURE
-    vlm_seed: int | None = DEFAULT_VLM_SEED
+    vlm_temperature: float | None = defaults.DEFAULT_VLM_TEMPERATURE
+    vlm_seed: int | None = defaults.DEFAULT_VLM_SEED
     # ── VLM 多提供商与场景化（VLM 扩展 M1/M3）──────────
     # 所有 provider 默认走内置 pin-IP 直连层；use_litellm=True 时走可选 LiteLLM 后端
-    vlm_provider: str = DEFAULT_VLM_PROVIDER
+    vlm_provider: str = defaults.DEFAULT_VLM_PROVIDER
     # 场景模式：auto 由 VLM 自行判断，与原版单一提示词一致
-    scene: str = DEFAULT_SCENE
+    scene: str = defaults.DEFAULT_SCENE
     # ── SSRF 防护逃生通道（本修复）──────────────────────────
     # 默认 False：私网/链路本地/保留/组播地址仍按 SSRF 拒绝（qwen/openai/anthropic 公网云 API）。
     # 置 True 时放行上述受限地址（仍走 pin-IP 直连，保留 DNS 重绑定 TOCTOU 防护），
@@ -284,7 +266,7 @@ class Config:
     # 端点白名单（主机后缀）：非空时整体替换内置默认；空元组回落内置默认。
     # 非白名单端点**仅告警放行**（不阻断、不改退出码），使配置劫持在日志中可见。
     # 私网/回环主机在 provider=ollama 或 allow_private_targets 下免白名单。
-    api_base_allowlist: tuple[str, ...] = DEFAULT_API_BASE_ALLOWLIST
+    api_base_allowlist: tuple[str, ...] = defaults.DEFAULT_API_BASE_ALLOWLIST
     # 显式确认「当前 api_base 可信」的逃生舱：置 True 后非白名单端点不再告警。
     allow_untrusted_api_base: bool = False
     # ── 插件系统（M4）────────────────────────────────────
@@ -295,11 +277,11 @@ class Config:
     # 批量删除比例护栏的最小样本量：评分图少于此数量时不启用 95% 比例护栏。
     # 装配期由 _clamp_cleanup_guard_min_sample 钳制（<1 → 1，非法回退默认）——
     # 护栏不可经配置关闭，放行须走 --force + 清单指纹。
-    cleanup_guard_min_sample: int = CLEANUP_GUARD_MIN_SAMPLE
+    cleanup_guard_min_sample: int = defaults.CLEANUP_GUARD_MIN_SAMPLE
 
     # ── 导出字段（CLI --export 与 MCP export_selected_images 共用）──
     export: bool = False
-    export_dir: str = DEFAULT_EXPORT_DIR  # 导出目标目录（--export-dir）
+    export_dir: str = defaults.DEFAULT_EXPORT_DIR  # 导出目标目录（--export-dir）
     move: bool = False
     # ── EXIF 元数据导出（M2）──
     exif: bool = False  # 评分后是否将结果写入图片 EXIF

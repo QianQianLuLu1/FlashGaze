@@ -23,6 +23,7 @@ from PIL import Image
 
 from flashgaze.defaults import ENV_API_BASE, ENV_API_KEY, ENV_MAX_RETRIES, ENV_TIMEOUT
 from flashgaze.models.schemas import ExitCode
+from tests.factories import vlm_content
 
 _TASK = "photos"
 _SCORE = ["--workers", "1", "--top", "3"]
@@ -61,7 +62,7 @@ def meter() -> Iterator[_Meter]:
                 probe.reached.set()
                 if not probe.release.wait(timeout=120):
                     return
-            content = json.dumps({"adjustment": index % 9 - 4, "reason": f"frame-{index}"})
+            content = vlm_content(index % 9 - 4, f"frame-{index}")
             body = json.dumps({"choices": [{"message": {"content": content}}]}).encode()
             with suppress(ConnectionError):  # 强杀后对端可能已关闭。
                 self.send_response(200)

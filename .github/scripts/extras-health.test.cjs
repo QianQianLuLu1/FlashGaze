@@ -10,8 +10,13 @@ function sandbox() {
     create: async params => {
       calls.push(['create', params])
       rows.push({ ...params, number: 101, user: { type: 'Bot', login: 'github-actions[bot]' } })
+      return { data: rows.at(-1) }
     },
     update: async params => calls.push(['update', params]),
+    addAssignees: async params => {
+      calls.push(['assign', params])
+      return {data: {assignees: params.assignees.map(login => ({login}))}}
+    },
     createComment: async params => calls.push(['comment', params]),
   }
   const github = {
@@ -220,4 +225,40 @@ test('a rejected push retries against a fresh tip and stops after five failures'
   assert.equal(failure.status, 1)
   assert.equal(failure.stdout.match(/^rejected$/gm)?.length, 5)
   assert.equal(head(), before)
+})
+
+test('alert assignment is additive, case-insensitive and excludes tracking and PRs', async () => {
+  const api = sandbox()
+  const decision = { decision: 'warning', issue_text: 'warning', actions: { create_issue: true },
+    assignees: ['First', 'first'] }
+  await alerts(api, decision)
+  const alert = api.rows[0]
+  alert.assignees = [{ login: 'maintainer' }, { login: 'FIRST' }]
+  api.rows.unshift({ ...alert, number: 11 }, { ...alert, number: 12, pull_request: {} })
+  await alerts(api, { ...decision, assignees: ['First', 'Second'] })
+  await alerts(api, decision)
+  assert.deepEqual(api.calls.map(([method]) => method), ['create', 'assign', 'update', 'assign', 'update'])
+  assert.deepEqual(api.calls[1][1].assignees, ['First'])
+  assert.deepEqual(api.calls[3][1].assignees, ['Second'])
+  for (const [method, params] of api.calls) {
+    if (method !== 'create') assert.equal(params.issue_number, 101)
+    if (method !== 'assign') assert.equal(params.assignees, undefined)
+  }
+})
+
+test('rejected or silently dropped assignments warn without losing the alert', async () => {
+  const api = sandbox()
+  const warnings = []
+  api.core = { warning: text => warnings.push(text) }
+  const decision = { decision: 'critical', issue_text: 'R4', actions: { create_issue: true },
+    assignees: ['owner'] }
+  api.github.rest.issues.addAssignees = async () => { throw new Error('permission denied') }
+  await alerts(api, decision)
+  api.github.rest.issues.addAssignees = async () => ({data: {assignees: []}})
+  await alerts(api, decision)
+  assert.equal(warnings.length, 2)
+  assert.ok(warnings.every(text => text.includes('101') && text.includes('owner')))
+  assert.deepEqual(api.calls.map(([kind]) => kind), ['create', 'update'])
+  api.github.rest.issues.update = async () => { throw new Error('update failed') }
+  await assert.rejects(alerts(api, decision), /update failed/)
 })

@@ -1,35 +1,32 @@
-# Codecov 配置 — FlashGaze
-# 说明：
-# - 主矩阵覆盖率（flag: ubuntu-latest / windows-latest / macos-latest）是阻塞门禁的镜像，
-#   真正的 fail_under=80 由 .coveragerc + pytest-cov 在 CI 内强制。
-# - 可选模块（extras）覆盖率以独立 flag extras-ubuntu / extras-macos 上传，并设为
-#   informational（不阻塞 PR 合并）；extras 的真实门禁在 ci.yml extras job 的
-#   Coverage gate (hard floors) 步骤（总 50% + 逐模块下限，M-12 修复），
-#   夜间 sentinel 锁机制负责加严升级，不走 Codecov status gate。
+# FlashGaze coverage reports. Keep this file ASCII for Windows CLI readers.
+# CI enforces the main and extras floors, including the nightly strict lock.
+# See docs/extras-governance.md for the thresholds and flag mapping.
 
 coverage:
   status:
-    # 总体 project 状态：仅作信息展示，不阻塞 PR（真实门禁在 pytest-cov）。
+    # Project coverage is informational.
     project:
       default:
         target: auto
         threshold: 1%
         informational: true
-    # patch 状态：核心代码 patch 设为强制（informational:false），可选模块 patch 保持 informational。
+    # Only the core patch status is required.
     patch:
       default:
         informational: true
+      # BEGIN coverage-policy
       core:
         paths:
           - "flashgaze/**"
-          - "!flashgaze/core/xlsx_exporter/**"
-          - "!flashgaze/core/deduplicator/**"
-          - "!flashgaze/core/portrait_engine/**"
+          - "!flashgaze/core/xlsx_exporter.py"
+          - "!flashgaze/core/deduplicator.py"
+          - "!flashgaze/core/portrait_engine.py"
         informational: false
         target: 80%
+      # END coverage-policy
 
 flags:
-  # 可选模块独立 flag：carryforward 使其余矩阵腿的部分上传也能合并滚动覆盖率。
+  # Carry forward optional coverage when a run only has main matrix reports.
   extras-ubuntu:
     carryforward: true
     informational: true

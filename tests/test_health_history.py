@@ -8,10 +8,10 @@ import subprocess
 import sys
 from pathlib import Path
 
+from tests import REPO_ROOT as ROOT
 from tests.test_ci_push_gh_pages import _commit, _git, _init_pair, _remote_advance, _run
 from tests.test_extras_health_rules import CI_REAL, _invoke, _write_coverage
 
-ROOT = Path(__file__).resolve().parents[1]
 HISTORY = "dev/extras-health/history.json"
 
 

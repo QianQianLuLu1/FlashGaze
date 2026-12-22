@@ -28,7 +28,9 @@ import subprocess
 import sys
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+import pytest
+
+from tests import REPO_ROOT
 
 # 子进程走完全程才会打印的成功标记。
 CHILD_OK = "CHILD_OK"
@@ -128,24 +130,15 @@ print("CHILD_OK")
 # 阶段 1 worker 函数本体：人像依赖只应在 enable_portrait 时被加载。
 _WORKER_CODE = """
 import sys
-import tempfile
-from pathlib import Path
-
-import cv2
-import numpy as np
-
 from flashgaze.core.hybrid_scorer import _evaluate_cv_and_portrait
 
 enable_portrait = sys.argv[1] == "portrait=on"
-path = Path(tempfile.mkdtemp()) / "frame.png"
-array = np.zeros((24, 32, 3), dtype=np.uint8)
-array[:, :, 1] = 180
-assert cv2.imwrite(str(path), array), "合成图写入失败"
-
+path = sys.argv[2]
 img_path, cv_result, portrait, phash = _evaluate_cv_and_portrait(
-    str(path), False, False, False, enable_portrait
+    path, False, False, False, enable_portrait
 )
-assert img_path == str(path)
+assert img_path == path
+assert cv_result.error is None, cv_result
 assert portrait.face_count == 0, portrait
 assert phash is None, phash
 
@@ -222,16 +215,24 @@ def test_portrait_dependency_follows_the_enable_portrait_switch(tmp_path: Path) 
     同时 `_evaluate_cv_and_portrait` 的返回值在两侧都保持 `face_count=0`（合成图无人脸），
     证明开关只影响加载时机，不影响结果契约。
     """
-    fake_root = _install_heavy_fakes(tmp_path)
+    import numpy as np
 
-    off = _run_child(_WORKER_CODE, fake_root, "portrait=off")
+    from tests.image_fixtures import write_image
+
+    fake_root = _install_heavy_fakes(tmp_path)
+    path = tmp_path / "测试帧.png"
+    array = np.zeros((24, 32, 3), dtype=np.uint8)
+    array[:, :, 1] = 180
+    write_image(path, array)
+
+    off = _run_child(_WORKER_CODE, fake_root, "portrait=off", str(path))
     _require_child_ok(off)
     assert _loaded_names(tmp_path) == [], (
         f"人像关闭时仍加载了重依赖：{_loaded_names(tmp_path)}——worker 税没消掉"
     )
 
     on_root = _install_heavy_fakes(tmp_path / "on")
-    on = _run_child(_WORKER_CODE, on_root, "portrait=on")
+    on = _run_child(_WORKER_CODE, on_root, "portrait=on", str(path))
     _require_child_ok(on)
     assert _loaded_names(tmp_path / "on") == ["face_recognition"], (
         f"人像开启必须加载 face_recognition（且只它一个）；实测 {_loaded_names(tmp_path / 'on')}"
@@ -255,4 +256,26 @@ def test_scorer_construction_still_probes_optional_engines(tmp_path: Path) -> No
     assert _loaded_names(tmp_path) == ["imagededup", "face_recognition"], (
         f"装配点加载集合异常：{_loaded_names(tmp_path)}——"
         "dedup/portrait 的探测须在构造期照常发生，litellm 不应被 hybrid_scorer 拖入"
+    )
+
+
+def test_stdio_loads_windows_native_dependencies_before_reading(tmp_path: Path) -> None:
+    """Windows 先装载本地库再启动阻塞读取，普通导入和 spawn 均不支付开销。"""
+    pytest.importorskip("mcp")
+    fake = _install_heavy_fakes(tmp_path)
+    ordinary = _run_child("import flashgaze.mcp_server; print('CHILD_OK')", fake)
+    _require_child_ok(ordinary)
+    assert _loaded_names(tmp_path) == []
+    child = _run_child(
+        """
+import runpy
+from mcp.server.fastmcp import FastMCP
+FastMCP.run = lambda self: print("CHILD_OK")
+runpy.run_module("flashgaze.mcp_server", run_name="__main__")
+""",
+        fake,
+    )
+    _require_child_ok(child)
+    assert _loaded_names(tmp_path) == (
+        ["imagededup", "face_recognition"] if sys.platform == "win32" else []
     )

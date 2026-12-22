@@ -57,6 +57,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from flashgaze.core import pipeline
 from flashgaze.core.cv_engine import BrisqueIntegrityError
 from flashgaze.core.factory import make_scorer
 from flashgaze.core.selection import mark_selected
@@ -68,7 +69,6 @@ from flashgaze.defaults import (
     DELETE_MANIFEST_PREFIX,
 )
 from flashgaze.models.schemas import Config, ImageScore
-from flashgaze.utils.image_io import iter_images
 from flashgaze.utils.jsonl_log import append_jsonl, sha256_file, unique_path, utc_stamp
 from flashgaze.utils.logging import get_logger
 from flashgaze.utils.paths import is_within
@@ -80,6 +80,10 @@ class CleanupError(ValueError):
     code = 3
 
 
+# 保留已有的公开导入路径。扫描与排除规则统一由 pipeline 维护。
+exclusion_dirs = pipeline.exclusion_dirs
+
+
 def is_within_directory(file_path: Path, root: Path) -> bool:
     """安全检查：file_path 是否严格在 root 目录内（防止路径穿越）。
 
@@ -89,27 +93,6 @@ def is_within_directory(file_path: Path, root: Path) -> bool:
     ``test_cleanup.py`` 等直接引用不破碎，废弃时间表见 CHANGELOG。
     """
     return is_within(file_path, root)
-
-
-def exclusion_dirs(config: Config, ws: Path) -> set[Path]:
-    """返回目录扫描时应排除的目录集合（导出副本目录 + EXIF 备份目录）。
-
-    与 `run_cleanup` / `cleanup_workspace_images` 的排除约定保持单一真源，供
-    score / export / cleanup 三入口统一调用，避免把 `./精选` 副本或 `.flashgaze_backup`
-    备份图重新扫描、评分并污染统计或生成重复导出文件（C-01）。
-
-    ws 须为已 resolve 的 workspace 路径。相对 `export_dir` 解析到 ws 自身
-    （导出目录本就位于 workspace 内，不受调用时的 CWD 影响）；绝对路径则按
-    原值 resolve。backup 为 ws/".flashgaze_backup"（os.walk 内隐藏目录跳过已
-    覆盖，但显式传入解析后的绝对路径可让 `iter_images` 的 relative_to 比对更健壮）。
-    排除基于解析后的绝对路径比较，由 `iter_images` 内部 `relative_to` 完成。
-    """
-    export_dir = Path(config.export_dir)
-    export_dir = (
-        (ws / export_dir).resolve() if not export_dir.is_absolute() else export_dir.resolve()
-    )
-    backup_dir = (ws / ".flashgaze_backup").resolve()
-    return {export_dir, backup_dir}
 
 
 def pending_fingerprint(paths: Iterable[str | Path]) -> str:
@@ -668,13 +651,13 @@ def run_cleanup(
     # C-01：排除导出目录（./精选）与 EXIF 备份目录，避免把精选副本/备份图
     # 重新扫描、评分并误删（重复运行 cleanup 时尤其致命）。排除逻辑统一走
     # exclusion_dirs 单一真源，与 score/export 入口行为一致。
-    images = list(iter_images(str(ws), exclude_dirs=exclusion_dirs(config, ws)))
+    images = pipeline.prepare(str(ws), config).images
     if not images:
         raise CleanupError("工作空间中无支持格式的图片")
 
-    start = time.time()
+    start = time.monotonic()
     scored_final, scored_source = _resolve_scored(images, scored, config, trust_scored=trust_scored)
-    elapsed_ms = int((time.time() - start) * 1000)
+    elapsed_ms = int((time.monotonic() - start) * 1000)
 
     if not scored_final:
         raise CleanupError("评分结果为空")

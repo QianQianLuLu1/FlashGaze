@@ -27,12 +27,12 @@ from flashgaze.utils.paths import (
 
 
 @pytest.fixture()
-def base(tmp_path: Path) -> Path:
+def base(canonical_tmp: Path) -> Path:
     """已存在的基准目录（含一层子目录与一个普通文件）。"""
-    sub = tmp_path / "sub"
+    sub = canonical_tmp / "sub"
     sub.mkdir()
     (sub / "img.jpg").write_bytes(b"\xff\xd8fake")
-    return tmp_path
+    return canonical_tmp
 
 
 # ── 正常场景 ───────────────────────────────────────────
@@ -69,19 +69,19 @@ def test_is_within_any_miss_all(base: Path, tmp_path_factory: pytest.TempPathFac
 
 def test_resolve_within_relative_joins_base(base: Path) -> None:
     """相对路径以 base 为基准解析（与 entry._safe_output_path 解析段同语义）。"""
-    assert resolve_within("out/result.json", base) == (base / "out" / "result.json").resolve()
+    assert resolve_within("out/result.json", base) == (base / "out" / "result.json")
 
 
 def test_resolve_within_absolute_untouched(base: Path) -> None:
     """绝对路径直接规范化，不与 base 拼接。"""
     absolute = base / "sub" / "img.jpg"
-    assert resolve_within(str(absolute), base) == absolute.resolve()
+    assert resolve_within(str(absolute), base) == absolute
 
 
 def test_safe_output_path_inside(base: Path) -> None:
     """base 内的输出路径返回解析后的绝对路径。"""
     result = safe_output_path("result.json", base)
-    assert result == (base / "result.json").resolve()
+    assert result == (base / "result.json")
 
 
 # ── 边界场景 ───────────────────────────────────────────
@@ -184,6 +184,37 @@ def test_equivalence_nonexistent_path(base: Path, tmp_path_factory: pytest.TempP
     ghost_outside = other / "ghost.jpg"
     assert is_within(ghost_inside, base) == is_within_directory(ghost_inside, base) is True
     assert is_within(ghost_outside, base) == is_within_directory(ghost_outside, base) is False
+
+
+def test_all_roots_use_resolved_containment(base: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """单根与多根共用同一个判定。多根只比较至首次命中，扫描热路径不重复解析。"""
+    checked: list[tuple[Path, Path]] = []
+
+    def record(path: Path, root: Path) -> bool:
+        checked.append((path, root))
+        return is_within_resolved(path, root)
+
+    target = base / "img.jpg"
+    monkeypatch.setattr("flashgaze.utils.paths.is_within_resolved", record)
+    assert is_within(base / "sub" / ".." / "img.jpg", base)
+    assert is_within_any(target, [base / "sub", base, base.parent])
+    assert checked == [(target, base), (target, base / "sub"), (target, base)]
+
+
+def test_bad_root_is_not_a_match(base: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """单根拒绝不可解析的路径。多根继续检查余下目录。"""
+    original = Path.resolve
+    bad = base / "invalid"
+
+    def resolve(self: Path, strict: bool = False) -> Path:
+        if self == bad:
+            raise ValueError("invalid path")
+        return original(self, strict=strict)
+
+    monkeypatch.setattr(Path, "resolve", resolve)
+    assert not is_within(base, bad)
+    assert not is_within(bad, base)
+    assert is_within_any(base, [bad, base])
 
 
 def test_oserror_propagates_uncaught(base: Path, monkeypatch: pytest.MonkeyPatch) -> None:

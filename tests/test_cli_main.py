@@ -37,7 +37,7 @@ from flashgaze.cli.parser import CLIParser
 from flashgaze.core.cleanup import CleanupError, pending_fingerprint
 from flashgaze.core.cv_engine import BrisqueIntegrityError
 from flashgaze.models.schemas import Config, ExitCode, ImageScore
-from tests.factories import make_score
+from tests.factories import make_score, scores_for_paths, write_json
 
 
 @pytest.fixture
@@ -146,6 +146,7 @@ class _ScorerStub:
         result: list[ImageScore] | None = None,
         exc: Exception | None = None,
     ) -> None:
+        self.phase1_stats: dict[str, int] = {}
         self.result = result if result is not None else []
         self.exc = exc
 
@@ -361,6 +362,52 @@ def test_main_score_export_oserror_returns_export_error(
     monkeypatch.setattr("flashgaze.cli.entry.Exporter", _ExporterExportFails)
     code = main([photo_dir, "--no-vlm", "--export", "--export-dir", str(tmp_path / "e")])
     assert code == ExitCode.EXPORT_ERROR
+
+
+def test_cli_elapsed_covers_construction_and_scoring_only(
+    photo_dir: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from flashgaze.core import pipeline
+    from flashgaze.utils.image_io import iter_images as scan
+
+    elapsed = 0.0
+
+    def timed_scan(*args: Any, **kwargs: Any) -> Any:
+        nonlocal elapsed
+        elapsed += 2
+        return scan(*args, **kwargs)
+
+    class TimedScorer(_ScorerStub):
+        def __init__(self, config: Config) -> None:
+            nonlocal elapsed
+            super().__init__()
+            elapsed += 1
+
+        def score_paths(self, images: list[str], progress_callback: Any = None) -> list[ImageScore]:
+            nonlocal elapsed
+            elapsed += 3
+            return [make_score(file=Path(images[0]).name, path=images[0])]
+
+    class TimedWriter:
+        def __init__(self, **kwargs: object) -> None:
+            pass
+
+        def write_batch(self, scored: list[ImageScore]) -> list[object]:
+            nonlocal elapsed
+            elapsed += 5
+            return []
+
+    monkeypatch.setattr(pipeline, "iter_images", timed_scan)
+    monkeypatch.setattr(pipeline, "time", SimpleNamespace(monotonic=lambda: elapsed))
+    monkeypatch.setattr("flashgaze.cli.entry.make_scorer", TimedScorer)
+    monkeypatch.setitem(
+        sys.modules, "flashgaze.core.exif_writer", _module_stub({"ExifWriter": TimedWriter})
+    )
+    assert main([photo_dir, "--no-vlm", "--json", "--exif"]) == ExitCode.SUCCESS
+    assert elapsed == 11
+    assert json.loads(capsys.readouterr().out)["summary"]["elapsed_ms"] == 4000
 
 
 def test_main_score_export_dir_outside_workspace_rejected(
@@ -631,7 +678,7 @@ def test_main_score_config_file_output_path_without_json_returns_param_error(
     因此配置文件来源的「路径无开关」同样拦截，而非只盯 CLI 旗标。
     """
     cfg = tmp_path / "cfg.json"
-    cfg.write_text(json.dumps({"output_path": str(tmp_path / "r.json")}), encoding="utf-8")
+    write_json(cfg, {"output_path": str(tmp_path / "r.json")})
     code = main([photo_dir, "--no-vlm", "--config-file", str(cfg)])
     assert code == ExitCode.PARAM_ERROR
 
@@ -646,7 +693,7 @@ def test_main_score_config_file_json_with_output_path_succeeds(
     """
     cfg = tmp_path / "cfg.json"
     out = tmp_path / "r.json"
-    cfg.write_text(json.dumps({"output_json": True}), encoding="utf-8")
+    write_json(cfg, {"output_json": True})
     code = main([photo_dir, "--no-vlm", "--config-file", str(cfg), "--output", str(out)])
     assert code == ExitCode.SUCCESS
     assert out.exists()
@@ -692,7 +739,7 @@ def test_main_score_config_file_export_with_cli_move_succeeds(
     move 校验必须看 effective Config 而非原始命名空间，否则此合法组合会被误伤。
     """
     cfg = tmp_path / "cfg.json"
-    cfg.write_text(json.dumps({"export": True}), encoding="utf-8")
+    write_json(cfg, {"export": True})
     monkeypatch.setattr("flashgaze.cli.entry.Exporter", _StubExporter)
     code = main([photo_dir, "--no-vlm", "--top", "1", "--config-file", str(cfg), "--move"])
     assert code == ExitCode.SUCCESS
@@ -1403,16 +1450,7 @@ def _all_low_score_factory(paths: list[Path]) -> Any:
         def score_paths(
             self, images: list[str], progress_callback: Callable[[int, int], None] | None = None
         ) -> list[ImageScore]:
-            return [
-                make_score(
-                    file=p.name,
-                    path=p,
-                    score=1.0,
-                    sharpness=1.0,
-                    exposure=1.0,
-                )
-                for p in paths
-            ]
+            return scores_for_paths(paths, [1.0] * len(paths), keep=0)
 
     return lambda cfg: _Scorer()
 

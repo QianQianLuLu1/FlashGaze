@@ -15,7 +15,7 @@
 #   Secret。认证由 publish job 的 `id-token: write` 权限授予的短期
 #   OIDC 令牌自动完成。
 #   前提：须先在 PyPI 项目页 → Publishing 配置 Trusted Publisher，
-#   填入本仓库 URL 与 Workflow 文件名（release），详见 README 发布流程。
+#   填入本仓库 URL 与 Workflow 文件名（release.yml），详见 README 发布流程。
 #
 # 供应链证明（SLSA provenance + SBOM）：
 #   attest job 对 sdist + wheel 生成 Sigstore 签名证明（标签推送与手动演练
@@ -90,11 +90,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v5
 
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v6
+      - name: Set up FlashGaze
+        uses: ./.github/actions/setup-flashgaze
         with:
           python-version: "3.12"
-          cache: 'pip'
+          profile: python-only
 
       # 用 ast 解析提取 __version__，不 import 包（避免拉起运行时依赖）；
       # 仅标签推送事件比对标签名与版本，手动触发时跳过比对、版本号仍输出。
@@ -138,16 +138,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v5
 
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v6
+      - name: Set up FlashGaze
+        uses: ./.github/actions/setup-flashgaze
         with:
           python-version: "3.12"
-          cache: 'pip'
-
-      - name: Install build toolchain
-        run: |
-          python -m pip install --upgrade pip
-          pip install build twine
+          profile: build
 
       - name: Build sdist and wheel
         run: python -m build
@@ -225,17 +220,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v5
 
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v6
+      - name: Set up FlashGaze
+        uses: ./.github/actions/setup-flashgaze
         with:
           python-version: "3.12"
-          cache: 'pip'
-
-      - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -e .
-          pip install -r requirements-dev.txt
+          profile: dev
 
       # 快集兜底；完整矩阵与 e2e 由打标签前的 main CI 门禁
       - name: Run fast test subset
@@ -266,11 +255,12 @@ jobs:
           name: dist
           path: dist
 
+      # 此处只有 dist/。setup-python 的 pip 缓存找不到 requirements.txt 或
+      # pyproject.toml 时会在生成 SBOM 前失败，保持独立安装，不检出源码。
       - name: Set up Python 3.12
         uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-          cache: 'pip'
 
       # SBOM 以「用户真实安装的环境」为准：干净 venv 安装 wheel 后用
       # cyclonedx-py 提取完整运行时依赖图（CycloneDX JSON，默认按规范校验）。

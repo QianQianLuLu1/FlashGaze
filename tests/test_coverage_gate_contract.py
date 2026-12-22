@@ -42,6 +42,7 @@ import configparser
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import textwrap
@@ -49,10 +50,12 @@ from pathlib import Path
 
 import pytest
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+from tests import REPO_ROOT
+from tests.factories import write_json
 
 MAIN_RC = REPO_ROOT / ".coveragerc"
 EXTRAS_RC = REPO_ROOT / ".coveragerc-extras"
+SETUP_ACTION = REPO_ROOT / ".github" / "actions" / "setup-flashgaze" / "action.yml"
 CI_YML = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 CODECOV_YML = REPO_ROOT / "codecov.yml"
 DEV_REQ = REPO_ROOT / "requirements-dev.txt"
@@ -60,7 +63,7 @@ WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
 EXTRAS_HEALTH_YML = WORKFLOWS_DIR / "extras-health.yml"
 BENCHMARK_YML = WORKFLOWS_DIR / "benchmark.yml"
 RELEASE_YML = WORKFLOWS_DIR / "release.yml"
-TOOLS_EXTRAS_HEALTH = REPO_ROOT / "tools" / "extras_health.py"
+SECURITY_YML = WORKFLOWS_DIR / "security.yml"
 HYBRID_SCORER_PY = REPO_ROOT / "flashgaze" / "core" / "hybrid_scorer.py"
 TESTS_DIR = REPO_ROOT / "tests"
 
@@ -251,27 +254,249 @@ def test_extras_rc_source_covers_five_modules() -> None:
 # ── .github/workflows/ci.yml ─────────────────────────────────────────
 
 
-def test_ci_test_job_installs_required_extras() -> None:
-    """主 test 矩阵必须安装 mcp/gui/exif/heic extras，纳入 80% 门禁的模块才能真实执行。
+def _bash() -> str:
+    bash = shutil.which("bash")
+    if sys.platform == "win32":
+        git_bash = Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "Git/bin/bash.exe"
+        if git_bash.is_file():
+            bash = str(git_bash)
+    if not bash:
+        pytest.skip("还原 Actions 的 shell: bash 需要 bash")
+    return bash
 
-    缺 mcp → mcp_server 覆盖率 0；缺 gui → webui/app 组件测试全跳过（~22%）；
-    缺 exif → exif_writer 0%。任缺其一，主门禁必然失真甚至直接失守
-    （2026-09 实测：仅装 mcp 时总覆盖率 79.31% < 80）。
+
+def _setup_commands(profile: str, golden: str = "fast") -> list[str]:
+    """重放动作的 Bash 步骤，拦截 python，绝不联网。"""
+    bash = _bash()
+    action = _read_text(SETUP_ACTION)
+    assert "uses: actions/setup-python@v6" in action
+    assert "python-version: ${{ inputs.python-version }}" in action
+    assert "PROFILE: ${{ inputs.profile }}" in action
+    assert "SNAPSHOTS: ${{ inputs.golden-profile }}" in action
+    body = textwrap.dedent(action.split("      run: |\n", 1)[1])
+    assert "${{" not in body, "禁止把 Actions 输入直接插入 shell"
+    script = 'python() { printf "%s\\n" "$*"; }\n' + body
+    result = subprocess.run(
+        [bash, "--noprofile", "--norc", "-eo", "pipefail", "-c", script],
+        env={**os.environ, "PROFILE": profile, "SNAPSHOTS": golden},
+        check=True,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+    return result.stdout.splitlines()
+
+
+def test_ci_test_job_installs_required_extras() -> None:
+    """主矩阵真实安装四组轻量依赖，并且只在 full 腿安装 XLSX。"""
+    job = _job_section(_read_text(CI_YML), "  test:", "  typecheck:")
+    assert "golden-profile: ${{ env.GOLDEN_PROFILE }}" in job
+    assert "--cov-config=.coveragerc-extras" not in job
+    commands = _setup_commands("test")
+    match = re.fullmatch(r"-m pip install -e \.\[([^]]+)\]", commands[1])
+    assert match and set(match[1].split(",")) == REQUIRED_TEST_EXTRAS
+    assert commands[2:] == ["-m pip install -r requirements-dev.txt"]
+    assert _setup_commands("test", "full") == [*commands, "-m pip install -e .[xlsx]"]
+
+
+_MATRIX_PYTHON = "${{ matrix.python-version }}"
+
+
+@pytest.mark.parametrize(
+    ("workflow", "job", "profile", "version"),
+    [
+        ("ci", "test", "test", _MATRIX_PYTHON),
+        ("ci", "typecheck", "dev", "3.13"),
+        ("ci", "lint", "lint", "3.13"),
+        ("ci", "agents-md-integrity", "python-only", "3.13"),
+        ("ci", "extras", "extras", _MATRIX_PYTHON),
+        ("ci", "e2e", "e2e", "3.12"),
+        ("ci", "e2e-webkit", "e2e", "3.12"),
+        ("benchmark", "benchmark", "dev", "3.12"),
+        ("extras-health", "collect", "extras", "3.12"),
+        ("extras-health", "charts", "python-only", "3.12"),
+        ("extras-health", "weekly-report", "python-only", "3.12"),
+        ("security", "audit", "runtime", "3.13"),
+        ("release", "preflight", "python-only", "3.12"),
+        ("release", "build", "build", "3.12"),
+        ("release", "verify", "dev", "3.12"),
+    ],
+)
+def test_checkout_before_shared_setup(workflow: str, job: str, profile: str, version: str) -> None:
+    source = _read_text(WORKFLOWS_DIR / f"{workflow}.yml")
+    job_body = source.split(f"\n  {job}:\n", 1)[1]
+    block = re.split(r"^  [\w-]+:\s*$", job_body, maxsplit=1, flags=re.MULTILINE)[0]
+    action = "uses: ./.github/actions/setup-flashgaze"
+    assert block.count(action) == 1 and block.index("uses: actions/checkout@") < block.index(action)
+    assert "uses: actions/setup-python@" not in block
+    setup = _step_block(block, "- name: Set up FlashGaze")
+    assert "continue-on-error:" not in setup and "if:" not in setup
+    assert f"profile: {profile}\n" in setup + "\n"
+    assert f'python-version: "{version}"' in setup
+    if job in ("charts", "weekly-report"):
+        assert "use-pip-cache: 'false'" in setup
+    if job == "typecheck":
+        assert "python -m mypy\n" in block and "python -m mypy --platform win32" in block
+
+
+def test_setup_environments_stay_isolated() -> None:
+    upgrade = "-m pip install --upgrade pip"
+    project = "-m pip install -e ."
+    dev = "-m pip install -r requirements-dev.txt"
+    assert _setup_commands("python-only") == []
+    assert _setup_commands("runtime") == [upgrade, project]
+    assert _setup_commands("dev") == [upgrade, project, dev]
+    assert _setup_commands("build") == [upgrade, "-m pip install build twine"]
+    assert _setup_commands("lint") == [upgrade, dev]
+    assert _setup_commands("e2e") == [
+        upgrade,
+        project + "[gui,xlsx]",
+        dev,
+        "-m pip install -r requirements-e2e.txt",
+    ]
+    with pytest.raises(subprocess.CalledProcessError):
+        _setup_commands("unsupported")
+
+
+def test_release_attest_works_with_only_the_dist_artifact() -> None:
+    """没有源码和依赖清单时，setup-python 不能根据清单计算缓存键。"""
+    release = _read_text(RELEASE_YML)
+    attest = _job_section(release, "  attest:", "  publish:")
+    assert "needs: build" in attest and "uses: actions/download-artifact@" in attest
+    assert "name: dist\n          path: dist" in attest
+    assert "actions/checkout@" not in attest and "setup-flashgaze" not in attest
+    assert "uses: actions/setup-python@v6" in attest and 'python-version: "3.12"' in attest
+    assert not re.search(r"^\s*cache(?:-dependency-path)?:", attest, re.MULTILINE)
+    assert "python -m venv /tmp/sbom-venv" in attest
+    assert "/tmp/sbom-venv/bin/pip install dist/*.whl" in attest
+    assert "cyclonedx-py environment /tmp/sbom-venv" in attest
+    assert attest.count("subject-path: 'dist/*'") == 2
+    assert "sbom-path: 'sbom/flashgaze.sbom.cdx.json'" in attest
+    upload = _step_block(attest, "- name: Upload attestation artifact")
+    for path in (
+        "attestations/provenance.sigstore.json",
+        "attestations/sbom.sigstore.json",
+        "sbom/flashgaze.sbom.cdx.json",
+    ):
+        assert path in upload
+    assert "if-no-files-found: error" in upload
+
+
+def test_manual_release_verifies_and_attests_without_publishing() -> None:
+    release = _read_text(RELEASE_YML)
+    assert "  workflow_dispatch:" in release
+    assert not re.search(r"^    if:", release.split("\n  publish:", 1)[0], re.MULTILINE)
+    publish = _job_section(release, "  publish:", "  github-release:")
+    assert "needs: [build, verify, attest]" in publish
+    for job in (publish, release.split("\n  github-release:\n", 1)[1]):
+        assert re.findall(r"^    if: (.+)$", job, re.MULTILINE) == ["github.event_name == 'push'"]
+
+
+def test_security_upload_requires_conversion_and_permission_but_not_a_green_gate() -> None:
+    security = _read_text(SECURITY_YML)
+    assert "--format=sarif" not in security
+    gate = _step_block(security, "- name: Audit installed dependencies (gate)")
+    assert "if: always()" in gate and "continue-on-error:" not in gate
+    assert "if: steps.audit_json.outcome == 'success'" in security
+    for marker in ("Audit installed dependencies (JSON)", "Convert audit JSON to SARIF"):
+        assert "continue-on-error: true" in _step_block(security, "- name: " + marker)
+    dev = _step_block(security, "- name: Audit dev dependencies")
+    assert "continue-on-error: true" in dev and "--strict -r requirements-dev.txt" in dev
+    upload = _step_block(security, "- name: Upload SARIF to Code Scanning")
+    assert "always() && steps.sarif.outcome == 'success'" in upload
+    assert "github.event.pull_request.head.repo.full_name == github.repository" in upload
+    assert "github/codeql-action/upload-sarif@v4" in upload and "continue-on-error: true" in upload
+    assert "wait-for-processing: true" in upload and "category: pip-audit" in upload
+    assert "sarif_file: ${{ runner.temp }}/pip-audit.sarif" in upload
+    archive = _step_block(security, "- name: Upload audit artifacts")
+    assert "if: always()" in archive and "name: pip-audit-report" in archive
+    for suffix in (".json", ".log", ".sarif", ".txt", "-dev.txt"):
+        assert "${{ runner.temp }}/pip-audit" + suffix in archive
+
+
+@pytest.mark.parametrize(
+    ("rc", "payload", "gate_rc", "diagnosis"),
+    [
+        (0, "clean", 0, "SARIF 已生成，无漏洞记录"),
+        (1, "findings", 1, "SARIF 已生成，包含漏洞记录"),
+        (1, "findings", 2, "SARIF 已生成，包含漏洞记录"),
+        (1, "", 2, "未生成 SARIF"),
+        (2, "clean", 0, "未生成 SARIF"),
+        (0, "broken", 1, "SARIF 转换失败"),
+    ],
+)
+def test_audit_workflow_keeps_text_gate_independent(
+    tmp_path: Path, rc: int, payload: str, gate_rc: int, diagnosis: str
+) -> None:
+    """仅替换外部 pip-audit，重放 Bash、真实转换器、管道退出码和任务摘要。"""
+    security = _read_text(SECURITY_YML)
+    sample = tmp_path / "sample.json"
+    if payload in {"clean", "findings"}:
+        findings = [{"id": "PYSEC-2099-1", "fix_versions": []}] if payload == "findings" else []
+        dep = {"name": "requests", "version": "1", "vulns": findings}
+        write_json(sample, {"dependencies": [dep]})
+    else:
+        sample.write_text(payload, encoding="utf-8")
+    output = tmp_path / "output"
+    summary = tmp_path / "summary.md"
+    env = {
+        **os.environ,
+        "RUNNER_TEMP": tmp_path.as_posix(),
+        "TEST_PYTHON": Path(sys.executable).as_posix(),
+        "GITHUB_OUTPUT": output.as_posix(),
+        "GITHUB_STEP_SUMMARY": summary.as_posix(),
+        "PIP_AUDIT_IGNORE": "one two",
+        "RC": str(rc),
+        "GATE_RC": str(gate_rc),
+    }
+    commands = """
+    python() { "$TEST_PYTHON" "$@"; }
+    pip-audit() {
+        case "$*" in
+            "--ignore-vuln one --ignore-vuln two --format=json")
+                cat "$RUNNER_TEMP/sample.json"
+                echo "scanner diagnostics" >&2
+                return "$RC" ;;
+            "--ignore-vuln one --ignore-vuln two")
+                if [[ "$GATE_RC" == 1 ]]; then echo "Found 1 known vulnerability in 1 package"
+                elif [[ "$GATE_RC" == 2 ]]; then echo "Execution failed" >&2
+                else echo "No known vulnerabilities found"; fi
+                return "$GATE_RC" ;;
+            *) return 99 ;;
+        esac
+    }
     """
-    test_job = _job_section(_read_text(CI_YML), "  test:", "  typecheck:")
-    match = re.search(r'pip install -e "\.\[([^"]+)\]"', test_job)
-    assert match is not None, 'ci.yml test job 缺少 pip install -e ".[...]" 安装命令'
-    installed = {x.strip() for x in match.group(1).split(",")}
-    missing = REQUIRED_TEST_EXTRAS - installed
-    assert not missing, (
-        f"ci.yml test job 安装命令缺少 extras {sorted(missing)}："
-        "对应模块测试跳过（mcp_server/webui/app/exif_writer 覆盖率塌方），"
-        "主 80% 门禁必然失真；新增 extras 需同步更新本测试与"
-        "README 覆盖率门禁小节、docs/extras-governance.md 口径"
-    )
-    assert "--cov-config=.coveragerc-extras" not in test_job, (
-        "test job 必须使用主 .coveragerc（extras 配置仅限 extras job）"
-    )
+
+    def replay(name: str) -> int:
+        step = _step_block(security, "- name: " + name)
+        body = textwrap.dedent(step.split("run: |\n", 1)[1])
+        return subprocess.run(
+            [_bash(), "--noprofile", "--norc", "-e", "-c", commands + body],
+            cwd=REPO_ROOT,
+            env=env,
+            check=False,
+        ).returncode
+
+    scan = replay("Audit installed dependencies (JSON)")
+    assert output.read_text().strip() == f"exit_code={rc}"
+    assert "scanner diagnostics" in (tmp_path / "pip-audit.log").read_text()
+    env["AUDIT_EXIT"] = str(rc)
+    env["JSON_AUDIT"] = "failure" if scan else "success"
+    env["SARIF"] = "skipped"
+    if not scan:
+        conversion = replay("Convert audit JSON to SARIF")
+        env["SARIF"] = "failure" if conversion else "success"
+    assert (tmp_path / "pip-audit.sarif").exists() == (payload in {"clean", "findings"} and rc < 2)
+    assert replay("Audit installed dependencies (gate)") == gate_rc
+    env["GATE"] = "failure" if gate_rc else "success"
+    env["UPLOAD"] = "failure" if env["SARIF"] == "success" else "skipped"
+    env["ARCHIVE"] = "success"
+    assert replay("Write audit summary") == 0
+    text = summary.read_text(encoding="utf-8")
+    assert diagnosis in text
+    assert ("文本门禁发现已知漏洞" in text) == (gate_rc == 1)
+    assert ("未完成有效审计" in text) == (gate_rc == 2)
+    assert ("上传或处理失败" in text) == (env["UPLOAD"] == "failure")
 
 
 def test_governance_profiles_are_blocking_and_cover_all_three_systems() -> None:
@@ -280,9 +505,6 @@ def test_governance_profiles_are_blocking_and_cover_all_three_systems() -> None:
     assert "os: [ubuntu-latest, windows-latest, macos-latest]" in job
     assert 'python-version: ["3.10", "3.11", "3.12", "3.13"]' in job
     assert "GOLDEN_PROFILE: ${{ matrix.python-version == '3.12' && 'full' || 'fast' }}" in job
-    install = _step_block(job, "- name: Install XLSX")
-    assert "if: env.GOLDEN_PROFILE == 'full'" in install
-    assert 'pip install -e ".[xlsx]"' in install
     run = _step_block(job, "- name: Run tests with coverage")
     assert "python -m tools.verify --ci ${{ env.GOLDEN_PROFILE }} --junitxml=junit.xml" in run
     assert "continue-on-error:" not in job and "if:" not in run
@@ -357,14 +579,11 @@ def test_ci_extras_blocks_test_and_coverage_failures() -> None:
 
 def test_extras_check_models_before_opening_stdio() -> None:
     """模型导入失败会使 face_recognition 调用 quit()，阻塞在 MCP 的 stdin 上。"""
-    for workflow in (
-        _job_section(_read_text(CI_YML), "  extras:", "  e2e:"),
-        _read_text(EXTRAS_HEALTH_YML),
-    ):
-        install = _step_block(workflow, "- name: Install dependencies (with safe extras)")
-        assert "python -m pip install -r .github/requirements-extras.txt" in install
-        assert 'python -c "import face_recognition_models"' in install
-        assert "continue-on-error:" not in install and "||" not in install
+    assert _setup_commands("extras") == [
+        "-m pip install --upgrade pip",
+        "-m pip install -r .github/requirements-extras.txt",
+        "-c import face_recognition_models",
+    ]
     requirements = _read_text(REPO_ROOT / ".github" / "requirements-extras.txt")
     assert "setuptools<82" in requirements.splitlines()
 
@@ -392,17 +611,100 @@ def test_ci_extras_job_has_unconditional_hard_floor_gate() -> None:
         f"覆盖率硬门禁步骤被条件化执行（{conditional}，如仅 sentinel 锁存在时）——"
         "M-12 要求它无条件生效，锁机制只能做加严升级"
     )
-    five_module_line = f'--include="{EXTRAS_INCLUDE_LIST}"'
-    assert five_module_line in gate_block, (
-        "硬门禁步骤缺少 5 模块 include 的总下限行（fail_under=50 来自 .coveragerc-extras）；"
-        "缺它则全包数据会稀释可选模块的总下限信号"
+    assert gate_conditions == ["always()"]
+    assert "continue-on-error:" not in gate_block
+    assert gate_block.strip().endswith("run: python -m tools.coverage_policy --gate")
+    strict = _step_block(extras_job, "- name: Strict coverage gate")
+    assert "if: needs.check-strict.outputs.strict == 'true'" in strict
+    assert "run: python -m tools.coverage_policy --gate --strict" in strict
+    assert "||" not in gate_block + strict
+
+
+def test_frozen_coverage_policy() -> None:
+    """在独立的验收数据上锁定下限。运行时只读 tools.coverage_policy。"""
+    from tools import coverage_policy as policy
+
+    assert policy.MAIN_FLOOR == MAIN_FAIL_UNDER
+    assert policy.EXTRAS_FLOOR == EXTRAS_OVERALL_FLOOR
+    assert policy.STRICT_FLOOR == 60
+    assert policy.MODULE_FLOORS == PER_MODULE_FLOORS
+    paths = EXTRAS_INCLUDE_LIST.split(",")
+    assert list(policy.MODULE_PATHS.values()) == paths
+    assert set(policy.MODULE_PATHS) == EXTRAS_SOURCE_MODULES
+    assert set(policy.OMIT) == MAIN_OMIT_ALLOWED
+    assert all((REPO_ROOT / path).is_file() for path in paths)
+    report = _read_rc(EXTRAS_RC)["report"]
+    assert report["include"].split() == paths
+    assert policy.gates(strict=False) == [(EXTRAS_INCLUDE_LIST, 50), *PER_MODULE_FLOORS.items()]
+    assert policy.gates(strict=True) == [(EXTRAS_INCLUDE_LIST, 60)]
+
+
+@pytest.mark.parametrize(
+    ("filename", "good", "bad"),
+    [
+        (".coveragerc", "fail_under = 80", "fail_under = 79"),
+        (".coveragerc-extras", "webui/app.py", "webui/app.wrong"),
+        ("codecov.yml", "!flashgaze/core/xlsx_exporter.py", "!flashgaze/core/xlsx_exporter/**"),
+        ("docs/extras-governance.md", "**82**", "**11**"),
+        ("docs/extras-governance.md", "70%", "40%"),
+    ],
+)
+def test_policy_detects_drift(tmp_path: Path, filename: str, good: str, bad: str) -> None:
+    from tools import coverage_policy as policy
+
+    for relative in policy.OUTPUTS:
+        path = tmp_path / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(REPO_ROOT / relative, path)
+    assert policy.sync(tmp_path, write=False) == []
+    changed = tmp_path / filename
+    changed.write_text(_read_text(changed).replace(good, bad), encoding="utf-8")
+    assert policy.sync(tmp_path, write=False) == [filename]
+    assert bad in _read_text(changed)
+    assert policy.sync(tmp_path, write=True) == [filename]
+    assert policy.sync(tmp_path, write=False) == []
+    if filename == "codecov.yml":
+        for config in (CODECOV_YML, changed):
+            data = config.read_bytes()
+            assert data.decode("cp1252") == data.decode("utf-8")
+        # 历史故障在手写注释里。同步工具不能在受管区之外静默留下解码错误。
+        changed.write_text("# 配置\n" + _read_text(changed), encoding="utf-8")
+        for write in (False, True):
+            with pytest.raises(ValueError, match="codecov.yml"):
+                policy.sync(tmp_path, write=write)
+
+
+@pytest.mark.parametrize("data", ["missing", "empty", "corrupt", "partial", "low"])
+def test_gate_fails_closed(tmp_path: Path, data: str) -> None:
+    from coverage import CoverageData
+
+    database = tmp_path / "coverage.db"
+    if data in {"empty", "corrupt"}:
+        database.write_bytes(b"" if data == "empty" else b"not coverage")
+    if data in {"partial", "low"}:
+        measured = CoverageData(basename=str(database))
+        paths = EXTRAS_INCLUDE_LIST.split(",")
+        if data == "partial":
+            paths.pop()
+        measured.add_arcs({str(REPO_ROOT / path): [(-1, 1), (1, -1)] for path in paths})
+        measured.write()
+    proc = subprocess.run(
+        [sys.executable, "-m", "tools.coverage_policy", "--gate"],
+        cwd=REPO_ROOT,
+        env={**os.environ, "COVERAGE_FILE": str(database), "PYTHONUTF8": "1"},
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+        timeout=45,
     )
-    for module, floor in PER_MODULE_FLOORS.items():
-        expected = f'--include="{module}" --fail-under={floor}'
-        assert expected in gate_block, (
-            f"硬门禁步骤缺少逐模块下限：{expected}；"
-            "调整阈值需同步更新本测试与 docs/extras-governance.md §2.1 基线表"
-        )
+    assert "Traceback" not in proc.stderr
+    if data == "low":
+        assert proc.returncode == 2 and "coverage failure" in proc.stdout.lower()
+    else:
+        assert proc.returncode == 1 and "coverage policy:" in proc.stderr
+        if data == "partial":
+            assert "portrait_engine" in proc.stderr
 
 
 # ── codecov.yml ──────────────────────────────────────────────────────
@@ -411,54 +713,100 @@ def test_ci_extras_job_has_unconditional_hard_floor_gate() -> None:
 def test_codecov_core_patch_no_longer_excludes_mcp_and_app() -> None:
     """codecov patch/core 强制状态不得排除 mcp_server/webui.app（其余 3 模块保留排除）。"""
     codecov = _read_text(CODECOV_YML)
-    for excluded in ("!flashgaze/mcp_server/**", "!flashgaze/webui/app/**"):
-        assert excluded not in codecov, (
-            f"codecov.yml 仍排除 {excluded} —— patch/core 强制状态未覆盖该模块"
-        )
-    for still_excluded in (
-        "!flashgaze/core/xlsx_exporter/**",
-        "!flashgaze/core/deduplicator/**",
-        "!flashgaze/core/portrait_engine/**",
-    ):
-        assert still_excluded in codecov, (
-            f"codecov.yml 丢失既有排除项 {still_excluded}（依赖缺失模块保留在 core 之外）"
-        )
+    core = codecov.split("      core:\n")[1].split("flags:")[0]
+    paths = re.findall(r'^          - "([^"]+)"', core, re.MULTILINE)
+    assert set(paths) == {"flashgaze/**", *("!" + path for path in MAIN_OMIT_ALLOWED)}
+    assert "informational: false" in core and "target: 80%" in core
 
 
 # ── Codecov flag 对齐（ci.yml 投递名 ↔ codecov.yml 声明名）─────────────
 
 
-def test_ci_extras_job_posts_declared_codecov_flags() -> None:
-    """extras job 投递的 flag 名必须逐字命中 codecov.yml 声明的 flags。
+def _matrix_values(job: str, key: str) -> list[str]:
+    match = re.search(rf"^        {key}: \[([^\]]+)\]", job, re.MULTILINE)
+    assert match, f"缺少矩阵维度 {key}"
+    return [value.strip(' "') for value in match[1].split(",")]
 
-    回归实证：写 ``flags: extras-${{ matrix.os }}`` 时实际投递
-    ``extras-ubuntu-latest`` / ``extras-macos-latest``，而声明的是
-    ``extras-ubuntu`` / ``extras-macos``——两组名字永不相交，声明里的
-    carryforward/informational 全部落空，可选模块滚动覆盖率从未真聚合。
-    双向反例都拦：新增 extras 腿未登记 → unmapped；改成未声明的 flag 名 → unknown。
-    """
-    extras_job = _job_section(_read_text(CI_YML), "  extras:", "  e2e:")
-    match = re.search(r"flags:\s*\$\{\{\s*fromJSON\('(\{.*?\})'\)\[matrix\.os\]\s*\}\}", extras_job)
-    assert match is not None, (
-        "extras job 的 Codecov flags 必须写成 fromJSON 查表形式（拼接 matrix.os 会产出"
-        "与 codecov.yml 声明不一致的 flag 名，见本用例说明）"
-    )
-    posted = json.loads(match.group(1))
-    declared = _declared_codecov_flags(_read_text(CODECOV_YML))
 
-    unknown = set(posted.values()) - declared
-    assert not unknown, (
-        f"extras job 投递了未声明的 flag {sorted(unknown)}；"
-        "codecov.yml 的 flags: 声明（含 carryforward/informational）对其无效"
+def test_codecov_uploads_match_all_coverage_artifacts() -> None:
+    """按生产任务展开预期值，捕捉漏传、重复、主任务与 extras 混用或 flag 错配。"""
+    ci = _read_text(CI_YML)
+    main = _job_section(ci, "  test:", "  typecheck:")
+    extras = _job_section(ci, "  extras:", "  e2e:")
+    assert "  codecov:\n" in ci
+    upload = ci.split("\n  codecov:\n")[1]
+    flags = {"ubuntu-latest": "extras-ubuntu", "macos-latest": "extras-macos"}
+    assert set(flags.values()) == _declared_codecov_flags(_read_text(CODECOV_YML))
+    expected = []
+    for producer, prefix in ((main, ""), (extras, "extras-")):
+        step = _step_block(producer, "- name: Upload coverage artifact")
+        pattern = "coverage-" + prefix + "${{ matrix.os }}-py${{ matrix.python-version }}"
+        assert f"name: {pattern}" in step and "path: coverage.xml" in step
+        for os_name in _matrix_values(producer, "os"):
+            for version in _matrix_values(producer, "python-version"):
+                expected.append((prefix + os_name, version, flags[os_name] if prefix else os_name))
+    sources = _matrix_values(upload, "source")
+    actual = [
+        (source, version, source)
+        for source in sources
+        for version in _matrix_values(upload, "python-version")
+    ]
+    for row in re.findall(r"^          - (\{.+\})$", upload, re.MULTILINE):
+        entry = json.loads(row)
+        assert entry["source"] not in sources  # include 须新增独立行，不能覆盖 3.12 主矩阵
+        actual.append((entry["source"], entry["python-version"], entry["flag"]))
+    assert len(expected) == 14 and sorted(actual) == sorted(expected)
+    assert "REPORT: coverage-${{ matrix.source }}-py${{ matrix.python-version }}" in upload
+    assert "name: ${{ env.REPORT }}" in _step_block(upload, "- name: Download coverage artifact")
+    send = _step_block(upload, "- name: Upload coverage to Codecov")
+    assert "name: ${{ env.REPORT }}" in send
+    assert "flags: ${{ matrix.flag || matrix.source }}" in send
+    assert "files: ${{ runner.temp }}/report/coverage.xml" in send
+    assert "disable_search: true" in send and "fail_ci_if_error: false" in send
+
+
+def test_codecov_oidc_is_isolated_from_test_execution() -> None:
+    ci = _read_text(CI_YML)
+    assert "CODECOV_TOKEN" not in ci
+    producers, upload = ci.split("\n  codecov:\n")
+    assert "id-token:" not in producers and "codecov/codecov-action@" not in producers
+    assert "needs: [test, extras]" in upload and "runs-on: ubuntu-latest" in upload
+    assert "continue-on-error: true" in upload and "fail-fast: false" in upload
+    assert "github.event.pull_request.head.repo.full_name == github.repository" in upload
+    assert "github.actor != 'dependabot[bot]'" in upload
+    assert "github.event.pull_request.user.login != 'dependabot[bot]'" in upload
+    assert "permissions:\n      contents: read\n      id-token: write" in upload
+    assert upload.count(": write") == 1 and "persist-credentials: false" in upload
+    assert "use_oidc: true" in upload and "codecov/codecov-action@v5" in upload
+    assert "actions/download-artifact@" in upload and "run-id:" not in upload
+    assert "path: ${{ runner.temp }}/report" in upload
+    assert "setup-flashgaze" not in upload and "python -m" not in upload
+
+
+@pytest.mark.parametrize("data", [None, b"", b"<coverage/>"])
+def test_codecov_requires_the_downloaded_xml(tmp_path: Path, data: bytes | None) -> None:
+    """即使工作树已有同名文件，也必须使用同一次运行下载的独立产物。"""
+    upload = _read_text(CI_YML).split("\n  codecov:\n")[1]
+    step = _step_block(upload, "- name: Check coverage file")
+    script = textwrap.dedent(step.split("run: |\n", 1)[1])
+    (tmp_path / "coverage.xml").write_bytes(b"<old/>")
+    folder = tmp_path / "report"
+    folder.mkdir()
+    if data is not None:
+        (folder / "coverage.xml").write_bytes(data)
+    result = subprocess.run(
+        [_bash(), "--noprofile", "--norc", "-e", "-c", script],
+        cwd=tmp_path,
+        env={**os.environ, "RUNNER_TEMP": tmp_path.as_posix(), "REPORT": "coverage-test"},
+        capture_output=True,
+        check=False,
     )
-    matrix_os = re.search(r"^ {8}os:\s*\[([^\]]*)\]", extras_job, re.MULTILINE)
-    assert matrix_os is not None, "extras job 的 strategy.matrix.os 定位失败"
-    legs = {x.strip().strip("'\"") for x in matrix_os.group(1).split(",") if x.strip()}
-    unmapped = legs - set(posted)
-    assert not unmapped, (
-        f"extras 矩阵新增腿 {sorted(unmapped)} 未在 Codecov flag 查表里登记，"
-        "该腿会投递空 flag；新增 extras 腿必须同步补 flags 查表项"
-    )
+    assert (result.returncode == 0) == bool(data)
+    assert (b"::warning::coverage-test" in result.stdout) == (not data)
+    assert upload.index("Download coverage artifact") < upload.index("Check coverage file")
+    assert upload.index("Check coverage file") < upload.index("Upload coverage to Codecov")
+    assert "if:" not in _step_block(upload, "- name: Upload coverage to Codecov")
+    assert "CHECK: ${{ steps.check.outcome }}" in upload
 
 
 # ── requirements-dev.txt（测量引擎口径）───────────────────────────────
@@ -559,7 +907,7 @@ def test_pytest_engine_is_pinned_out_of_known_bad_combination() -> None:
     assert "==" in bench_specs[0], (
         f"pytest-benchmark 必须钉死单版本（实际 {bench_specs[0]}）：它是基准测量引擎，"
         "fullname 是 --benchmark-compare 与 gh-pages 趋势序列的 join key，"
-        "版本漂移会让 ±15% 门禁静默失配（与 coverage 钉版同族）"
+        "版本漂移可能导致 PR 基准或历史趋势无法按用例匹配"
     )
 
     for token in ("40590781626", "#321"):
@@ -731,74 +1079,24 @@ def test_no_workflow_writes_github_output_inside_quoted_heredoc() -> None:
 # ── tools/extras_health.py 判定集 ↔ ci.yml 逐模块 floor（夜间治理口径对齐）────
 
 
-def _dotted(path: str) -> str:
-    """coverage 的 `--include` 路径 → 快照里的模块点号名。"""
-    assert path.startswith("flashgaze/") and path.endswith(".py"), f"路径形态不符合预期：{path}"
-    return "flashgaze." + path[len("flashgaze/") : -len(".py")].replace("/", ".")
-
-
-def _floored_modules(extras_job_text: str) -> set[str]:
-    """取 ci.yml extras job 里带 `--fail-under=` 的模块（总下限那行不带，故不会被误取）。"""
-    return {
-        _dotted(match.group(1))
-        for match in re.finditer(r'--include="([^"]+)" --fail-under=\d+', extras_job_text)
-    }
-
-
-def _judged_modules(tool_text: str) -> set[str]:
-    """取 tools/extras_health.py 源码里 JUDGED_MODULES 的成员（纯文本，不 import tools/）。
-
-    不 import 的理由与本文件其余用例一致：tools/ 不是包、也不在 mypy 的 files 范围内，
-    把契约测试挂在动态导入上会让「守卫本身失效」比「被守的东西失效」更难发现。
-    """
-    match = re.search(r"^JUDGED_MODULES = \((.*?)\n\)", tool_text, re.MULTILINE | re.DOTALL)
-    assert match is not None, (
-        "tools/extras_health.py 里找不到 JUDGED_MODULES 元组——判定集契约已被移除，"
-        "夜间 R1/R2/R4/R5 会退回「按 5 个模块的绝对线判死」"
-    )
-    members: set[str] = set()
-    for line in match.group(1).splitlines():
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
-            continue
-        members.add(stripped.strip(",").strip("\"'"))
-    assert members, "JUDGED_MODULES 解析为空——本契约的判据需复核（空集合会恒等于空 floor 表）"
-    return members
-
-
 def test_extras_health_judged_modules_match_ci_floors() -> None:
-    """R1/R2/R4/R5 的判定集必须逐字等于 ci.yml 里设了逐模块 floor 的模块集合。
+    """测量缺依赖的降级路径不应令 portrait 等观测项误触 R4（run 40134963461）。"""
+    from tools import coverage_policy as policy
 
-    回归实证（CI run 40134963461）：§2.1 接受 dedup/portrait 的**降级口径**数字而不给它们设
-    逐模块 floor，但 §4 的 R1/R4 按「任一模块」的绝对线判定——portrait 47.62% 于是直接判出
-    critical 并要往 main 写 `.github/extras-strict.lock`。方向② 把判定集限定为「有 floor 的
-    3 个模块」后，两处口径必须锁死在一起：将来给 dedup/portrait 补 floor 却忘了同步判定集
-    （或反过来），本用例立即判红。
-    """
-    judged = _judged_modules(_read_text(TOOLS_EXTRAS_HEALTH))
-    floored = _floored_modules(_job_section(_read_text(CI_YML), "  extras:", "  e2e:"))
-
-    assert judged == floored, (
-        f"判定集 {sorted(judged)} 与 ci.yml 逐模块 floor 集合 {sorted(floored)} 不一致；"
-        "要么补 floor 后同步 JUDGED_MODULES，要么删 floor 后把模块放回观测集，"
-        "并同步 docs/extras-governance.md §2.1/§4"
-    )
-
-    # 反例 1：把观测模块塞进判定集（portrait 47.62% 会立刻重新判死）→ 必须被拦下。
-    widened = (
-        'JUDGED_MODULES = (\n    "flashgaze.mcp_server",\n    "flashgaze.core.portrait_engine",\n)'
-    )
-    assert _judged_modules(widened) != floored, "判定集放宽后仍视为一致——守卫形同虚设"
-
-    # 反例 2：ci.yml 删掉 xlsx 的 floor 行 → 两个集合应立刻不等。
-    shrunk_ci = "\n".join(
-        ln
-        for ln in _job_section(_read_text(CI_YML), "  extras:", "  e2e:").splitlines()
-        if 'xlsx_exporter.py" --fail-under' not in ln
-    )
-    assert _floored_modules(shrunk_ci) != judged, (
-        "删掉一条逐模块 floor 后守卫仍放行——判定集会静默脱离 floor 表"
-    )
+    floored = {path[:-3].replace("/", ".") for path in PER_MODULE_FLOORS}
+    assert set(policy.JUDGED_MODULES) == floored
+    assert set(policy.MODULE_PATHS) - floored == {
+        "flashgaze.core.deduplicator",
+        "flashgaze.core.portrait_engine",
+    }
+    # 同时覆盖从 tools/ 直接执行与 python -m 两种入口。
+    for cwd, module in [(REPO_ROOT, "tools.extras_health"), (REPO_ROOT / "tools", "extras_health")]:
+        output = subprocess.check_output(
+            [sys.executable, "-c", f"from {module} import JUDGED_MODULES; print(*JUDGED_MODULES)"],
+            cwd=cwd,
+            text=True,
+        )
+        assert set(output.split()) == floored
 
 
 # ── extras-health.yml 的退出码管道 ────────────────────────────────────────

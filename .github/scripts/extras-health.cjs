@@ -11,13 +11,38 @@ function issueBody(text, context) {
   return body.slice(0, 64000).replace(/[\uD800-\uDBFF]$/, '') + '\n\n[查看完整判定产物](' + url + ')'
 }
 
-async function alerts({ github, context, tracking }, decision) {
+// Assignment is additive. Never replace the assignees or retry an issue write
+// when GitHub rejects (or silently ignores) a login.
+async function assignOwners({ github, context, core }, issue, requested) {
+  const existing = new Set((issue.assignees ?? []).map(a => a.login.toLowerCase()))
+  const missing = []
+  for (const login of requested) {
+    if (existing.has(login.toLowerCase())) continue
+    missing.push(login)
+    existing.add(login.toLowerCase())
+  }
+  if (!missing.length) return
+  const warn = names => core.warning(`告警 #${issue.number} 已保存，未能指派 ${names.join(', ')}。请检查权限和用户名。`)
+  try {
+    const { data } = await github.rest.issues.addAssignees({
+      ...context.repo, issue_number: issue.number, assignees: missing,
+    })
+    const added = new Set((data.assignees ?? []).map(a => a.login.toLowerCase()))
+    const rejected = missing.filter(login => !added.has(login.toLowerCase()))
+    if (rejected.length) warn(rejected)
+  } catch {
+    warn(missing)
+  }
+}
+
+async function alerts(api, decision) {
+  const { github, context, tracking } = api
   const { issues } = github.rest
   const repo = context.repo
   const open = await github.paginate(issues.listForRepo, {
     ...repo, state: 'open', labels: 'extras-health', per_page: 100,
   })
-  const tickets = open.filter(i => i.number !== tracking && !i.pull_request &&
+  const tickets = open.filter(i => i.number !== 11 && i.number !== tracking && !i.pull_request &&
     i.user?.login === 'github-actions[bot]' && i.user.type === 'Bot' &&
     i.body?.startsWith(marker))
   if (decision.actions.close_issue && decision.decision === 'recovered') {
@@ -32,16 +57,17 @@ async function alerts({ github, context, tracking }, decision) {
       body: issueBody(decision.issue_text, context),
       labels: ['extras-health', critical ? 'blocking' : 'tech-debt'],
     }
-    if (!tickets.length) {
-      await issues.create({ ...repo, ...content })
+    let ticket = tickets[0]
+    if (!ticket) {
+      ticket = (await issues.create({ ...repo, ...content })).data
     } else {
-      const ticket = tickets[0]
       // Keep labels set by maintainers when the severity changes.
       for (const { name } of ticket.labels ?? []) {
         if (name && !['blocking', 'tech-debt', 'extras-health'].includes(name)) content.labels.push(name)
       }
       await issues.update({ ...repo, issue_number: ticket.number, ...content })
     }
+    if (decision.assignees?.length) await assignOwners(api, ticket, decision.assignees)
   }
 }
 

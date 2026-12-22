@@ -47,17 +47,11 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v6
+      - name: Set up FlashGaze
+        uses: ./.github/actions/setup-flashgaze
         with:
           python-version: "3.12"
-          cache: 'pip'
-
-      - name: Install dependencies (with safe extras)
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install -r .github/requirements-extras.txt
-          python -c "import face_recognition_models"
+          profile: extras
 
       - name: Run extras tests with coverage + junit
         id: tests
@@ -239,7 +233,7 @@ jobs:
           script: |
             const { alerts } = require('./.github/scripts/extras-health.cjs')
             const decision = JSON.parse(require('fs').readFileSync('health_out/decision.json', 'utf8'))
-            await alerts({ github, context, tracking: Number(process.env.EXTRAS_HEALTH_ISSUE) }, decision)
+            await alerts({ github, context, core, tracking: Number(process.env.EXTRAS_HEALTH_ISSUE) }, decision)
 
   # ── 推送趋势图到 gh-pages（复用 benchmark.yml 模式）────────────────────
   charts:
@@ -252,10 +246,12 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v5
 
-      - name: Setup Python
-        uses: actions/setup-python@v6
+      - name: Set up FlashGaze
+        uses: ./.github/actions/setup-flashgaze
         with:
           python-version: "3.12"
+          profile: python-only
+          use-pip-cache: 'false'
 
       - name: Download health outputs
         uses: actions/download-artifact@v4
@@ -300,9 +296,12 @@ jobs:
       issues: write
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
+      - name: Set up FlashGaze
+        uses: ./.github/actions/setup-flashgaze
         with:
           python-version: "3.12"
+          profile: python-only
+          use-pip-cache: 'false'
       - uses: actions/checkout@v5
         with:
           ref: gh-pages

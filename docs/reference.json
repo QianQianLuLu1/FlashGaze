@@ -1,0 +1,428 @@
+{
+  "cli": {
+    "top": {
+      "en": "Select the first N images by score (default {DEFAULT_TOP}).",
+      "zh": "按分数选前 N 张，默认 {DEFAULT_TOP}。",
+      "arg": "N"
+    },
+    "threshold": {
+      "en": "Score threshold, overrides `--top`",
+      "zh": "分数阈值（替代 `--top`）",
+      "arg": "SCORE"
+    },
+    "export": {
+      "en": "Copy selected images to export directory",
+      "zh": "复制高分图至导出目录"
+    },
+    "export_dir": {
+      "en": "Destination inside the scanned directory (default `{DEFAULT_EXPORT_DIR}`). A directory explicitly set on the CLI or in a config file requires export to be enabled. Otherwise preflight and scoring return 1.",
+      "zh": "导出到扫描目录内，默认 `{DEFAULT_EXPORT_DIR}`。命令行或配置文件显式指定目录时必须启用导出，否则预检和评分均返回 1。",
+      "arg": "PATH"
+    },
+    "move": {
+      "en": "Move selected files. Requires `--export`. Supplying this alone returns 1.",
+      "zh": "移动入选文件。需要开启 `--export`，单独使用返回 1。"
+    },
+    "output_json": {
+      "en": "Output JSON report to stdout",
+      "zh": "输出 JSON 清单到 stdout"
+    },
+    "output_csv": {
+      "en": "Output CSV report",
+      "zh": "输出 CSV 清单"
+    },
+    "output_path": {
+      "en": "Save JSON inside the scanned directory. Requires `--json`. Scoring also prints the report.",
+      "zh": "将 JSON 保存到扫描目录内。需要 `--json`，评分时仍向 stdout 输出报告。",
+      "arg": "PATH"
+    },
+    "csv_output_path": {
+      "en": "Write CSV inside the scanned directory (default `{DEFAULT_CSV_OUTPUT}`). Requires `--csv`.",
+      "zh": "指定扫描目录内的 CSV 路径，默认 `{DEFAULT_CSV_OUTPUT}`，需要 `--csv`。",
+      "arg": "PATH"
+    },
+    "exif": {
+      "en": "Write scores to JPEG or WebP metadata. Requires the `exif` extra.",
+      "zh": "将评分写回 JPEG 或 WebP 的 EXIF 元数据。需要 `exif` 扩展。"
+    },
+    "no_exif_backup": {
+      "en": "Skip the original file backup in `.flashgaze_backup`. Writing EXIF in place without a backup requires `--force`.",
+      "zh": "跳过 `.flashgaze_backup` 原图备份。无备份写入 EXIF 时必须加 `--force`。"
+    },
+    "force": {
+      "en": "Confirm writing EXIF without a backup. Required with `--exif --no-exif-backup`.",
+      "zh": "确认无备份写回。使用 `--exif --no-exif-backup` 时必填。"
+    },
+    "output_xlsx": {
+      "en": "Export the Excel scoring sheet. Requires the `xlsx` extra.",
+      "zh": "生成 Excel 评分表。需要 `xlsx` 扩展。"
+    },
+    "xlsx_output_path": {
+      "en": "Write XLSX inside the scanned directory (default `{DEFAULT_XLSX_OUTPUT}`). Requires `--xlsx`.",
+      "zh": "指定扫描目录内的 XLSX 路径，默认 `{DEFAULT_XLSX_OUTPUT}`，需要 `--xlsx`。",
+      "arg": "PATH"
+    },
+    "enable_plugins": {
+      "en": "Enable built-in scoring plugins. User directory discovery is off by default. Opt in with `FLASHGAZE_USER_PLUGINS=1`.",
+      "zh": "启用内置评分插件。用户目录扫描默认关闭，设置 `FLASHGAZE_USER_PLUGINS=1` 可开启。"
+    },
+    "plugin_dir": {
+      "en": "Add a trusted directory for `--enable-plugins`. Loading a plugin executes its code.",
+      "zh": "配合 `--enable-plugins` 指定额外的可信目录。加载插件会执行其中的代码。",
+      "arg": "PATH"
+    },
+    "no_vlm": {
+      "en": "Disable VLM, CV-only mode (zero API cost)",
+      "zh": "禁用 VLM，仅用 CV（零 API 成本）"
+    },
+    "vlm_provider": {
+      "en": "VLM provider: `qwen` (default) / `openai` / `anthropic` / `ollama`. All use the built-in pinned layer (no LiteLLM required). `.[vlm-multi]` only needed for the optional LiteLLM backend",
+      "zh": "VLM 提供商：`qwen`（默认）/ `openai` / `anthropic` / `ollama`。全部走内置 pin 直连层（无需 LiteLLM）。`.[vlm-multi]` 仅用于可选的 LiteLLM 后端",
+      "arg": "PROVIDER"
+    },
+    "scene": {
+      "en": "Scene-based scoring mode: `auto` (default) / `portrait` / `landscape` / `still_life`",
+      "zh": "场景化评分模式：`auto`（默认）/ `portrait` / `landscape` / `still_life`",
+      "arg": "SCENE"
+    },
+    "enable_composition": {
+      "en": "Enable rule-of-thirds scoring *(experimental)*",
+      "zh": "启用构图评分 *（实验性）*"
+    },
+    "enable_noise": {
+      "en": "Enable BRISQUE no-reference noise scoring *(requires the `cv-enhanced` extra — `opencv-contrib-python-headless` — plus the model files bundled under `flashgaze/models/brisque/`)*",
+      "zh": "启用 BRISQUE 无参考噪点评分 *（需 `cv-enhanced` extras——`opencv-contrib-python-headless`——以及 `flashgaze/models/brisque/` 随包分发的模型文件）*"
+    },
+    "enable_color": {
+      "en": "Enable HSV color richness scoring",
+      "zh": "启用色彩丰富度评分"
+    },
+    "enable_portrait": {
+      "en": "Enable portrait scoring (face count + face-region sharpness, +3~5 bonus) *(requires face_recognition)*",
+      "zh": "启用人像专项评分（人脸数 + 区域清晰度，加分 +3~5） *（需 face_recognition）*"
+    },
+    "dedup": {
+      "en": "Enable PHash deduplication (similar images keep only the highest score) *(requires imagededup)*",
+      "zh": "启用 PHash 图片去重（相似图保留最高分） *（需 imagededup）*"
+    },
+    "dedup_threshold": {
+      "en": "PHash Hamming distance (default {DEFAULT_DEDUP_THRESHOLD}). Lower values match fewer images.",
+      "zh": "PHash 汉明距离阈值，默认 {DEFAULT_DEDUP_THRESHOLD}。数值越小，去重匹配越严格。",
+      "arg": "N"
+    },
+    "weights": {
+      "en": "Provide weights as JSON, e.g. `'{\"sharpness\":0.5,\"exposure\":0.3,\"composition\":0.2}'`. Optional keys include `composition`, `noise` and `color`.",
+      "zh": "自定义权重 JSON，如 `'{\"sharpness\":0.5,\"exposure\":0.3,\"composition\":0.2}'`，可选 key：`composition`/`noise`/`color`",
+      "arg": "JSON"
+    },
+    "workers": {
+      "en": "CV processes and VLM threads (default {DEFAULT_WORKERS}). Tasks require one worker.",
+      "zh": "CV 进程数和 VLM 线程数，默认 {DEFAULT_WORKERS}。任务模式只允许单进程。",
+      "arg": "N"
+    },
+    "config_file": {
+      "en": "JSON configuration file. Explicit keys override those from `FLASHGAZE_CONFIG_FILE`.",
+      "zh": "JSON 配置文件，同名键优先于 `FLASHGAZE_CONFIG_FILE` 指定的文件。",
+      "arg": "PATH"
+    },
+    "verbose": {
+      "en": "Verbose logging to stderr (replaces the terminal progress bar with one `进度 k/N` log line per image)",
+      "zh": "详细日志（stderr。逐行输出 `进度 k/N`，替代终端进度条）"
+    },
+    "no_downscale": {
+      "en": "Use the original resolution. Otherwise the long edge is capped at {DOWNSCALE_THRESHOLD} px in memory.",
+      "zh": "按原始分辨率处理。默认在内存中把长边缩至不超过 {DOWNSCALE_THRESHOLD} 像素。"
+    },
+    "api_key": {
+      "en": "Override the VLM API key. Use `--api-key-file` to keep it out of the process command line.",
+      "zh": "VLM API Key（覆盖环境变量。会进入进程命令行，建议改用 `--api-key-file`）",
+      "arg": "KEY"
+    },
+    "api_key_file": {
+      "en": "Read the VLM API key from a file (`-` reads stdin), keeping it out of the process command line. Mutually exclusive with `--api-key` (exit code 1)",
+      "zh": "从文件读取 VLM API Key（`-` 表示读 stdin），避免密钥进入进程命令行。与 `--api-key` 互斥（同传退出码 1）",
+      "arg": "PATH"
+    },
+    "api_base": {
+      "en": "VLM API base endpoint (overrides env var)",
+      "zh": "VLM 端点（覆盖环境变量）",
+      "arg": "URL"
+    },
+    "model": {
+      "en": "VLM model name (overrides env var)",
+      "zh": "VLM 模型名称（覆盖环境变量）",
+      "arg": "NAME"
+    },
+    "version": {
+      "en": "Show program version and exit",
+      "zh": "显示版本号并退出"
+    },
+    "dry_run": {
+      "en": "Report only, delete nothing — **the default** (mutually exclusive with `--apply`)",
+      "zh": "只报告、不删除——**默认行为**（与 `--apply` 互斥）"
+    },
+    "apply": {
+      "en": "Remove low-scoring images. By default each file moves to `.flashgaze_deleted/` on the same volume. The workspace records original and recycled paths, SHA256, size and score in `.flashgaze_deleted_<UTC>_<pid>.jsonl`.",
+      "zh": "实际移除低分图片。默认在同一卷内移入 `.flashgaze_deleted/`。工作区的 `.flashgaze_deleted_<UTC>_<pid>.jsonl` 会记录原路径、回收路径、SHA256、大小和评分。"
+    },
+    "cleanup.force": {
+      "en": "Override the 95% deletion limit. Always supply `--confirm-fingerprint` with this flag, even in a preview. A missing fingerprint returns 1 before scoring.",
+      "zh": "允许越过 95% 删除比例上限。即使预览也需要同时提供 `--confirm-fingerprint`，否则在评分前返回 1。"
+    },
+    "confirm_fingerprint": {
+      "en": "Pair `--force` with `summary.fingerprint` from the reviewed `--dry-run --json` report. A missing or stale fingerprint when forcing deletion blocks the whole batch with exit code 1 (`status=\"blocked\"` over MCP)",
+      "zh": "与 `--force` 一起使用，取自已核对的 `--dry-run --json` 报告的 `summary.fingerprint`。强制删除时缺失或过期会整批拦截，退出码 1（MCP 侧 `status=\"blocked\"`）",
+      "arg": "FP"
+    },
+    "no_recycle": {
+      "en": "Permanently delete files during `--apply`. Requires both `--force` and `--confirm-fingerprint`.",
+      "zh": "实际清理时直接删除，不可恢复。必须同时提供 `--force` 和 `--confirm-fingerprint`。"
+    },
+    "cleanup_guard_min_sample": {
+      "en": "Minimum total number of scored records for the 95% deletion limit (default {CLEANUP_GUARD_MIN_SAMPLE}, minimum 1). Only `cleanup` uses this setting.",
+      "zh": "启用 95% 删除比例护栏所需的最少评分记录数，默认 {CLEANUP_GUARD_MIN_SAMPLE}，下限 1。仅 `cleanup` 使用。",
+      "arg": "N"
+    },
+    "contract": {
+      "en": "Print the invocation contract as JSON. Use this flag alone.",
+      "zh": "单独使用，输出 JSON 调用契约。"
+    },
+    "preflight": {
+      "en": "Check the environment or prefix a command to validate it without executing it.",
+      "zh": "单独使用检查环境，放在命令前可预检参数，不执行实际操作。"
+    },
+    "help": {
+      "en": "Show command help.",
+      "zh": "显示当前命令帮助。"
+    },
+    "directory": {
+      "en": "Directory to scan. The score command is the default.",
+      "zh": "待扫描目录。省略子命令时默认使用 `score`。"
+    },
+    "manifest": {
+      "en": "Path to the JSONL audit manifest from `cleanup --apply`. Use `--dry-run` first.",
+      "zh": "`cleanup --apply` 生成的 JSONL 审计清单路径。建议先加 `--dry-run` 预览。"
+    },
+    "task": {
+      "en": "Start or resume this ID. Scores one image at a time and emits JSON.",
+      "zh": "新建或续跑该任务，逐图保存结果，始终输出 JSON。",
+      "arg": "ID"
+    },
+    "task_status": {
+      "en": "Read task progress without changing the task.",
+      "zh": "只读查询任务进度。",
+      "arg": "ID"
+    },
+    "task_result": {
+      "en": "Read completed images or the final report.",
+      "zh": "读取已完成图片的结果或最终报告。",
+      "arg": "ID"
+    },
+    "task_budget": {
+      "en": "Soft time limit for this run of `--task`. Finish the current image before pausing.",
+      "zh": "`--task` 本次运行的软时限，超时后完成当前图片再暂停。",
+      "arg": "SECONDS"
+    },
+    "task_retry_uncertain": {
+      "en": "Retry the specified unsettled VLM request for `--task`. This may incur a second charge.",
+      "zh": "与 `--task` 一起使用，确认重试指定序号的未决 VLM 请求，可能重复计费。",
+      "arg": "N"
+    },
+    "cleanup.output_json": {
+      "en": "Print the report to stdout, or fall back to stdout if writing `--output` fails.",
+      "zh": "将报告写到 stdout。指定 `--output` 后仅在文件写入失败时回退到 stdout。"
+    },
+    "cleanup.output_path": {
+      "en": "Save the cleanup report inside the workspace. Requires `--json`.",
+      "zh": "将清理报告写入工作区内的文件，需搭配 `--json`。"
+    },
+    "restore.dry_run": {
+      "en": "Preview which files would be restored. Without this flag the CLI restores files.",
+      "zh": "预览可恢复的文件。CLI 省略该开关会实际恢复文件。"
+    },
+    "restore.output_json": {
+      "en": "Print `summary`, `restored` and `failed` as JSON. A missing manifest returns code 1.",
+      "zh": "输出含 `summary`、`restored` 和 `failed` 的 JSON。清单不存在时返回 1。"
+    }
+  },
+  "environment": {
+    "ENV_CONFIG_FILE": {
+      "en": "Path to a JSON file shared by the CLI, MCP server and Web GUI. The CLI merges `--config-file` over it by key. Other environment variables override both files. No file is loaded by default. Missing or invalid files produce a warning and are skipped.",
+      "zh": "CLI、MCP 和 Web GUI 共用的 JSON 配置文件路径。CLI 按键合并 `--config-file`，同名键以后者为准。其他环境变量优先于两份文件。默认不搜索配置文件，缺失或损坏时记录警告并跳过。"
+    },
+    "ENV_API_KEY": {
+      "en": "VLM API key (required unless `--no-vlm`)",
+      "zh": "VLM API Key（`--no-vlm` 模式不需要）"
+    },
+    "ENV_API_BASE": {
+      "en": "API endpoint",
+      "zh": "API 端点"
+    },
+    "ENV_MODEL": {
+      "en": "Model name",
+      "zh": "模型名称"
+    },
+    "ENV_VLM_PROVIDER": {
+      "en": "VLM provider: `qwen`/`openai`/`anthropic`/`ollama`",
+      "zh": "VLM 提供商：`qwen`/`openai`/`anthropic`/`ollama`"
+    },
+    "ENV_SCENE": {
+      "en": "Scene mode: `auto`/`portrait`/`landscape`/`still_life`",
+      "zh": "场景模式：`auto`/`portrait`/`landscape`/`still_life`"
+    },
+    "ENV_WEIGHTS": {
+      "en": "Scoring weights as JSON, e.g. `{\"sharpness\":0.5,\"exposure\":0.5}` — `sharpness`/`exposure` required, `composition`/`noise`/`color` optional, auto-normalized to sum 1",
+      "zh": "评分权重 JSON，如 `{\"sharpness\":0.5,\"exposure\":0.5}`——`sharpness`/`exposure` 必填，`composition`/`noise`/`color` 可选，自动归一化到总和 1"
+    },
+    "ENV_DEDUP_THRESHOLD": {
+      "en": "PHash Hamming distance for `--enable-dedup`. Lower values match fewer images.",
+      "zh": "去重（`--enable-dedup`）PHash 汉明距离阈值，越小越严格"
+    },
+    "ENV_ALLOW_PRIVATE_TARGETS": {
+      "en": "Set `true` only for trusted, self-hosted endpoints. This allows private, link-local, reserved and multicast addresses. `ollama` already allows private targets by default.",
+      "zh": "只对可信的自托管端点设为 `true`，允许解析到私网、链路本地、保留或组播地址。`ollama` 默认已允许私网目标。"
+    },
+    "ENV_API_BASE_ALLOWLIST": {
+      "en": "Comma-separated host suffixes replace the complete built-in list. Include all official hosts you still trust. Invalid or empty input restores the built-in list. Only exact hosts or subdomains match.",
+      "zh": "以逗号分隔的主机后缀会整体替换内置清单。请保留仍需信任的官方域名。空值或非法输入回落到默认清单，匹配限主机本身或其子域名。"
+    },
+    "ENV_MCP_ALLOWED_ROOTS": {
+      "en": "Comma-separated roots for `score_images`, `export_selected_images`, `score_uploaded_images`, `score_single_image` and `restore_workspace_images`.",
+      "zh": "`score_images`、`export_selected_images`、`score_uploaded_images`、`score_single_image` 和 `restore_workspace_images` 的允许根目录，多个目录用逗号分隔。"
+    },
+    "ENV_ALLOW_UNTRUSTED_API_BASE": {
+      "en": "Set `1`/`true`/`yes`/`on` to declare the current `api_base` trusted — silences the non-allowlist warning for self-hosted / custom gateways.",
+      "zh": "设为 `1`/`true`/`yes`/`on` 表示已确认当前 `api_base` 可信，非白名单端点不再告警（自托管 / 自建网关场景）。"
+    },
+    "ENV_TIMEOUT": {
+      "en": "Request timeout (seconds)",
+      "zh": "请求超时（秒）"
+    },
+    "ENV_WORKERS": {
+      "en": "Worker concurrency (process pool for CV scoring, thread pool for VLM calls)",
+      "zh": "并发工作进程数（CV 评分走进程池，VLM 调用走线程池）"
+    },
+    "ENV_MAX_RETRIES": {
+      "en": "VLM retry count (timeout/connection only)",
+      "zh": "VLM 重试次数（仅超时/连接错误）"
+    },
+    "ENV_VLM_MAX_ADJUSTMENT": {
+      "en": "VLM adjustment cap",
+      "zh": "VLM 补偿上限"
+    },
+    "ENV_VLM_BREAKER_THRESHOLD": {
+      "en": "After N consecutive VLM failures or an 80% failure rate over at least 20 samples, the rest of the batch uses only CV. Cleanup reports flag affected images. Set `0` to disable this circuit breaker.",
+      "zh": "批量熔断：连续 N 张 VLM 调用失败（或样本 ≥20 张且失败率 ≥80%）即熔断，剩余图跳过 VLM、以纯 CV 口径出分并在 cleanup 报告中标记。`0` = 关闭熔断。"
+    },
+    "ENV_VLM_TEMPERATURE": {
+      "en": "Sampling temperature, limited to `[0, 2]`. Anthropic caps it at `1.0`. Set `null` in the config file to use the server default.",
+      "zh": "VLM 采样温度，钳制到 `[0, 2]`（provider 层再钳制——Anthropic 上限 `1.0`）。默认固定为 0 以收敛采样随机性。配置文件置 `null` 表示完全不发送该参数（沿用服务端默认）。"
+    },
+    "ENV_VLM_SEED": {
+      "en": "Non-negative random seed for `qwen` and `openai`. Set `null` in the config file to omit it. Check `summary.vlm_sampling` for the parameters used.",
+      "zh": "用于 `qwen` 和 `openai` 的非负整数随机种子。配置文件置 `null` 可省略。实际参数见 `summary.vlm_sampling`。"
+    },
+    "ENV_MAX_IMAGE_PIXELS": {
+      "en": "Reject oversized images before decoding and report an `error` for each. Raise this limit for large images or set `0` to rely on Pillow’s own limit.",
+      "zh": "**解码像素预算**：头部声明的像素数超过此值的图片在**分配像素缓冲之前**即被拒（解压炸弹防护），降级为 `error` 占位而非 OOM。100MP+ 中画幅可调高。置 `0` 关闭本项目上限、沿用 Pillow 自带阈值（约 89M 告警 / 178M 抛错）。"
+    },
+    "ENV_USER_PLUGINS": {
+      "en": "Set `1` to scan `~/.flashgaze/plugins` when plugins are enabled. The default is off. An explicit `--plugin-dir` works independently.",
+      "zh": "启用插件时设为 `1` 可扫描 `~/.flashgaze/plugins`，默认关闭。显式指定的 `--plugin-dir` 不受此变量影响。"
+    },
+    "ENV_BRISQUE_ALLOW_DOWNLOAD": {
+      "en": "Set `1` to download missing BRISQUE files with size and SHA256 checks. By default, missing models disable noise scoring without a network request.",
+      "zh": "设为 `1` 允许联网下载缺失的 BRISQUE 模型文件（限长并经 SHA256 校验。默认关闭——缺文件时优雅降级而非隐式联网）"
+    }
+  },
+  "exit_codes": {
+    "SUCCESS": {
+      "en": "Success",
+      "zh": "成功"
+    },
+    "PARAM_ERROR": {
+      "en": "Invalid arguments or a safety check blocked the operation. Review the cleanup preview and fingerprint before retrying.",
+      "zh": "参数错误或安全护栏拦截。包括无备份写回缺确认、批量删除护栏、缺少或不匹配的指纹。清理被整体拦截时不会删除图片。"
+    },
+    "API_FAILURE": {
+      "en": "API failure *(reserved — VLM failure degrades to CV-only)*",
+      "zh": "API 调用失败 *（保留码 — VLM 失败已降级为纯 CV）*"
+    },
+    "NO_IMAGES": {
+      "en": "Invalid directory or no images found",
+      "zh": "目录无效或无图片"
+    },
+    "IMAGE_ERROR": {
+      "en": "Scoring failed or a BRISQUE integrity check stopped the run. Individual image failures normally appear in the `error` field.",
+      "zh": "评分阶段失败，或 BRISQUE 模型完整性校验失败导致整批中止。单图失败通常记录在 `error` 字段。"
+    },
+    "EXPORT_ERROR": {
+      "en": "Export, output, task I/O, deletion or restore failure, including partial failure. Inspect `summary.export_failed` and `summary.export.failures` for partial exports, or `summary.failed` and `failed` in CLI restore reports. Export failures take precedence over code `7`",
+      "zh": "导出、输出、任务读写、删除或恢复失败，含部分失败。部分导出失败时查 `summary.export_failed` 和 `summary.export.failures`，CLI 恢复报告查 `summary.failed` 和 `failed`。导出失败与码 `7` 同时成立时本码优先"
+    },
+    "CONFIG_ERROR": {
+      "en": "Configuration error (missing API key, etc.)",
+      "zh": "配置错误（缺 API Key 等）"
+    },
+    "EXIF_ERROR": {
+      "en": "At least one EXIF write failed. Exports and manifests still run. Check `summary.exif_failed` and `summary.exif.failures` in the JSON report.",
+      "zh": "EXIF 写入失败——至少一张图未成功写入。导出/清单照常产出，JSON 报告暴露 `summary.exif_failed` 与逐项 `summary.exif.failures`"
+    },
+    "INTERNAL_ERROR": {
+      "en": "Unexpected error. The CLI logs its type and message to stderr. Use `--verbose` for a debug traceback.",
+      "zh": "未预期的内部错误。CLI 在 stderr 单行记录类型和消息，使用 `--verbose` 可查看调试堆栈。"
+    }
+  },
+  "extras": {
+    "mcp": {
+      "en": "MCP Server for AI tools",
+      "zh": "面向 AI 工具的 MCP Server",
+      "enable": "`python -m flashgaze.mcp_server`"
+    },
+    "cv-enhanced": {
+      "en": "BRISQUE noise scoring",
+      "zh": "BRISQUE 噪点评分",
+      "enable": "`--enable-noise`"
+    },
+    "portrait": {
+      "en": "Face-based portrait bonus",
+      "zh": "人脸人像加分",
+      "enable": "`--enable-portrait`"
+    },
+    "dedup": {
+      "en": "PHash deduplication",
+      "zh": "PHash 去重",
+      "enable": "`--enable-dedup`"
+    },
+    "vlm-multi": {
+      "en": "Optional LiteLLM backend for custom endpoints",
+      "zh": "适用于特殊端点的可选 LiteLLM 后端",
+      "enable": "`VLMClient(use_litellm=True)`"
+    },
+    "gui": {
+      "en": "Browser-based GUI",
+      "zh": "浏览器 GUI",
+      "enable": "`flashgaze-webui`"
+    },
+    "heic": {
+      "en": "HEIC/HEIF image format support (pillow-heif)",
+      "zh": "HEIC/HEIF 格式支持（pillow-heif）",
+      "enable": ""
+    },
+    "exif": {
+      "en": "Write score into image EXIF (JPEG/WebP)",
+      "zh": "评分写回图片 EXIF（JPEG/WebP）",
+      "enable": "`--exif`"
+    },
+    "xlsx": {
+      "en": "Emit `.xlsx` scoring sheet",
+      "zh": "生成 `.xlsx` 评分表",
+      "enable": "`--xlsx`"
+    },
+    "all": {
+      "en": "All extras except `portrait` and `mcp`",
+      "zh": "安装除 `portrait` 和 `mcp` 之外的扩展",
+      "enable": ""
+    }
+  }
+}

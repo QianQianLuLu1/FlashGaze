@@ -5,7 +5,6 @@
 
 from __future__ import annotations
 
-import json
 import socket
 import sys
 import threading
@@ -28,6 +27,7 @@ from flashgaze.core.vlm_client import (
 )
 from flashgaze.models.schemas import CVResult
 from flashgaze.utils.image_io import encode_image_b64
+from tests.factories import vlm_content
 
 
 def _make_cv() -> CVResult:
@@ -41,9 +41,7 @@ def _ok_response(adjustment: float, reason: str = "ok") -> MagicMock:
     resp.headers = {}
     resp.raise_for_status.return_value = None
     resp.json.return_value = {
-        "choices": [
-            {"message": {"content": json.dumps({"adjustment": adjustment, "reason": reason})}}
-        ]
+        "choices": [{"message": {"content": vlm_content(adjustment, reason)}}]
     }
     return resp
 
@@ -1015,9 +1013,7 @@ def _anthropic_ok_response(adjustment: float, reason: str = "ok") -> Any:
     resp = MagicMock()
     resp.status_code = 200
     resp.json.return_value = {
-        "content": [
-            {"type": "text", "text": json.dumps({"adjustment": adjustment, "reason": reason})}
-        ]
+        "content": [{"type": "text", "text": vlm_content(adjustment, reason)}]
     }
     resp.raise_for_status = lambda: None
     resp.close = lambda: None
@@ -1166,11 +1162,7 @@ def test_non_qwen_dns_rebinding_pinned_to_public_ip(
 
 def _litellm_response(adjustment: float, reason: str = "ok") -> dict[str, Any]:
     """构造一个 mock litellm ModelResponse dict（OpenAI 兼容格式）。"""
-    return {
-        "choices": [
-            {"message": {"content": json.dumps({"adjustment": adjustment, "reason": reason})}}
-        ]
-    }
+    return {"choices": [{"message": {"content": vlm_content(adjustment, reason)}}]}
 
 
 def test_litellm_openai_provider_calls_litellm_completion(

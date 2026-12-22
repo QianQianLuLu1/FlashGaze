@@ -5,19 +5,16 @@
 
 设计原则：
 - 评分逻辑单一来源：复用 `build_config` / `HybridScorer` / `Exporter`，不复制评分代码
-- 与 CLI 完全对齐：所有 CLI 参数都可在界面上配置
+- 评分参数由 knobs_for(ENTRY_WEBUI) 声明，插件、清理与任务管理保留在 CLI
 - 离线模式可用：`--no-vlm` 模式下整条评分链与 CLI 完全一致
 - 优雅降级：gradio 缺失时给出明确提示，不阻塞 CLI / MCP 主流程
 """
 
 from __future__ import annotations
 
-try:
-    import gradio  # noqa: F401  仅供缺失检测
+from flashgaze.utils.optional import import_optional_or_none
 
-    _GRADIO_AVAILABLE = True
-except ImportError:
-    _GRADIO_AVAILABLE = False
+_GRADIO_AVAILABLE = import_optional_or_none("gradio") is not None
 
 
 def is_available() -> bool:

@@ -1,0 +1,53 @@
+{
+  "code": 0,
+  "images": [
+    {
+      "color": null,
+      "composition": null,
+      "deduped": false,
+      "error": null,
+      "exposure": 99.83999633789062,
+      "face_count": 0,
+      "face_sharpness": null,
+      "file": "gray.jpg",
+      "noise": null,
+      "path": "<WS>/gray.jpg",
+      "portrait_bonus": 0.0,
+      "score": 49.92,
+      "selected": true,
+      "sharpness": 0.0,
+      "vlm_adjustment": 0.0,
+      "vlm_applied": false,
+      "vlm_error": "",
+      "vlm_provider": "",
+      "vlm_reason": ""
+    },
+    {
+      "color": null,
+      "composition": null,
+      "deduped": false,
+      "error": null,
+      "exposure": 77.91000366210938,
+      "face_count": 0,
+      "face_sharpness": null,
+      "file": "colorful.jpg",
+      "noise": null,
+      "path": "<WS>/colorful.jpg",
+      "portrait_bonus": 0.0,
+      "score": 48.52,
+      "selected": false,
+      "sharpness": 19.13,
+      "vlm_adjustment": 0.0,
+      "vlm_applied": false,
+      "vlm_error": "",
+      "vlm_provider": "",
+      "vlm_reason": ""
+    }
+  ],
+  "status": "success",
+  "summary": {
+    "avg_score": 49.22,
+    "selected": 1,
+    "total": 2
+  }
+}

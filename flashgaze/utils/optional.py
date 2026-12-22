@@ -30,16 +30,43 @@ import contextlib
 import importlib
 import io
 import logging
+import sys
+from collections.abc import Iterator
+from threading import RLock
 from types import ModuleType
 
 # 键控告警去重集合：每进程每键仅一次（utils 层唯一允许的模块级可变状态）
 _WARNED_KEYS: set[str] = set()
+_IMPORT_LOCK = RLock()
+
+
+@contextlib.contextmanager
+def guard_import(module_name: str) -> Iterator[None]:
+    """隔离可选包导入的标准流，把上游退出转换为可由调用方处理的 ImportError。
+
+    CPython 的 quit() 会在抛 SystemExit 前关闭 sys.stdin，若 MCP 正在读管道就
+    会等待输入锁。导入时提供独立空流，避免触及真实管道。并发探测按顺序恢复
+    进程标准流，嵌套导入可重入。显式导入语句保留静态类型及缺包错误。
+    """
+    with (
+        _IMPORT_LOCK,
+        contextlib.redirect_stdout(io.StringIO()),
+        contextlib.redirect_stderr(io.StringIO()),
+    ):
+        original = sys.stdin
+        try:
+            sys.stdin = io.StringIO()
+            yield
+        except SystemExit as exc:
+            raise ImportError(f"{module_name} 在导入时退出", name=module_name) from exc
+        finally:
+            sys.stdin = original
 
 
 def lazy_import(
     module_name: str,
     *,
-    feature: str,
+    feature: str | None = None,
     degrade: object = None,
 ) -> object:
     """惰性导入可选依赖，缺失时返回降级值（None / 0 / False 由调用方指定）。
@@ -50,23 +77,24 @@ def lazy_import(
 
     Args:
         module_name: 完整可导入模块名（如 ``"face_recognition"``）。
-        feature: 功能描述（告警文案用，如 ``"人像专项评分"``）。
+        feature: 省略时静默，传入时按功能描述告警（如 ``"人像专项评分"``）。
         degrade: 缺失时的返回值（语义由调用方决定：None / 0 / False）。
 
     Returns:
         导入成功的模块对象，或 ``degrade`` 降级值。
     """
     try:
-        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        with guard_import(module_name):
             return importlib.import_module(module_name)
-    except (ImportError, SystemExit):
-        warn_once(
-            f"optional:{module_name}",
-            "可选依赖 %s 缺失，%s 已降级（不影响批处理）: %s 不可用",
-            module_name,
-            feature,
-            module_name,
-        )
+    except ImportError:
+        if feature is not None:
+            warn_once(
+                f"optional:{module_name}",
+                "可选依赖 %s 缺失，%s 已降级（不影响批处理）: %s 不可用",
+                module_name,
+                feature,
+                module_name,
+            )
         return degrade
 
 
@@ -81,9 +109,10 @@ def warn_once(key: str, message: str, *args: object) -> None:
     Returns:
         None。第二次同键调用静默跳过（不重复打日志）。
     """
-    if key in _WARNED_KEYS:
-        return
-    _WARNED_KEYS.add(key)
+    with _IMPORT_LOCK:
+        if key in _WARNED_KEYS:
+            return
+        _WARNED_KEYS.add(key)
     logging.getLogger("flashgaze").warning(message, *args)
 
 
@@ -92,7 +121,7 @@ def reset_warned_keys_for_tests() -> None:
     _WARNED_KEYS.clear()
 
 
-def import_optional_or_none(module_name: str, *, feature: str) -> ModuleType | None:
+def import_optional_or_none(module_name: str, *, feature: str | None = None) -> ModuleType | None:
     """类型化便捷封装：导入成功返回模块、缺失返回 None。
 
     供需要真实模块类型（而非降级值 0/False）的调用方使用；

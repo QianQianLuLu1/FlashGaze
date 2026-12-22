@@ -55,12 +55,12 @@ class _FakeScorer:
 # ── 正常场景 ───────────────────────────────────────────
 
 
-def test_prepare_three_fields(tmp_path: Path, config: Any, fixtures_dir: Path) -> None:
+def test_prepare_three_fields(canonical_tmp: Path, config: Any, fixtures_dir: Path) -> None:
     """prepare 三字段：workspace 已 resolve、images 为扫描绝对路径、config 透传。"""
     for name in ("sharp.jpg", "blurry.jpg"):
-        shutil.copy(fixtures_dir / name, tmp_path / name)
-    batch = prepare(str(tmp_path), config)
-    assert batch.workspace == tmp_path.resolve()
+        shutil.copy(fixtures_dir / name, canonical_tmp / name)
+    batch = prepare(str(canonical_tmp), config)
+    assert batch.workspace == canonical_tmp
     assert sorted(Path(p).name for p in batch.images) == ["blurry.jpg", "sharp.jpg"]
     assert batch.config is config
 

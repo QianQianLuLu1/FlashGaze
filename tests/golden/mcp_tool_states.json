@@ -1,0 +1,463 @@
+{
+  "check_invocation.blocked": {
+    "code": 1,
+    "details": {
+      "checks": {
+        "PIL": true,
+        "cv-enhanced": true,
+        "cv2": true,
+        "dedup": true,
+        "exif": true,
+        "gui": true,
+        "heic": true,
+        "json5": true,
+        "mcp": true,
+        "numpy": true,
+        "portrait": true,
+        "requests": true,
+        "tqdm": true,
+        "vlm-multi": true,
+        "xlsx": true
+      },
+      "deferred": [
+        "fingerprint"
+      ],
+      "effective": {
+        "no_vlm": true,
+        "scene": "auto",
+        "threshold": null,
+        "top": 30,
+        "vlm_provider": "qwen",
+        "workers": 1
+      },
+      "kind": "confirm_required",
+      "next_action": "review_dry_run_and_confirm_fingerprint",
+      "retryable": false,
+      "warnings": []
+    },
+    "images": null,
+    "message": "实际 force 清理前请用 dry_run 核对清单并提供 confirm_fingerprint",
+    "status": "blocked",
+    "summary": {
+      "confirm_required": true,
+      "total": 1
+    }
+  },
+  "check_invocation.error": {
+    "code": 1,
+    "details": {
+      "kind": "invalid_arguments",
+      "next_action": "correct_arguments",
+      "retryable": false
+    },
+    "images": null,
+    "message": "请选择已注册的业务工具",
+    "status": "error",
+    "summary": {}
+  },
+  "check_invocation.success": {
+    "code": 0,
+    "details": {
+      "checks": {
+        "PIL": true,
+        "cv-enhanced": true,
+        "cv2": true,
+        "dedup": true,
+        "exif": true,
+        "gui": true,
+        "heic": true,
+        "json5": true,
+        "mcp": true,
+        "numpy": true,
+        "portrait": true,
+        "requests": true,
+        "tqdm": true,
+        "vlm-multi": true,
+        "xlsx": true
+      },
+      "deferred": [],
+      "effective": {
+        "no_vlm": true,
+        "scene": "auto",
+        "threshold": null,
+        "top": 30,
+        "vlm_provider": "qwen",
+        "workers": 1
+      },
+      "warnings": []
+    },
+    "images": null,
+    "message": null,
+    "status": "success",
+    "summary": {
+      "total": 1
+    }
+  },
+  "cleanup_workspace_images.blocked": {
+    "code": 1,
+    "details": {
+      "blocked_files": [
+        "<WS>/gray.jpg (force=True 缺少已核对的 dry_run 清单指纹，已整批拦截未删除任何文件；请先执行 dry_run 核对列表，再回填 --confirm-fingerprint <FP>)"
+      ],
+      "deleted_files": [],
+      "kept_images": [],
+      "kind": "confirm_required",
+      "next_action": "review_dry_run_and_confirm_fingerprint",
+      "retryable": false,
+      "unevaluated_files": []
+    },
+    "images": null,
+    "message": "删除确认拦截：force=True 缺少已核对的清单指纹，未删除任何文件。请先以 dry_run=True 核对待删清单，再传 force=True 与 confirm_fingerprint=<FP> 重新执行",
+    "status": "blocked",
+    "summary": {
+      "audit_failed": false,
+      "blocked": 1,
+      "confirm_required": true,
+      "delete_manifest": null,
+      "deleted": 0,
+      "elapsed_ms": 0,
+      "force_required": false,
+      "mode": "actual_delete",
+      "pending": 0,
+      "recycle": true,
+      "scored_source": "engine",
+      "selected": 0,
+      "to_delete": 1,
+      "total": 1,
+      "unevaluated": 0,
+      "vlm_applied": 0,
+      "vlm_degraded": 0,
+      "workspace": "<WS>"
+    }
+  },
+  "cleanup_workspace_images.error": {
+    "code": 1,
+    "details": null,
+    "images": null,
+    "message": "top 必须 >= 1，禁止传 0（会清空整个工作空间）",
+    "status": "error",
+    "summary": {}
+  },
+  "cleanup_workspace_images.partial": {
+    "code": 5,
+    "details": {
+      "blocked_files": [
+        "<WS>/gray.jpg (删除失败: device busy)"
+      ],
+      "delete_failures": [
+        {
+          "path": "<WS>/gray.jpg",
+          "reason": "删除失败: device busy"
+        }
+      ],
+      "deleted_files": [],
+      "kept_images": [],
+      "unevaluated_files": []
+    },
+    "images": null,
+    "message": "删除部分失败：1 张未删除（详见 details.delete_failures）",
+    "status": "partial",
+    "summary": {
+      "audit_failed": false,
+      "blocked": 1,
+      "confirm_required": false,
+      "delete_failures": 1,
+      "delete_manifest": null,
+      "deleted": 0,
+      "elapsed_ms": 0,
+      "force_required": false,
+      "mode": "actual_delete",
+      "pending": 0,
+      "recycle": true,
+      "scored_source": "engine",
+      "selected": 0,
+      "to_delete": 1,
+      "total": 1,
+      "unevaluated": 0,
+      "vlm_applied": 0,
+      "vlm_degraded": 0,
+      "workspace": "<WS>"
+    }
+  },
+  "cleanup_workspace_images.success": {
+    "code": 0,
+    "details": {
+      "blocked_files": [],
+      "deleted_files": [
+        "gray.jpg"
+      ],
+      "kept_images": [],
+      "unevaluated_files": []
+    },
+    "images": null,
+    "message": null,
+    "status": "success",
+    "summary": {
+      "audit_failed": false,
+      "blocked": 0,
+      "confirm_required": false,
+      "delete_failures": 0,
+      "delete_manifest": null,
+      "deleted": 0,
+      "elapsed_ms": 0,
+      "force_required": false,
+      "mode": "dry_run",
+      "pending": 1,
+      "recycle": true,
+      "scored_source": "engine",
+      "selected": 0,
+      "to_delete": 1,
+      "total": 1,
+      "unevaluated": 0,
+      "vlm_applied": 0,
+      "vlm_degraded": 0,
+      "workspace": "<WS>"
+    }
+  },
+  "export_selected_images.error": {
+    "code": 1,
+    "details": null,
+    "images": null,
+    "message": "dest_dir 不能为空",
+    "status": "error",
+    "summary": {}
+  },
+  "export_selected_images.partial": {
+    "code": 5,
+    "details": {
+      "dest_dir": "<WS>/occupied",
+      "failures": [
+        {
+          "error": "dest_not_directory",
+          "file": "",
+          "path": "<WS>/occupied"
+        }
+      ],
+      "mode": "copy"
+    },
+    "images": null,
+    "message": "导出部分失败：1/1 张未导出（详见 details.failures）",
+    "status": "partial",
+    "summary": {
+      "export_failed": 1,
+      "exported": 0,
+      "selected": 1,
+      "total": 1
+    }
+  },
+  "export_selected_images.success": {
+    "code": 0,
+    "details": {
+      "dest_dir": "<WS>/picks",
+      "mode": "copy"
+    },
+    "images": null,
+    "message": null,
+    "status": "success",
+    "summary": {
+      "export_failed": 0,
+      "exported": 1,
+      "selected": 1,
+      "total": 1
+    }
+  },
+  "restore_workspace_images.error": {
+    "code": 1,
+    "details": {
+      "kind": "invalid_arguments",
+      "next_action": "correct_arguments",
+      "retryable": false
+    },
+    "images": null,
+    "message": "请提供 FLASHGAZE_MCP_ALLOWED_ROOTS 允许根内的删除审计清单，禁止使用链接",
+    "status": "error",
+    "summary": {}
+  },
+  "restore_workspace_images.partial": {
+    "code": 5,
+    "details": {
+      "failed": [
+        {
+          "kind": "malformed_record",
+          "path": null,
+          "reason": "清单第 2 行字段类型错误"
+        }
+      ],
+      "kind": "restore_failure",
+      "next_action": "review_failed_records_before_restore",
+      "restored": [
+        {
+          "original_path": "<WS>/old.jpg",
+          "trash_path": "<WS>/.flashgaze_deleted/old.jpg"
+        }
+      ],
+      "retryable": false
+    },
+    "images": null,
+    "message": "存在未能恢复的记录，请检查 details.failed",
+    "status": "partial",
+    "summary": {
+      "failed": 1,
+      "manifest": "<WS>/.flashgaze_deleted_test.jsonl",
+      "mode": "dry_run",
+      "pending": 1,
+      "restored": 0,
+      "total": 2
+    }
+  },
+  "restore_workspace_images.success": {
+    "code": 0,
+    "details": {
+      "failed": [],
+      "restored": [
+        {
+          "original_path": "<WS>/old.jpg",
+          "trash_path": "<WS>/.flashgaze_deleted/old.jpg"
+        }
+      ]
+    },
+    "images": null,
+    "message": null,
+    "status": "success",
+    "summary": {
+      "failed": 0,
+      "manifest": "<WS>/.flashgaze_deleted_test.jsonl",
+      "mode": "dry_run",
+      "pending": 1,
+      "restored": 0,
+      "total": 1
+    }
+  },
+  "score_images.error": {
+    "code": 1,
+    "details": null,
+    "images": null,
+    "message": "top 必须 >= 1，禁止传 0（会清空整个工作空间）",
+    "status": "error",
+    "summary": {}
+  },
+  "score_images.success": {
+    "code": 0,
+    "details": null,
+    "images": [
+      {
+        "color": null,
+        "composition": null,
+        "deduped": false,
+        "error": null,
+        "exposure": 99.83999633789062,
+        "face_count": 0,
+        "face_sharpness": null,
+        "file": "gray.jpg",
+        "noise": null,
+        "path": "<WS>/gray.jpg",
+        "portrait_bonus": 0.0,
+        "score": 49.92,
+        "selected": true,
+        "sharpness": 0.0,
+        "vlm_adjustment": 0.0,
+        "vlm_applied": false,
+        "vlm_error": "",
+        "vlm_provider": "",
+        "vlm_reason": ""
+      }
+    ],
+    "message": null,
+    "status": "success",
+    "summary": {
+      "avg_score": 49.92,
+      "selected": 1,
+      "total": 1
+    }
+  },
+  "score_single_image.error": {
+    "code": 6,
+    "details": {
+      "kind": "missing_api_key",
+      "next_action": "configure_api_key_or_disable_vlm",
+      "retryable": false
+    },
+    "images": null,
+    "message": "未配置 FLASHGAZE_API_KEY 环境变量",
+    "status": "error",
+    "summary": {}
+  },
+  "score_single_image.success": {
+    "code": 0,
+    "details": null,
+    "images": [
+      {
+        "color": null,
+        "composition": null,
+        "deduped": false,
+        "error": null,
+        "exposure": 99.83999633789062,
+        "face_count": 0,
+        "face_sharpness": null,
+        "file": "gray.jpg",
+        "noise": null,
+        "path": "<WS>/gray.jpg",
+        "portrait_bonus": 0.0,
+        "score": 49.92,
+        "selected": false,
+        "sharpness": 0.0,
+        "vlm_adjustment": 0.0,
+        "vlm_applied": false,
+        "vlm_error": "",
+        "vlm_provider": "",
+        "vlm_reason": ""
+      }
+    ],
+    "message": null,
+    "status": "success",
+    "summary": {
+      "avg_score": 49.92,
+      "selected": 0,
+      "total": 1
+    }
+  },
+  "score_uploaded_images.error": {
+    "code": 1,
+    "details": null,
+    "images": null,
+    "message": "image_paths 为空，请提供至少一个图片路径",
+    "status": "error",
+    "summary": {}
+  },
+  "score_uploaded_images.success": {
+    "code": 0,
+    "details": {
+      "skipped": []
+    },
+    "images": [
+      {
+        "color": null,
+        "composition": null,
+        "deduped": false,
+        "error": null,
+        "exposure": 99.83999633789062,
+        "face_count": 0,
+        "face_sharpness": null,
+        "file": "gray.jpg",
+        "noise": null,
+        "path": "<WS>/gray.jpg",
+        "portrait_bonus": 0.0,
+        "score": 49.92,
+        "selected": true,
+        "sharpness": 0.0,
+        "vlm_adjustment": 0.0,
+        "vlm_applied": false,
+        "vlm_error": "",
+        "vlm_provider": "",
+        "vlm_reason": ""
+      }
+    ],
+    "message": null,
+    "status": "success",
+    "summary": {
+      "avg_score": 49.92,
+      "selected": 1,
+      "total": 1
+    }
+  }
+}

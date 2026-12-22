@@ -24,7 +24,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+from tests import REPO_ROOT
 
 # 上游 face_recognition 那句安装提示的前缀。修复后它既不该出现在 stdout，也不该出现在
 # stderr——所以「假模块确实被执行了」的凭证不能再用它充当，改用下面独立落盘的哨兵文件。
@@ -153,3 +153,25 @@ def test_exit_code_alone_cannot_detect_the_killed_chain(tmp_path: Path) -> None:
     )
     assert IMPORT_CHAIN_OK not in result.stdout, "裸 import 应被 quit() 打断，标记不该出现"
     assert UPSTREAM_HINT in result.stdout
+
+
+def test_missing_pkg_resources_cannot_close_protocol_input(tmp_path: Path) -> None:
+    """复现旧模型包失败后 quit() 先关闭 stdin 再抛 SystemExit 的顺序。"""
+    (tmp_path / "face_recognition_models.py").write_text(
+        "raise ImportError('missing pkg_resources')\n", encoding="utf-8"
+    )
+    (tmp_path / "face_recognition.py").write_text(
+        "try:\n    import face_recognition_models\n"
+        "except ImportError:\n    print('broken models')\n    quit()\n",
+        encoding="utf-8",
+    )
+    code = (
+        "import io, sys\n"
+        "stream = sys.stdin = io.StringIO('next request')\n"
+        + _CHAIN_CODE
+        + "assert sys.stdin is stream and stream.read() == 'next request'\n"
+    )
+    result = _run_child(code, tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == IMPORT_CHAIN_OK
+    assert "broken models" not in result.stderr

@@ -32,28 +32,12 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v5
 
-      - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v6
+      - name: Set up FlashGaze
+        uses: ./.github/actions/setup-flashgaze
         with:
-          python-version: ${{ matrix.python-version }}
-          cache: 'pip'
-
-      # opencv-python-headless 的 wheel 不链接 libGL，无需 apt 安装系统库
-      # （见 pyproject.toml [project] dependencies 注释）；windows/macOS runner 也无 apt。
-      - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          # 主矩阵加装 4 个轻量 extras，使纳入 fail_under=80 门禁的模块真实执行：
-          # mcp（mcp_server，M-12）、gui（webui/app 组件测试，2026-09 扩围）、
-          # exif（exif_writer）、heic（HEIC 解码——固件随仓库分发，但解码必须
-          # pillow-heif，缺失时用例优雅跳过）。重依赖模块（xlsx/dedup/portrait）
-          # 仍由 .coveragerc omit，交 extras job 硬门槛度量。
-          pip install -e ".[mcp,gui,exif,heic]"
-          pip install -r requirements-dev.txt
-
-      - name: Install XLSX for full snapshots
-        if: env.GOLDEN_PROFILE == 'full'
-        run: python -m pip install -e ".[xlsx]"
+          python-version: "${{ matrix.python-version }}"
+          profile: test
+          golden-profile: ${{ env.GOLDEN_PROFILE }}
 
       # 覆盖率门槛（fail_under = 80）来自 .coveragerc：pytest-cov 在总覆盖率
       # 低于门槛时以非零码退出，本步骤即门禁；下方 coverage report 同样受
@@ -154,15 +138,6 @@ jobs:
                 f"error={tot['errors']} skipped={tot['skipped']}")
           PY
 
-      - name: Upload coverage to Codecov
-        if: always()
-        uses: codecov/codecov-action@v5
-        with:
-          files: coverage.xml
-          flags: ${{ matrix.os }}
-          token: ${{ secrets.CODECOV_TOKEN }}
-          fail_ci_if_error: false
-
       # M-17：裸跑 pytest 默认口径校验——空参收集不得出现 e2e/benchmarks 的
       # 测试节点 ID（含 "::" 形态，兼容无 e2e 依赖时 importorskip 跳过的输出），
       # 防止 pyproject addopts/testpaths 默认过滤被悄悄回退（collect-only 秒级）。
@@ -184,18 +159,20 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v5
 
-      # C1 治理：装配步骤经 composite action 单一真源（.github/actions/setup-flashgaze）。
-      # 本 job 形态：py3.13 + 纯安装（无 extras）+ dev 工具链——mypy 最小环境口径
-      # （可选 extras 由 pyproject 的 mypy overrides 以 ignore_missing_imports 处理；
-      # @mcp.tool() 在 Any 下的 untyped-decorator 由 mcp_server 专属 override 放行；
-      # 检查范围由配置 files=["flashgaze"] 提供）。其余 job 分批迁移（CI run 号取证）。
-      - name: Set up Python and install dependencies
+      - name: Set up FlashGaze
         uses: ./.github/actions/setup-flashgaze
         with:
           python-version: "3.13"
+          profile: dev
 
+      # Ubuntu 默认覆盖 POSIX 分支。win32 单独检查 Windows 专属符号。
       - name: Run mypy
-        run: python -m mypy
+        run: |
+          python -m mypy
+          python -m mypy --platform win32
+
+      - name: Check generated references
+        run: python -m tools.sync_docs --check
 
   # ── 代码规范检查（ruff：lint + 格式化）──────────────────────────
   # 与 test/typecheck 并行、阻塞主流程。纯静态分析无需安装项目依赖
@@ -210,16 +187,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v5
 
-      - name: Set up Python 3.13
-        uses: actions/setup-python@v6
+      - name: Set up FlashGaze
+        uses: ./.github/actions/setup-flashgaze
         with:
           python-version: "3.13"
-          cache: 'pip'
-
-      - name: Install lint toolchain
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements-dev.txt
+          profile: lint
 
       - name: Run ruff check
         run: python -m ruff check .
@@ -243,15 +215,18 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v5
 
-      - name: Set up Python 3.13
-        uses: actions/setup-python@v6
+      - name: Set up FlashGaze
+        uses: ./.github/actions/setup-flashgaze
         with:
           python-version: "3.13"
-          cache: 'pip'
+          profile: python-only
 
       # 纯标准库脚本，无需安装任何依赖
       - name: Check AGENTS.md integrity
         run: python -m tools.check_agents_md
+
+      - name: Check coverage policy
+        run: python -m tools.coverage_policy --check
 
   # ── 可选模块严格模式开关（读取 sentinel）────────────────────────────
   # extras job 自 M-12 修复起默认即阻塞（Coverage gate (hard floors) 硬门槛）。
@@ -327,17 +302,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v5
 
-      - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v6
+      - name: Set up FlashGaze
+        uses: ./.github/actions/setup-flashgaze
         with:
-          python-version: ${{ matrix.python-version }}
-          cache: 'pip'
-
-      - name: Install dependencies (with safe extras)
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install -r .github/requirements-extras.txt
-          python -c "import face_recognition_models"
+          python-version: "${{ matrix.python-version }}"
+          profile: extras
 
       # CI #48 两条 extras 各有一项失败，覆盖率仍然达标。两项检查各自阻塞。
       - name: Run tests with coverage
@@ -349,27 +318,10 @@ jobs:
           --cov-report=xml:coverage.xml
           --junitxml=junit.xml
 
-      # 覆盖率硬门禁（无条件执行、阻塞合并；M-12 修复）：第一行为 5 个可选
-      # 模块的总下限（fail_under=50 来自 .coveragerc-extras），其余为逐模块
-      # 下限（按 2026-09-06 实测基线 int(rate)-5 冻结，取值溯源见
-      # docs/extras-governance.md §2.1），
-      # 由 tests/test_coverage_gate_contract.py 锁定防退化。
+      # 始终检查五模块合计与三个逐模块下限。缺数据或配置漂移均阻塞。
       - name: Coverage gate (hard floors)
         if: always()
-        run: |
-          # 收集异常或运行中断可能没有写出数据。空文件也无法判定覆盖率。
-          [ -s .coverage ] || {
-            echo "::error::无覆盖率数据，无法判定是否达标。请检查依赖安装和 pytest 日志。"
-            exit 1
-          }
-          echo "--- [1/4] 5 模块总下限（阈值来自 .coveragerc-extras fail_under=50）---"
-          python -m coverage report --rcfile=.coveragerc-extras --include="flashgaze/mcp_server.py,flashgaze/webui/app.py,flashgaze/core/xlsx_exporter.py,flashgaze/core/deduplicator.py,flashgaze/core/portrait_engine.py"
-          echo "--- [2/4] flashgaze/mcp_server.py 逐模块下限 fail-under=82 ---"
-          python -m coverage report --rcfile=.coveragerc-extras --include="flashgaze/mcp_server.py" --fail-under=82
-          echo "--- [3/4] flashgaze/webui/app.py 逐模块下限 fail-under=80 ---"
-          python -m coverage report --rcfile=.coveragerc-extras --include="flashgaze/webui/app.py" --fail-under=80
-          echo "--- [4/4] flashgaze/core/xlsx_exporter.py 逐模块下限 fail-under=95 ---"
-          python -m coverage report --rcfile=.coveragerc-extras --include="flashgaze/core/xlsx_exporter.py" --fail-under=95
+        run: python -m tools.coverage_policy --gate
 
       - name: Upload coverage artifact
         if: always()
@@ -388,27 +340,12 @@ jobs:
           path: junit.xml
           if-no-files-found: warn
 
-      - name: Upload coverage to Codecov
-        if: always()
-        uses: codecov/codecov-action@v5
-        with:
-          files: coverage.xml
-          # flag 名必须与 codecov.yml 的 flags: 声明逐字一致。此前写 extras-${{ matrix.os }}
-          # 实投 extras-ubuntu-latest / extras-macos-latest，与声明的 extras-ubuntu /
-          # extras-macos 永不相交 → 声明里的 carryforward/informational 全部落空，
-          # 可选模块的滚动覆盖率从未真正聚合（2026-10-23 产物复核发现）。
-          # 用查表而非字符串拼接：新增 extras 腿时必须在此登记，否则 tests/
-          # test_coverage_gate_contract.py 的 flag 对齐用例直接判红。
-          flags: ${{ fromJSON('{"ubuntu-latest":"extras-ubuntu","macos-latest":"extras-macos"}')[matrix.os] }}
-          token: ${{ secrets.CODECOV_TOKEN }}
-          fail_ci_if_error: false
-
       # 严格模式加严门禁（仅当 sentinel 锁存在，strict=true）：在上方无条件
       # hard floors 之上，把 5 个可选模块总下限抬到 60（治理 R1 告警线），
       # 强制开发者修复直至恢复达标（R5）。默认（strict=false）跳过。
       - name: Strict coverage gate (only when locked)
         if: needs.check-strict.outputs.strict == 'true'
-        run: python -m coverage report --fail-under=60 --rcfile=.coveragerc-extras --include="flashgaze/mcp_server.py,flashgaze/webui/app.py,flashgaze/core/xlsx_exporter.py,flashgaze/core/deduplicator.py,flashgaze/core/portrait_engine.py"
+        run: python -m tools.coverage_policy --gate --strict
 
   # ── 浏览器端到端（Playwright：Chromium + Firefox）──────────────
   # 阻塞主流程：WebUI 的离线评分流程确定性高（无 VLM 网络调用），适合作为
@@ -435,18 +372,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v5
 
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v6
+      - name: Set up FlashGaze
+        uses: ./.github/actions/setup-flashgaze
         with:
           python-version: "3.12"
-          cache: 'pip'
-
-      - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -e ".[gui,xlsx]"
-          pip install -r requirements-dev.txt
-          pip install -r requirements-e2e.txt
+          profile: e2e
 
       - name: Install ${{ matrix.browser }} for Playwright
         run: python -m playwright install ${{ matrix.browser }} --with-deps
@@ -470,21 +400,96 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v5
 
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v6
+      - name: Set up FlashGaze
+        uses: ./.github/actions/setup-flashgaze
         with:
           python-version: "3.12"
-          cache: 'pip'
-
-      - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -e ".[gui,xlsx]"
-          pip install -r requirements-dev.txt
-          pip install -r requirements-e2e.txt
+          profile: e2e
 
       - name: Install WebKit for Playwright
         run: python -m playwright install webkit --with-deps
 
       - name: Run E2E tests
         run: python -m pytest tests/e2e -m "e2e" -v --tb=short --browser webkit
+
+  # 只在此任务申请 OIDC。测试失败时仍处理已生成的报告，单份缺失不影响其他上传。
+  codecov:
+    name: Codecov (${{ matrix.source }}, py${{ matrix.python-version }})
+    needs: [test, extras]
+    if: >-
+      !cancelled() && github.actor != 'dependabot[bot]' &&
+      (github.event_name != 'pull_request' ||
+       (github.event.pull_request.head.repo.full_name == github.repository &&
+        github.event.pull_request.user.login != 'dependabot[bot]'))
+    permissions:
+      contents: read
+      id-token: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        source: [ubuntu-latest, windows-latest, macos-latest]
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
+        # source 匹配产物名，flag 匹配 codecov.yml。两条追加记录不覆盖主矩阵。
+        include:
+          - {"source": "extras-ubuntu-latest", "python-version": "3.12", "flag": "extras-ubuntu"}
+          - {"source": "extras-macos-latest", "python-version": "3.12", "flag": "extras-macos"}
+    env:
+      REPORT: coverage-${{ matrix.source }}-py${{ matrix.python-version }}
+    steps:
+      # Codecov 读取 Git 文件清单和配置。这里不安装项目、不执行测试或产物中的代码。
+      - name: Checkout repository
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Download coverage artifact
+        id: download
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ env.REPORT }}
+          path: ${{ runner.temp }}/report
+
+      - name: Check coverage file
+        id: check
+        run: |
+          file="$RUNNER_TEMP/report/coverage.xml"
+          if [[ ! -f "$file" || ! -s "$file" || -L "$file" ]]; then
+            echo "::warning::$REPORT 缺少有效的 coverage.xml"
+            exit 1
+          fi
+
+      - name: Upload coverage to Codecov
+        id: upload
+        uses: codecov/codecov-action@v5
+        with:
+          use_oidc: true
+          files: ${{ runner.temp }}/report/coverage.xml
+          disable_search: true
+          plugins: noop
+          name: ${{ env.REPORT }}
+          flags: ${{ matrix.flag || matrix.source }}
+          fail_ci_if_error: false
+
+      - name: Summarize coverage delivery
+        if: always()
+        env:
+          DOWNLOAD: ${{ steps.download.outcome }}
+          CHECK: ${{ steps.check.outcome }}
+          UPLOAD: ${{ steps.upload.outcome }}
+          REPORT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          {
+            echo "### $REPORT"
+            echo "Codecov 目标提交 $REPORT_SHA"
+            if [[ "$DOWNLOAD" != success ]]; then
+              echo "产物下载未成功，请核对本次运行的产物清单和下载日志。"
+            elif [[ "$CHECK" != success ]]; then
+              echo "下载的产物缺少可用的 coverage.xml，已跳过上传。"
+            else
+              echo "上传步骤状态为 $UPLOAD。身份签发见 Get OIDC token，认证与入队响应见 Codecov CLI 日志。"
+              echo "请按目标提交和报告名在 Codecov 核对接收结果。"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

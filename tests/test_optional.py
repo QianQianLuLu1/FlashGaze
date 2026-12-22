@@ -20,6 +20,7 @@ from flashgaze.utils.optional import (
     reset_warned_keys_for_tests,
     warn_once,
 )
+from tests import REPO_ROOT
 
 
 @pytest.fixture(autouse=True)
@@ -116,3 +117,53 @@ def test_real_defect_propagates_uncaught(fake_pkg: Path) -> None:
     )
     with pytest.raises(ValueError, match="real bug"):
         lazy_import("_fake_optional_mod_defect", feature="功能W")
+
+
+@pytest.mark.parametrize(
+    "dependency",
+    [
+        "imagededup",
+        "litellm",
+        "pillow_heif",
+        "openpyxl",
+        "piexif",
+        "gradio",
+    ],
+)
+def test_optional_import_exit_respects_consumer_policy(tmp_path: Path, dependency: str) -> None:
+    """缺失探测静默，HEIC 只告警一次，显式输出保持 ImportError 通道。"""
+    import subprocess
+
+    (tmp_path / (dependency + ".py")).write_text(
+        "print('BAD-IMPORT')\nraise SystemExit(17)\n", encoding="utf-8"
+    )
+    actions = {
+        "imagededup": "from flashgaze.core.deduplicator import Deduplicator\nassert not Deduplicator().available",
+        "gradio": "from flashgaze.webui import is_available\nassert not is_available()",
+        "litellm": (
+            "from flashgaze.core.vlm_client import VLMClient\n"
+            "client=VLMClient(api_key='k',api_base='http://x',model='test',use_litellm=True)\n"
+            "assert client._call_litellm({}) is None"
+        ),
+        "pillow_heif": (
+            "from flashgaze.utils.image_io import _ensure_heif_support\n"
+            "_ensure_heif_support()\n_ensure_heif_support()"
+        ),
+    }
+    if dependency in ("openpyxl", "piexif"):
+        module = "xlsx_exporter" if dependency == "openpyxl" else "exif_writer"
+        action = f"try:\n    import flashgaze.core.{module}\nexcept ImportError:\n    pass\nelse:\n    raise AssertionError"
+    else:
+        action = actions[dependency]
+    code = f"import sys\nsys.path.insert(0, {str(tmp_path)!r})\n{action}\nprint('survived')"
+    child = subprocess.run(
+        [sys.executable, "-X", "utf8", "-c", code],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        encoding="utf-8",
+        timeout=60,
+        check=False,
+    )
+    assert child.returncode == 0, child.stderr
+    assert child.stdout.strip() == "survived"
+    assert child.stderr.count("检测到 HEIC/HEIF 文件") == (1 if dependency == "pillow_heif" else 0)

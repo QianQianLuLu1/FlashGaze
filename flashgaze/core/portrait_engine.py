@@ -6,10 +6,6 @@
 
 from __future__ import annotations
 
-import contextlib
-import io
-from typing import Any, cast
-
 import cv2
 import numpy as np
 import numpy.typing as npt
@@ -17,33 +13,12 @@ import numpy.typing as npt
 from flashgaze.defaults import PORTRAIT_BONUS_MAX
 from flashgaze.models.schemas import PortraitResult
 from flashgaze.utils.image_io import load_image_color
+from flashgaze.utils.optional import import_optional_or_none
+from flashgaze.utils.results import empty_portrait_result
 
-# 模块级探测 face_recognition 依赖
-# 缺失时 PortraitEngine(enable=True) 也会降级为空结果，不抛异常
-#
-# 探测期必须把第三方输出整段兜住且**静默丢弃**：本模块由 hybrid_scorer 按需导入（装配
-# `HybridScorer.__init__` 恒导入、worker 侧仅在人像开启时导入），故 CLI 每次评分都会执行
-# 这块探测；上游漏出来的文字会固定在子进程 stdout 的头部——进程活着、
-# 退出码 0、JSON 也完整，但严格 json.loads(stdout) 的调用方全数解析失败，打破「stdout 只输出
-# JSON」这条对外契约（见 flashgaze/utils/logging.py 首行）。改投 logger 也不行：set_verbose 在
-# cli/entry.py 里解析完参数才调用、晚于本探测块，WARNING 级默认输出又会在 `--json 2>&1` 合流时
-# 重新污染 JSON。可用性信号是下面的 _FACE_RECOGNITION_AVAILABLE，不依赖这句 pip 指引。
-try:
-    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-        import face_recognition
-
-    _FACE_RECOGNITION_AVAILABLE = True
-except (ImportError, SystemExit):
-    # SystemExit 必须与 ImportError 并列：上游 face_recognition 在 face_recognition_models
-    # 导入失败时（py3.12 的 venv 不再自带 setuptools，故无 pkg_resources）打印提示后直接
-    # quit()。SystemExit 继承自 BaseException、不是 ImportError，只兜后者会被直接穿透，
-    # 沿 portrait_engine -> hybrid_scorer -> factory -> cleanup 打死整个进程。
-    # 该链的触发时机已随 hybrid_scorer 改按需导入从「import 期」推迟到「装配 HybridScorer
-    # 时」，兜不住的后果不变——只是从 pytest 收集期 INTERNALERROR 变成运行期崩在评分入口。
-    # 见 tests/test_portrait_import_guard.py 与 docs/agent-context/pitfalls.md §3.11。
-    # cast(Any)：装/不装 face_recognition 两种环境下 mypy 都通过（见 mypy overrides）
-    face_recognition = cast(Any, None)
-    _FACE_RECOGNITION_AVAILABLE = False
+# 仍由 HybridScorer 装配时探测，纯 CV 的 spawn worker 不导入本模块。
+face_recognition = import_optional_or_none("face_recognition")
+_FACE_RECOGNITION_AVAILABLE = face_recognition is not None
 
 
 class PortraitEngine:
@@ -74,8 +49,8 @@ class PortraitEngine:
         为 None 时维持原 load_image_color 路径。enable=False 时不解码、
         不使用该参数，关闭人像的默认路径行为完全不变。
         """
-        if not self.enable:
-            return PortraitResult(face_count=0)
+        if not self.enable or face_recognition is None:
+            return empty_portrait_result()
         try:
             # 复用上游已解码数组（消除二次解码）；None 时退回原路径
             color = preloaded_color if preloaded_color is not None else load_image_color(img_path)
@@ -84,7 +59,7 @@ class PortraitEngine:
             locations = face_recognition.face_locations(rgb, model="hog")
             count = len(locations)
             if count == 0:
-                return PortraitResult(face_count=0)
+                return empty_portrait_result()
             face_sharpness = self._compute_face_sharpness(color, locations)
             # 首张人脸 +3，每多一张 +1，封顶 PORTRAIT_BONUS_MAX
             bonus = min(3.0 + (count - 1) * 1.0, PORTRAIT_BONUS_MAX)
@@ -94,7 +69,7 @@ class PortraitEngine:
                 portrait_bonus=bonus,
             )
         except Exception as e:  # noqa: BLE001 — 单图人像评分失败降级为 error 字段，不抛出
-            return PortraitResult(face_count=0, error=f"人像评分失败: {e}")
+            return empty_portrait_result(error=f"人像评分失败: {e}")
 
     def _compute_face_sharpness(
         self,

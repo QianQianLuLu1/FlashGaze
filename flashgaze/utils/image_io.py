@@ -26,7 +26,7 @@ import numpy.typing as npt
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 from flashgaze.defaults import ENV_MAX_IMAGE_PIXELS, MAX_IMAGE_PIXELS, SUPPORTED_EXTENSIONS
-from flashgaze.utils.optional import warn_once
+from flashgaze.utils.optional import guard_import, warn_once
 from flashgaze.utils.paths import is_within_resolved
 
 logger = logging.getLogger(__name__)
@@ -103,7 +103,8 @@ def _ensure_heif_support() -> None:
     if _heif_registered:
         return
     try:
-        from pillow_heif import register_heif_opener
+        with guard_import("pillow_heif"):
+            from pillow_heif import register_heif_opener
 
         register_heif_opener()
         _heif_registered = True

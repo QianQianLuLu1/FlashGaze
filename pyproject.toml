@@ -129,16 +129,15 @@ flashgaze = ["py.typed", "models/brisque/*.yml", "models/brisque/*.md"]
 addopts = '-m "not e2e"'
 testpaths = ["tests"]
 markers = [
-    "golden: 六项治理快照（包括 MCP 签名）",
-    "golden_cv: 需要固定实图和完整解码环境的五项治理快照",
+    "golden: 完整治理快照（含 MCP 签名、工具响应与 WebUI 报告）",
+    "golden_cv: 依赖固定实图或完整环境的治理快照，快速分组排除",
     "slow: 标记耗时用例（跳过用 -m 'not slow'）",
     "e2e: 浏览器端到端用例（tests/e2e，需 gradio + pytest-playwright；chromium 默认，firefox 必选，webkit 可选，经 --browser 切换；跳过用 -m 'not e2e'）",
-    "bench_full: 全量批量基准（单次运行数分钟，仅 nightly 运行；跳过用 -m 'not bench_full'）",
+    "bench_full: 全量批量基准（nightly 和手动全量运行，跳过用 -m 'not bench_full'）",
 ]
 
-# 覆盖率配置（source/branch/fail_under=80/omit）见 .coveragerc —— coverage 读取
-# 优先级 .coveragerc > pyproject，为避免双源冲突不在此重复声明；extras job 专用
-# 的报告配置在 .coveragerc-extras。
+# 主矩阵和可选模块分别读取 .coveragerc 和 .coveragerc-extras。
+# 两份文件均由 python -m tools.coverage_policy --write 生成。
 
 # ── mypy 静态类型检查 ──────────────────────────────────────────────────────
 # CI 由 typecheck job 执行（ubuntu / py3.13 单腿，目标版本语义由下方

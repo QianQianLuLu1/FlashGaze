@@ -16,15 +16,18 @@
 from __future__ import annotations
 
 import shutil
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from flashgaze.core.cleanup import _reselect, run_cleanup
+from flashgaze.core.factory import make_scorer
 from flashgaze.core.hybrid_scorer import HybridScorer
 from flashgaze.core.selection import mark_selected
 from flashgaze.models.schemas import Config, ImageScore
 from flashgaze.utils.config import build_config
+from flashgaze.utils.image_io import iter_images
 from tests.factories import make_config_direct, make_score
 
 
@@ -185,3 +188,27 @@ def test_cleanup_dry_run_pending_matches_unselected(
     pending = {Path(p["path"]).name for p in result["pending_delete"]}
     unselected_valid = {r.file for r in scored if not r.selected and not r.error}
     assert pending == unselected_valid == {"b.jpg", "c.jpg"}
+
+
+@pytest.mark.parametrize(
+    ("knobs", "count"),
+    [({"top": 1}, 1), ({"top": 0}, 3), ({"top": 100}, 3), ({"threshold": 0.0, "top": 1}, 3)],
+)
+def test_scored_batch_matches_trusted_cleanup(
+    photo_dir: str, knobs: dict[str, object], count: int
+) -> None:
+    """真实评分后复用分数。故意颠倒选中标志，清理必须重选并单列损坏图。"""
+    config = _cfg(directory=photo_dir, workers=1, **knobs)
+    files = list(iter_images(photo_dir))
+    batch = make_scorer(config).score_paths(files)
+    selected = {s.file for s in batch if s.selected}
+    valid = {s.file for s in batch if not s.error}
+    assert valid == {"sharp.jpg", "blurry.jpg", "dark.jpg"}
+    assert selected <= valid and len(selected) == count
+
+    prior = [replace(s, selected=not s.selected) if not s.error else s for s in reversed(batch)]
+    result = run_cleanup(photo_dir, config, dry_run=True, scored=prior, trust_scored=True)
+    assert result["summary"]["scored_source"] == "caller"
+    assert {p["file"] for p in result["pending_delete"]} == valid - selected
+    assert {p["file"] for p in result["unevaluated"]} == {"corrupted.jpg"}
+    assert all(Path(p).is_file() for p in files)

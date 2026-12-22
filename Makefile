@@ -10,8 +10,9 @@
 #   make format-check  检查格式化是否合规（python -m ruff format --check .）
 #   make typecheck     运行 mypy（python -m mypy）
 #   make typecheck-posix 以 Linux 视角运行 mypy（python -m mypy --platform linux，
-#                      复现 CI typecheck job；Windows 开发机上 win32-only 的类型错误只有它能暴露）
-#   make check         完整本地守护：lint + format-check + typecheck + typecheck-posix
+#                      复现 CI 在 Ubuntu 上默认检查的分支）
+#   make typecheck-windows 以 Windows 视角运行 mypy（--platform win32）
+#   make check         完整本地守护：lint + format-check + typecheck + typecheck-posix + typecheck-windows
 #   make verify        跨平台完整验证（静态、文档、覆盖率与黄金快照复验）
 #   make test          运行测试（python -m pytest tests/ -q；默认口径自动排除 e2e，见 pyproject addopts）
 #   make test-all      全量测试（-o addopts= 解除默认过滤，含 e2e；无 e2e 依赖时自动跳过）
@@ -23,7 +24,7 @@
 # dist 目标会自行安装 build/twine：发布工具与开发工具链分离，
 # 故不写入 requirements-dev.txt。
 
-.PHONY: install lint format format-check typecheck typecheck-posix test test-all check verify hooks dist
+.PHONY: install lint format format-check typecheck typecheck-posix typecheck-windows test test-all check verify hooks dist
 
 install:
 	pip install -r requirements-dev.txt
@@ -47,7 +48,10 @@ typecheck:
 typecheck-posix:
 	python -m mypy --platform linux
 
-check: lint format-check typecheck typecheck-posix
+typecheck-windows:
+	python -m mypy --platform win32
+
+check: lint format-check typecheck typecheck-posix typecheck-windows
 
 verify:
 	python -m tools.verify

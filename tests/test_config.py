@@ -10,16 +10,14 @@ import pytest
 
 from flashgaze.defaults import DEFAULT_API_BASE, DEFAULT_MODEL, DEFAULT_WEIGHTS, DEFAULT_WORKERS
 from flashgaze.utils.config import build_config, default_config_dict, load_config_file, merge_env
+from tests.factories import write_json
 
 # ---------- load_config_file ----------
 
 
 def test_load_config_file_valid(tmp_path: Path) -> None:
     cfg_file = tmp_path / "cfg.json"
-    cfg_file.write_text(
-        json.dumps({"api_key": "k", "model": "m", "workers": 8}),
-        encoding="utf-8",
-    )
+    write_json(cfg_file, {"api_key": "k", "model": "m", "workers": 8})
     cfg = load_config_file(cfg_file)
     assert cfg["api_key"] == "k"
     assert cfg["model"] == "m"
@@ -363,10 +361,7 @@ def test_build_config_legacy_file_without_new_fields(
     monkeypatch.delenv("FLASHGAZE_VLM_PROVIDER", raising=False)
     monkeypatch.delenv("FLASHGAZE_SCENE", raising=False)
     legacy = tmp_path / "legacy.json"
-    legacy.write_text(
-        json.dumps({"api_key": "k", "model": "m"}),
-        encoding="utf-8",
-    )
+    write_json(legacy, {"api_key": "k", "model": "m"})
     cfg = build_config(".", file_cfg=load_config_file(legacy))
     assert cfg.vlm_provider == "qwen"
     assert cfg.scene == "auto"
@@ -380,10 +375,7 @@ def test_build_config_env_overrides_file_for_vlm_provider(
     from flashgaze.utils.config import build_config, load_config_file
 
     cfg_file = tmp_path / "cfg.json"
-    cfg_file.write_text(
-        json.dumps({"vlm_provider": "openai"}),
-        encoding="utf-8",
-    )
+    write_json(cfg_file, {"vlm_provider": "openai"})
     monkeypatch.setenv("FLASHGAZE_VLM_PROVIDER", "anthropic")
     cfg = build_config(".", file_cfg=load_config_file(cfg_file))
     assert cfg.vlm_provider == "anthropic"
@@ -402,7 +394,7 @@ def test_build_config_coerces_string_workers_from_file(
     # 4→3，本用例就变成在验机器核数而非数值强转（同 tests/test_cli_parser.py:93-94）
     monkeypatch.setattr(os, "cpu_count", lambda: 16)
     cfg_file = tmp_path / "cfg.json"
-    cfg_file.write_text(json.dumps({"workers": "4"}), encoding="utf-8")
+    write_json(cfg_file, {"workers": "4"})
     cfg = build_config(".", file_cfg=load_config_file(cfg_file))
     assert cfg.workers == 4
     assert isinstance(cfg.workers, int)
@@ -415,10 +407,7 @@ def test_build_config_coerces_numeric_fields_from_file(
     from flashgaze.utils.config import build_config, load_config_file
 
     cfg_file = tmp_path / "cfg.json"
-    cfg_file.write_text(
-        json.dumps({"timeout_sec": "30", "max_retries": "2", "dedup_threshold": "5"}),
-        encoding="utf-8",
-    )
+    write_json(cfg_file, {"timeout_sec": "30", "max_retries": "2", "dedup_threshold": "5"})
     cfg = build_config(".", file_cfg=load_config_file(cfg_file))
     assert cfg.timeout_sec == 30
     assert cfg.max_retries == 2
@@ -434,7 +423,7 @@ def test_build_config_invalid_workers_falls_back_to_default(
     # 同上：不钉核数时 3 核 runner 上 DEFAULT_WORKERS=4 被钳成 3，掩盖真正要验的回退语义
     monkeypatch.setattr(os, "cpu_count", lambda: 16)
     cfg_file = tmp_path / "bad.json"
-    cfg_file.write_text(json.dumps({"workers": "abc"}), encoding="utf-8")
+    write_json(cfg_file, {"workers": "abc"})
     cfg = build_config(".", file_cfg=load_config_file(cfg_file))
     assert cfg.workers == DEFAULT_WORKERS
     assert isinstance(cfg.workers, int)
@@ -675,13 +664,12 @@ def test_build_config_selection_bounds_cover_file_and_env(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """钳制须覆盖"配置文件"与"环境变量"两条非 CLI 来源（此前完全无校验）。"""
-    import json
 
     import flashgaze.utils.config as config_mod
 
     # ① 配置文件来源
     cfg_file = tmp_path / "cfg.json"
-    cfg_file.write_text(json.dumps({"top": 0, "threshold": 999}), encoding="utf-8")
+    write_json(cfg_file, {"top": 0, "threshold": 999})
     cfg = config_mod.build_config(".", config_mod.load_config_file(cfg_file))
     assert cfg.top == 30
     assert cfg.threshold == 100.0
@@ -861,7 +849,7 @@ def test_build_config_bool_null_treated_as_unset(
     from flashgaze.utils.config import build_config, load_config_file
 
     cfg_file = tmp_path / "cfg.json"
-    cfg_file.write_text(json.dumps({"exif_backup": None, "no_vlm": None}), encoding="utf-8")
+    write_json(cfg_file, {"exif_backup": None, "no_vlm": None})
     with caplog.at_level(logging.WARNING):
         cfg = build_config(".", file_cfg=load_config_file(cfg_file))
     assert cfg.exif_backup is True  # 默认值
@@ -874,9 +862,7 @@ def test_build_config_coerces_bool_from_file(tmp_path: Path) -> None:
     from flashgaze.utils.config import build_config, load_config_file
 
     cfg_file = tmp_path / "cfg.json"
-    cfg_file.write_text(
-        json.dumps({"no_vlm": "off", "dedup": "yes", "export": 1}), encoding="utf-8"
-    )
+    write_json(cfg_file, {"no_vlm": "off", "dedup": "yes", "export": 1})
     cfg = build_config(".", file_cfg=load_config_file(cfg_file))
     assert cfg.no_vlm is False
     assert cfg.dedup is True
@@ -979,10 +965,7 @@ def test_build_config_file_null_vlm_sampling_disables_injection(tmp_path: Path) 
     注意 overrides/env 语义中 None 是「不覆盖」，故 None 只能经配置文件 null 达成。
     """
     cfg_file = tmp_path / "cfg.json"
-    cfg_file.write_text(
-        json.dumps({"vlm_temperature": None, "vlm_seed": None}),
-        encoding="utf-8",
-    )
+    write_json(cfg_file, {"vlm_temperature": None, "vlm_seed": None})
     cfg = build_config("/tmp", file_cfg=load_config_file(str(cfg_file)))
     assert cfg.vlm_temperature is None
     assert cfg.vlm_seed is None
@@ -1010,7 +993,7 @@ def test_scoring_options_mirror_vlm_sampling_fields() -> None:
 def _write_m11_cfg_file(tmp_path: Path, data: dict[str, object]) -> str:
     """写一个最小 JSON 配置文件，返回路径字符串。"""
     cfg_file = tmp_path / "m11_cfg.json"
-    cfg_file.write_text(json.dumps(data), encoding="utf-8")
+    write_json(cfg_file, data)
     return str(cfg_file)
 
 
@@ -1111,7 +1094,7 @@ def test_build_config_no_default_path_discovery(
 
     monkeypatch.delenv("FLASHGAZE_CONFIG_FILE", raising=False)
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "config.json").write_text(json.dumps({"enable_noise": True}), encoding="utf-8")
+    write_json(tmp_path / "config.json", {"enable_noise": True})
     with caplog.at_level(logging.WARNING):
         cfg = build_config(str(tmp_path))
     assert cfg.enable_noise is False

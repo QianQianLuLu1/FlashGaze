@@ -18,11 +18,11 @@ from __future__ import annotations
 import inspect
 import json
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import asdict, replace
 from functools import wraps
 from pathlib import Path
-from typing import Any, ParamSpec
+from typing import Any, ParamSpec, TypeVar
 
 from mcp.server.fastmcp import FastMCP
 
@@ -39,6 +39,7 @@ from flashgaze.core.exporter import Exporter
 from flashgaze.core.factory import make_scorer
 from flashgaze.core.pipeline import PreparedBatch, prepare, score_prepared, summary_extras
 from flashgaze.core.preflight import advice, check_environment, failure
+from flashgaze.core.response import response
 from flashgaze.defaults import (
     DEFAULT_EXPORT_DIR,
     DELETE_MANIFEST_PREFIX,
@@ -132,28 +133,32 @@ def _full_knobs(
     scene: str | None,
     no_downscale: bool,
 ) -> ScoringOptions:
-    """批量评分工具的 13 旋钮统一构造（A2 治理，4 处逐字重复收敛）。
+    """旧批量旋钮构造签名，保留一个发版周期。"""
+    return _tool_options(locals())
 
-    供 ``score_images`` / ``export_selected_images`` /
-    ``score_uploaded_images`` / ``cleanup_workspace_images`` 共用；
-    ``score_single_image`` 参数集不同（无 top/threshold/dedup/workers），
-    保持就地构造。
-    """
-    return ScoringOptions(
-        top=top,
-        threshold=threshold,
-        no_vlm=no_vlm,
-        enable_composition=enable_composition,
-        enable_noise=enable_noise,
-        enable_color=enable_color,
-        enable_portrait=enable_portrait,
-        dedup=dedup,
-        dedup_threshold=dedup_threshold,
-        workers=workers,
-        vlm_provider=vlm_provider,
-        scene=scene,
-        no_downscale=no_downscale,
-    )
+
+def _tool_options(arguments: Mapping[str, Any]) -> ScoringOptions:
+    """预检和实际工具只读取 MCP 明确对外开放的旋钮，保留显式 False 和 0。"""
+    return ScoringOptions(**{k: arguments[k] for k in knobs_for(ENTRY_MCP) if k in arguments})
+
+
+def _tool_config(directory: str, arguments: Mapping[str, Any]) -> Config | str:
+    """把五个工具的配置错误统一映射为参数错误，保留预检自己的脱敏策略。"""
+    try:
+        return _config_from(directory, _tool_options(arguments))
+    except Exception as exc:  # noqa: BLE001 — 工具边界，配置失败仍返回六字段 JSON
+        return _error(int(ExitCode.PARAM_ERROR), f"配置装配失败: {exc}")
+
+
+_Result = TypeVar("_Result")
+
+
+def _score_call(evaluate: Callable[[], _Result]) -> _Result | str:
+    """评分器、插件或预评分校验失败均须对 MCP 调用方返回图片错误。"""
+    try:
+        return evaluate()
+    except Exception as exc:  # noqa: BLE001 — 工具边界，含模型完整性异常
+        return _error(int(ExitCode.IMAGE_ERROR), f"评分过程异常: {exc}")
 
 
 def _error(
@@ -170,28 +175,14 @@ def _error(
     传 `"blocked"`（非 0 码 + 语义化状态，区别于通用 `error`）；导出部分失败
     （M-13）传 `"partial"`——结果已部分落盘，但成功数与预期不符。
     """
-    return json.dumps(
-        {
-            "status": status,
-            "code": code,
-            "message": message,
-            "summary": summary or {},
-            "images": None,
-            "details": details,
-        },
-        ensure_ascii=False,
+    return _render_failure(
+        response(status=status, code=code, message=message, summary=summary, details=details)
     )
 
 
 def _render_failure(report: dict[str, Any]) -> str:
     """预检与实际调用复用同一份失败诊断及单行错误格式。"""
-    return _error(
-        report["code"],
-        report["message"],
-        summary=report["summary"],
-        details=report["details"],
-        status=report["status"],
-    )
+    return json.dumps(report, ensure_ascii=False)
 
 
 def _success(
@@ -205,15 +196,7 @@ def _success(
     - images: 评分类工具返回数组；导出/清理返回 None
     - details: 工具特有字段（dest_dir/deleted_files 等），无则为 None
     """
-    payload = {
-        "status": "success",
-        "code": 0,
-        "message": None,
-        "summary": summary,
-        "images": images,
-        "details": details,
-    }
-    return Exporter.dump_report_text(payload)
+    return Exporter.dump_report_text(response(summary=summary, images=images, details=details))
 
 
 def _validate_vlm(config: Config) -> str | None:
@@ -359,10 +342,20 @@ def _build_report(
     report = Exporter.build_report(scored, elapsed_ms=elapsed_ms, phase1_stats=phase1_stats)
     if extra:
         report["summary"].update(extra)
-    # 补齐六字段统一 Schema
-    report["message"] = None
-    report["details"] = details
-    return Exporter.dump_report_text(report)
+    return Exporter.dump_report_text(
+        response(summary=report["summary"], images=report["images"], details=details, batch=True)
+    )
+
+
+def _score_batch(batch: PreparedBatch, details: dict[str, Any] | None = None) -> str:
+    """目录与上传评分共用评分、空结果检查和采样参数回显。"""
+    result = _score_call(lambda: score_prepared(batch))
+    if isinstance(result, str):
+        return result
+    scored, elapsed_ms, stats = result
+    if not scored:
+        return _error(int(ExitCode.NO_IMAGES), "评分结果为空")
+    return _build_report(scored, elapsed_ms, summary_extras(batch.config), details, stats)
 
 
 # ── MCP 工具：目录评分模式 ────────────────────────────
@@ -419,27 +412,9 @@ def score_images(
     # （与 cleanup_workspace_images / run_cleanup 行为对齐）。
     # FIX(#3-6): 配置装配单独包 try——build_config 在此之前可能因非法数值
     # （如配置来源的 inf）等异常失败，裸抛会击穿六字段错误 JSON 契约。
-    try:
-        config = _config_from(
-            directory,
-            _full_knobs(
-                top=top,
-                threshold=threshold,
-                no_vlm=no_vlm,
-                enable_composition=enable_composition,
-                enable_noise=enable_noise,
-                enable_color=enable_color,
-                enable_portrait=enable_portrait,
-                dedup=dedup,
-                dedup_threshold=dedup_threshold,
-                workers=workers,
-                vlm_provider=vlm_provider,
-                scene=scene,
-                no_downscale=no_downscale,
-            ),
-        )
-    except Exception as e:  # noqa: BLE001 — 配置装配兜底：任何异常收敛为错误响应，不向 MCP 框架裸抛
-        return _error(int(ExitCode.PARAM_ERROR), f"配置装配失败: {e}")
+    config = _tool_config(directory, locals())
+    if isinstance(config, str):
+        return config
     # A2/A3 治理：扫描编排委托 core.pipeline.prepare（C-01 排除语义单一真源）
     batch = prepare(directory, config)
     images = batch.images
@@ -449,20 +424,7 @@ def score_images(
     if err := _validate_vlm(config):
         return err
 
-    try:
-        # A2/A3 治理：评分编排委托 core.pipeline.score_prepared（异常透传不包装）
-        scored, elapsed_ms, phase1_stats = score_prepared(batch)
-    except Exception as e:  # noqa: BLE001 — 工具入口兜底：任何异常收敛为错误响应，不向 MCP 框架裸抛
-        return _error(int(ExitCode.IMAGE_ERROR), f"评分过程异常: {e}")
-
-    if not scored:
-        return _error(int(ExitCode.NO_IMAGES), "评分结果为空")
-
-    # 可复现性回显：VLM 实际生效采样参数进 summary.vlm_sampling（未启用时为 None，
-    # extra 不并入，报告结构与既有契约一致）——A5 治理后经 summary_extras 单一真源
-    return _build_report(
-        scored, elapsed_ms, extra=summary_extras(config), phase1_stats=phase1_stats
-    )
+    return _score_batch(batch)
 
 
 @mcp.tool()
@@ -502,34 +464,16 @@ def score_single_image(
         return _error(*invalid)
 
     # 单图模式无 top / threshold / workers / dedup，对应旋钮留空即可
-    try:
-        config = _config_from(
-            str(Path(image_path).parent),
-            ScoringOptions(
-                no_vlm=no_vlm,
-                enable_composition=enable_composition,
-                enable_noise=enable_noise,
-                enable_color=enable_color,
-                enable_portrait=enable_portrait,
-                dedup_threshold=dedup_threshold,
-                no_downscale=no_downscale,
-                vlm_provider=vlm_provider,
-                scene=scene,
-            ),
-        )
-    except Exception as e:  # noqa: BLE001 — 配置装配兜底：任何异常收敛为错误响应，不向 MCP 框架裸抛
-        return _error(int(ExitCode.PARAM_ERROR), f"配置装配失败: {e}")
+    config = _tool_config(str(Path(image_path).parent), locals())
+    if isinstance(config, str):
+        return config
 
     if err := _validate_vlm(config):
         return err
 
-    try:
-        # 复用 make_scorer 保证 CVEngine/VLMClient 装配逻辑与其他工具一致
-        # 注意：必须用 config.enable_*（已解析为 bool），
-        # 不能直接用参数本身（可能是 None）
-        result = make_scorer(config).score_one(image_path)
-    except Exception as e:  # noqa: BLE001 — 工具入口兜底：任何异常收敛为错误响应，不向 MCP 框架裸抛
-        return _error(int(ExitCode.IMAGE_ERROR), f"评分过程异常: {e}")
+    result = _score_call(lambda: make_scorer(config).score_one(image_path))
+    if isinstance(result, str):
+        return result
 
     # 单图模式：返回 images:[result] 单元素数组，summary.selected 恒为 0
     # （单图不判断入选，selected 字段无意义，调用方应依据 score 自行决策）
@@ -604,27 +548,9 @@ def export_selected_images(
         return _error(int(ExitCode.PARAM_ERROR), str(e))
 
     # export / move 属导出域，不进 ScoringOptions，仍由 replace 叠加
-    try:
-        base_config = _config_from(
-            directory,
-            _full_knobs(
-                top=top,
-                threshold=threshold,
-                no_vlm=no_vlm,
-                enable_composition=enable_composition,
-                enable_noise=enable_noise,
-                enable_color=enable_color,
-                enable_portrait=enable_portrait,
-                dedup=dedup,
-                dedup_threshold=dedup_threshold,
-                workers=workers,
-                vlm_provider=vlm_provider,
-                scene=scene,
-                no_downscale=no_downscale,
-            ),
-        )
-    except Exception as e:  # noqa: BLE001 — 配置装配兜底：任何异常收敛为错误响应，不向 MCP 框架裸抛
-        return _error(int(ExitCode.PARAM_ERROR), f"配置装配失败: {e}")
+    base_config = _tool_config(directory, locals())
+    if isinstance(base_config, str):
+        return base_config
     batch = _prepare_export(directory, base_config, dest, move)
     config = batch.config
     images = batch.images
@@ -635,14 +561,19 @@ def export_selected_images(
         return err
 
     source_info: dict[str, str] = {}
-    try:
-        if scored is None:
-            scored, _, _ = score_prepared(batch)
-        else:
-            scored, origin = _resolve_scored(images, scored, config, trust_scored=trust_scored)
-            source_info["scored_source"] = origin
-    except Exception as e:  # noqa: BLE001 — 工具入口兜底：任何异常收敛为错误响应，不向 MCP 框架裸抛
-        return _error(int(ExitCode.IMAGE_ERROR), f"评分过程异常: {e}")
+    if scored is None:
+        result = _score_call(lambda: score_prepared(batch))
+        if isinstance(result, str):
+            return result
+        scored, _, _ = result
+    else:
+        resolved = _score_call(
+            lambda: _resolve_scored(images, scored, config, trust_scored=trust_scored)
+        )
+        if isinstance(resolved, str):
+            return resolved
+        scored, origin = resolved
+        source_info["scored_source"] = origin
 
     if not scored:
         return _error(int(ExitCode.NO_IMAGES), "评分结果为空")
@@ -763,50 +694,16 @@ def score_uploaded_images(
     # 故 directory 留空。绝不能填首图父目录：那会让人误以为它决定评分范围，
     # 一旦将来有人据此改成 iter_images(config.directory)，就会漏掉其它目录的
     # 上传图、并误吞该目录下不属于本次上传的图。留空能让这种误用立刻暴露。
-    try:
-        config = _config_from(
-            directory="",
-            opts=_full_knobs(
-                top=top,
-                threshold=threshold,
-                no_vlm=no_vlm,
-                enable_composition=enable_composition,
-                enable_noise=enable_noise,
-                enable_color=enable_color,
-                enable_portrait=enable_portrait,
-                dedup=dedup,
-                dedup_threshold=dedup_threshold,
-                workers=workers,
-                vlm_provider=vlm_provider,
-                scene=scene,
-                no_downscale=no_downscale,
-            ),
-        )
-    except Exception as e:  # noqa: BLE001 — 配置装配兜底：任何异常收敛为错误响应，不向 MCP 框架裸抛
-        return _error(int(ExitCode.PARAM_ERROR), f"配置装配失败: {e}")
+    config = _tool_config("", locals())
+    if isinstance(config, str):
+        return config
 
     if err := _validate_vlm(config):
         return err
 
-    try:
-        # A2/A3 治理：评分执行段委托 core.pipeline.score_prepared（计时/phase1_stats
-        # 口径与目录模式同源）。上传模式无目录概念，workspace 为占位空 Path——
-        # score_prepared 只消费 images 与 config，占位不参与任何判定。
-        batch = PreparedBatch(workspace=Path(""), config=config, images=valid_images)
-        scored, elapsed_ms, phase1_stats = score_prepared(batch)
-    except Exception as e:  # noqa: BLE001 — 工具入口兜底：任何异常收敛为错误响应，不向 MCP 框架裸抛
-        return _error(int(ExitCode.IMAGE_ERROR), f"评分过程异常: {e}")
-
-    if not scored:
-        return _error(int(ExitCode.NO_IMAGES), "评分结果为空")
-
-    return _build_report(
-        scored,
-        elapsed_ms,
-        extra=summary_extras(config),
-        details={"skipped": skipped},
-        phase1_stats=phase1_stats,
-    )
+    # 上传列表不扫描目录，workspace 仅为占位。
+    batch = PreparedBatch(workspace=Path(""), config=config, images=valid_images)
+    return _score_batch(batch, {"skipped": skipped})
 
 
 # ── MCP 工具：工作空间清理模式 ────────────────────────
@@ -906,27 +803,9 @@ def cleanup_workspace_images(
     # 评分并纳入删除候选。此前 MCP 清理未排除这两类目录，与 CLI 安全约定不一致。
     # 排除逻辑统一走 exclusion_dirs 单一真源（相对 export_dir 解析到 ws、backup 做
     # resolve），与 score_images / export_selected_images / run_cleanup 行为一致。
-    try:
-        config = _config_from(
-            str(ws),
-            _full_knobs(
-                top=top,
-                threshold=threshold,
-                no_vlm=no_vlm,
-                enable_composition=enable_composition,
-                enable_noise=enable_noise,
-                enable_color=enable_color,
-                enable_portrait=enable_portrait,
-                dedup=dedup,
-                dedup_threshold=dedup_threshold,
-                workers=workers,
-                vlm_provider=vlm_provider,
-                scene=scene,
-                no_downscale=no_downscale,
-            ),
-        )
-    except Exception as e:  # noqa: BLE001 — 配置装配兜底：任何异常收敛为错误响应，不向 MCP 框架裸抛
-        return _error(int(ExitCode.PARAM_ERROR), f"配置装配失败: {e}")
+    config = _tool_config(str(ws), locals())
+    if isinstance(config, str):
+        return config
 
     # A2/A3 治理：扫描编排委托 core.pipeline.prepare（C-01 排除语义单一真源；
     # 后续 _resolve_scored / classify_and_delete 的清理链保持原地）
@@ -940,11 +819,12 @@ def cleanup_workspace_images(
     # 复用清理核心的 _resolve_scored（C-09 来源可信度分级）：scored 为 None 时全量
     # 重算；默认（trust_scored=False）仅复用损坏标记、分数一律重算；显式
     # trust_scored=True 才复用入参分数（校验 [0,100] 有限值，非法整体拒绝）。
-    try:
-        scored, scored_source = _resolve_scored(images, scored, config, trust_scored=trust_scored)
-    except Exception as e:  # noqa: BLE001 — 工具入口兜底：任何异常收敛为错误响应，不向 MCP 框架裸抛
-        return _error(int(ExitCode.IMAGE_ERROR), f"评分过程异常: {e}")
-
+    resolved = _score_call(
+        lambda: _resolve_scored(images, scored, config, trust_scored=trust_scored)
+    )
+    if isinstance(resolved, str):
+        return resolved
+    scored, scored_source = resolved
     if not scored:
         return _error(int(ExitCode.NO_IMAGES), "评分结果为空")
 
@@ -1085,7 +965,7 @@ def invocation_contract() -> str:
 
 def _check_scoring(tool: str, args: dict[str, Any]) -> dict[str, Any]:
     """只做实际工具在评分之前的读操作，复用其参数默认值、路径守卫与配置装配。"""
-    options = ScoringOptions(**{key: args[key] for key in knobs_for(ENTRY_MCP) if key in args})
+    options = _tool_options(args)
     deferred: list[str] = []
     warnings: list[str] = []
     if tool == "score_single_image":
@@ -1201,4 +1081,12 @@ def check_invocation(tool: str, arguments: dict[str, Any]) -> str:
 
 
 if __name__ == "__main__":
+    # Windows 中首次加载 imagededup/SciPy 的本地库可能与 stdio 读取相互等待。
+    # 只在实际启动服务、建立管道读线程之前加载评分器会探测的两个宿主。
+    # 仍由宿主处理缺包、quit() 和输出隔离。普通导入及 spawn 不经过此处。
+    if os.name == "nt":
+        from importlib import import_module
+
+        import_module("flashgaze.core.deduplicator")
+        import_module("flashgaze.core.portrait_engine")
     mcp.run()

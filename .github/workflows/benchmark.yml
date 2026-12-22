@@ -19,14 +19,15 @@ concurrency:
   cancel-in-progress: true
 
 permissions:
-  # gh-pages 趋势数据推送（仅 main/nightly 实际写入；fork PR 的 token 天然只读）
+  # 仅 main/master push 与 nightly 推送趋势数据，fork PR 的 token 只读
   contents: write
-  # PR 性能对比评论与告警
+  # 同仓 PR 的固定性能对比评论
   pull-requests: write
 
 env:
-  # mean 回归阈值：PR head 对比 merge-base 基线超出该比例即 CI 失败（单一调整点）
+  # PR 同机门禁和非 PR 趋势观察分别配置。
   BENCH_FAIL_THRESHOLD: '15%'
+  BENCH_FULL: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.full) }}
 
 jobs:
   benchmark:
@@ -39,28 +40,20 @@ jobs:
         with:
           fetch-depth: 0   # PR 同机对比需要 merge-base 历史
 
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v6
+      - name: Test benchmark workflow and PR comments offline
+        run: node --test .github/scripts/benchmark-*.test.cjs
+
+      # 只测基础依赖，基准环境固定为 ubuntu + Python 3.12。
+      - name: Set up FlashGaze
+        uses: ./.github/actions/setup-flashgaze
         with:
           python-version: "3.12"
-          cache: 'pip'
-
-      # 与 test job 同款安装：基准只测基础依赖路径（BRISQUE/cv-enhanced 等
-      # extras 不进基线，见 benchmarks/conftest.py 的 cv_engine_full 注释）。
-      # 环境固定单腿 ubuntu + py3.12：跨 OS/版本的耗时对比没有意义。
-      - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -e .
-          pip install -r requirements-dev.txt
+          profile: dev
 
       # ── 基准语料缓存（bench_full 的 100 张大图）────────────────────
-      # tools/bench/images/ 由 tools/bench/make_images.py 生成（固定种子，
-      # 可复现），该目录已 gitignore。缓存 key 基于生成脚本内容哈希：
-      # 脚本不变 → 直接命中复用，省去每次约 10-20 秒的 JPEG 编码；
-      # 脚本变更 → key 失效 → 下一步重新生成并自动上传新缓存。
-      # restore-keys 提供前缀回退，脚本微调时仍可命中旧缓存做增量。
+      # 按生成脚本哈希恢复目录，允许前缀回退。quick 语料由 pytest 单独生成。
       - name: Cache benchmark images
+        if: env.BENCH_FULL == 'true'
         uses: actions/cache@v4
         with:
           path: tools/bench/images
@@ -68,79 +61,101 @@ jobs:
           restore-keys: |
             bench-images-${{ runner.os }}-py3.12-
 
-      # 缓存未命中（首次或脚本变更）时生成图片；命中时脚本因文件已存在
-      # 而近乎瞬时覆盖写，开销极小。conftest 的 batch_full_dir 也以该目录
-      # 为唯一来源，本地无缓存时同样会自动兜底生成。
+      # 全量运行在计时前用固定种子重写 100 张图，即使上一步命中缓存。
       - name: Ensure benchmark images present
+        if: env.BENCH_FULL == 'true'
         run: python tools/bench/make_images.py
 
-      # ── PR 同机自对比门禁 ──────────────────────────────────────────
-      # GitHub 托管 runner 每次可能分配到不同物理机，跨机对比噪声可达 10-20%，
-      # 会淹没 15% 的阈值。因此 PR 门禁在同一个 runner 上先跑 merge-base
-      # 基线、再跑 head，同机噪声 <5%，阈值才有区分力。
-      # 基准代码（benchmarks/）两次都用 head 版本，度量的正是实现差异。
-      # 本地等价命令见 docs/bench/README.md。
-      - name: Run baseline benchmarks at merge-base (PR only)
+      # ── PR 同机门禁 ────────────────────────────────────────────────
+      - name: Compare PR benchmarks with merge-base
         if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
         run: |
-          BASE_REF="${{ github.event.pull_request.base.ref }}"
           git fetch origin "$BASE_REF"
           BASE_SHA=$(git merge-base "origin/$BASE_REF" HEAD)
           echo "merge-base: $BASE_SHA"
           git worktree add --detach "$RUNNER_TEMP/baseline" "$BASE_SHA"
-          # 秒级把 editable 安装切到基线代码；--no-deps 跳过依赖重装（两端相同）
-          pip install -e "$RUNNER_TEMP/baseline" --no-deps
-          python -m pytest benchmarks/ -m "not bench_full" \
-            --benchmark-disable-gc \
-            --benchmark-json="$RUNNER_TEMP/baseline.json"
+          python -m tools.bench.run_pr \
+            --baseline "$RUNNER_TEMP/baseline" \
+            --output-dir "$RUNNER_TEMP/benchmark-pr" \
+            --threshold "$BENCH_FAIL_THRESHOLD"
 
-      - name: Run head benchmarks with regression gate
+      # 失败时也覆盖上一轮的评论。取消的运行让位给新运行。
+      - name: Write PR benchmark summary
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         run: |
-          if [[ "${{ github.event_name }}" == "pull_request" ]]; then
-            # 换回 head 代码，带阈值门禁：mean 超基线 15% → PerformanceRegression → 非零退出
-            pip install -e . --no-deps
-            COMPARE_ARGS=(
-              --benchmark-compare="$RUNNER_TEMP/baseline.json"
-              --benchmark-compare-fail="mean:$BENCH_FAIL_THRESHOLD"
-            )
+          report="$RUNNER_TEMP/benchmark-pr/report.md"
+          {
+            if [[ -s "$report" ]]; then
+              cat "$report"
+            else
+              echo '## PR 性能基准'
+              echo '本次未生成对比报告，请查看运行日志。'
+            fi
+            printf '\n\n[查看本次运行](%s/%s/actions/runs/%s)\n' \
+              "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID"
+          } > "$RUNNER_TEMP/benchmark-pr.md"
+          cat "$RUNNER_TEMP/benchmark-pr.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Update PR benchmark comment
+        if: >-
+          ${{ !cancelled() && github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.event.pull_request.head.repo.fork == false &&
+          github.actor != 'dependabot[bot]' &&
+          github.event.pull_request.user.login != 'dependabot[bot]' }}
+        continue-on-error: true
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const publish = require('./.github/scripts/benchmark-comment.cjs')
+            const report = require('node:fs').readFileSync(process.env.RUNNER_TEMP + '/benchmark-pr.md', 'utf8')
+            try {
+              await publish({ github, context, report, attempt: Number(process.env.GITHUB_RUN_ATTEMPT) })
+            } catch (error) {
+              if (error.status !== 403) throw error
+              core.warning('GitHub 拒绝访问 PR 评论（403），请查看 Job Summary。')
+            }
+
+      - name: Upload PR benchmark evidence
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-pr-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/benchmark-pr/
+          retention-days: 14
+          if-no-files-found: warn
+
+      # ── 非 PR 趋势观察 ──────────────────────────────────────────────
+      - name: Run trend benchmarks
+        if: github.event_name != 'pull_request'
+        run: |
+          MARKER_ARGS=()
+          if [[ "$BENCH_FULL" != 'true' ]]; then
             MARKER_ARGS=(-m "not bench_full")
-          elif [[ "${{ github.event_name }}" == "schedule" || "${{ inputs.full }}" == "true" ]]; then
-            # nightly / 手动 full：包含 bench_full 全量批量基准
-            MARKER_ARGS=()
-            COMPARE_ARGS=()
-          else
-            # main push：quick 集，产出趋势数据
-            MARKER_ARGS=(-m "not bench_full")
-            COMPARE_ARGS=()
           fi
           set -o pipefail
-          python -m pytest benchmarks/ "${MARKER_ARGS[@]}" "${COMPARE_ARGS[@]}" \
+          python -m pytest benchmarks/ "${MARKER_ARGS[@]}" \
             --benchmark-disable-gc \
             --benchmark-json=benchmark-head.json 2>&1 | tee bench-output.log
 
-      # 对比表（含 FAIL 标记与 delta）写入 Job Summary；tee 的完整日志也在
-      # Actions log 里可查
-      - name: Write comparison table to job summary
-        if: always()
+      - name: Write trend table to job summary
+        if: ${{ !cancelled() && github.event_name != 'pull_request' }}
         run: |
           [[ -f bench-output.log ]] || exit 0
           {
-            echo "## 性能基准对比"
+            echo "## 性能基准"
             echo
             echo '```'
             sed -n '/benchmark: [0-9]* tests/,$p' bench-output.log
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # ── 趋势跟踪（github-action-benchmark + gh-pages）──────────────
-      # PR 门禁由上面的同机自对比负责；本步骤对比的是 main 分支累积的历史
-      # 数据（跨机），只做趋势图表、Summary 对比表与 PR 告警评论，不设
-      # fail-threshold——跨机噪声不应再有失败权，避免双重门禁误报。
-      # 图表地址：https://<org>.github.io/FlashGaze/dev/bench/
-      #（需在仓库 Settings → Pages 启用 gh-pages 分支后才可访问，数据本身
-      #  无论是否启用 Pages 都在 gh-pages 分支的 dev/bench/ 下累积）
+      # 数据保存在 gh-pages 分支 dev/bench/ 下，网站渲染需启用 Pages。
       - name: Check gh-pages branch
         id: ghpages
+        if: github.event_name != 'pull_request'
         run: |
           if git ls-remote --exit-code --heads origin gh-pages > /dev/null 2>&1; then
             echo "exists=true" >> "$GITHUB_OUTPUT"
@@ -148,11 +163,11 @@ jobs:
             echo "exists=false" >> "$GITHUB_OUTPUT"
           fi
 
-      # 首次 main push 时引导空 gh-pages 分支（趋势数据载体）。用临时 clone
+      # 首次 push 或 nightly 时引导空 gh-pages 分支。用临时 clone
       # 操作，不动主 checkout——benchmark-head.json 还要交给下一步使用。
       - name: Bootstrap gh-pages branch
         if: >-
-          github.event_name != 'pull_request' &&
+          (github.event_name == 'push' || github.event_name == 'schedule') &&
           steps.ghpages.outputs.exists == 'false'
         run: |
           cd "$RUNNER_TEMP"
@@ -166,28 +181,29 @@ jobs:
           git push origin gh-pages
 
       - name: Store results and update trend charts
+        if: >-
+          github.event_name != 'pull_request' &&
+          (github.event_name != 'workflow_dispatch' || steps.ghpages.outputs.exists == 'true')
         uses: rhysd/github-action-benchmark@v1
-        # fork PR 的 token 只读，评论/推送会失败但不该让门禁（已通过）变红
-        continue-on-error: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork == true }}
         with:
           tool: 'pytest'
           output-file-path: benchmark-head.json
           benchmark-data-dir-path: dev/bench
           gh-pages-branch: gh-pages
           github-token: ${{ github.token }}
-          # 超过 main 历史基线 15% 时在 PR 评论告警（仅提醒，不失败）
+          # 跨运行的变化只供观察，不在提交下发 Performance Alert。
           alert-threshold: '115%'
-          comment-on-alert: true
-          comment-always: ${{ github.event_name == 'pull_request' }}
+          fail-on-alert: false
+          comment-on-alert: false
+          comment-always: false
           summary-always: true
-          # 仅 main push / nightly 累积数据；PR 不推。推送统一交给可测试脚本
+          # 仅 main/master push 和 nightly 推送，统一交给可测试脚本
           # tools/ci/push_gh_pages.py（完整 fetch + 显式身份 + 错误分类 + 有界退避）。
           auto-push: false
-          # gh-pages 尚未引导（仓库首批 PR）时跳过拉取历史数据
+          # 本次刚创建分支时没有历史数据。
           skip-fetch-gh-pages: ${{ steps.ghpages.outputs.exists != 'true' }}
 
-      # 上一步已在本地 gh-pages 分支生成提交（仅 push/schedule 场景；PR 与 fork PR
-      # 行为不变，不进入本步骤）。推送策略与错误分类见 tools/ci/push_gh_pages.py。
+      # 仅在 push/schedule 时发布上一步生成的本地 gh-pages 提交。
       - name: Push gh-pages with retry
         if: github.event_name == 'push' || github.event_name == 'schedule'
         run: |

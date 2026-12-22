@@ -9,18 +9,20 @@ from __future__ import annotations
 
 import io
 
-from openpyxl import Workbook
-from openpyxl.formatting.rule import ColorScaleRule
-from openpyxl.styles import Font, PatternFill
-from openpyxl.utils import get_column_letter
-from openpyxl.worksheet.worksheet import Worksheet
-
 from flashgaze.models.schemas import (
     MANIFEST_COLUMNS,  # 列顺序单一来源（C-09 迁至 schemas.py）
     ImageScore,
 )
 from flashgaze.utils.atomic_write import atomic_write_bytes
 from flashgaze.utils.logging import get_logger
+from flashgaze.utils.optional import guard_import
+
+with guard_import("openpyxl"):
+    from openpyxl import Workbook
+    from openpyxl.formatting.rule import ColorScaleRule
+    from openpyxl.styles import Font, PatternFill
+    from openpyxl.utils import get_column_letter
+    from openpyxl.worksheet.worksheet import Worksheet
 
 logger = get_logger()
 

@@ -38,6 +38,8 @@ def test_empty_portrait_result_fields() -> None:
     assert result.error is None
     assert result.face_sharpness is None
     assert result.portrait_bonus == 0.0
+    failed = empty_portrait_result(error="检测失败")
+    assert failed == dataclasses.replace(result, error="检测失败")
 
 
 def test_worker_error_result_pair() -> None:
@@ -92,8 +94,10 @@ def test_no_io_no_exception_paths() -> None:
 def test_equivalence_with_inline_construction() -> None:
     """工厂产物与 hybrid_scorer 现状内联构造逐字段一致（dataclass eq）。"""
     error = "评分异常: RuntimeError('x')"
-    assert cv_error_placeholder(error) == CVResult(sharpness=0.0, exposure=0.0, error=error)
-    assert empty_portrait_result() == PortraitResult(face_count=0)
+    expected_cv = CVResult(sharpness=0.0, exposure=0.0, error=error)
+    expected_portrait = PortraitResult(face_count=0)
+    assert cv_error_placeholder(error) == expected_cv
+    assert empty_portrait_result() == expected_portrait
     cv, portrait = worker_error_result("x")
-    assert cv == CVResult(sharpness=0.0, exposure=0.0, error="评分异常: x")
-    assert portrait == PortraitResult(face_count=0)
+    assert cv == dataclasses.replace(expected_cv, error="评分异常: x")
+    assert portrait == expected_portrait

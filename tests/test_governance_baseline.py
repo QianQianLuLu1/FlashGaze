@@ -1,4 +1,4 @@
-"""六份只读治理快照。五条真实评分用例按平台分流，签名在所有主矩阵环境核对。"""
+"""八份只读治理快照。七条实图用例按平台分流，签名在所有主矩阵环境核对。"""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from PIL import Image
 from flashgaze.cli.entry import main
 from flashgaze.defaults import ENV_MCP_ALLOWED_ROOTS, MAX_IMAGE_PIXELS
 from flashgaze.models.schemas import ImageScore
-from tests.factories import make_score
+from tests.factories import make_score, write_json
 from tests.golden_compare import compare_golden, fixture_files, read_report
 
 pytestmark = pytest.mark.golden
@@ -229,3 +229,134 @@ def test_mcp_schema_snapshot() -> None:
             }
         schema[tool] = params
     compare_golden("mcp_schema.json", schema)
+
+
+@pytest.mark.golden_cv
+def test_webui_report_snapshot(tmp_path: Path, golden_ws: Path) -> None:
+    from flashgaze.models.options import ScoringOptions
+    from flashgaze.webui.runner import build_json_text, export_manifest, run_scoring
+
+    for name in ("colorful.jpg", "gray.jpg"):
+        shutil.copy2(golden_ws / name, tmp_path)
+    code, message, result = run_scoring(
+        str(tmp_path), options=ScoringOptions(no_vlm=True, workers=1, top=1)
+    )
+    assert code == 0 and result is not None, message
+    preview = read_report(build_json_text(result))
+    assert list(preview) == ["status", "code", "summary", "images"]
+    output = tmp_path / "report.json"
+    ok, message = export_manifest(result, "json", str(output))
+    assert ok, message
+    download = read_report(output.read_text(encoding="utf-8"))
+    # 下载文件没有运行计时，其他字段须与预览逐项相同。
+    assert "elapsed_ms" not in download["summary"]
+    download["summary"]["elapsed_ms"] = preview["summary"]["elapsed_ms"]
+    assert download == preview
+    compare_golden("webui_report.json", preview, str(tmp_path))
+
+
+def _mcp_tool_states(ws: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, dict[str, Any]]:
+    """通过七个已注册工具的真实入口覆盖可达状态，所有写操作都局限于临时副本。"""
+    from flashgaze import mcp_server as server
+    from flashgaze.core import cleanup, preflight
+
+    directory = str(ws)
+    image = ws / "gray.jpg"
+    monkeypatch.setenv(ENV_MCP_ALLOWED_ROOTS, directory)
+    # 不同 CI 腿安装的 extras 不同，固定探测结果，保留所有检查项及报告键。
+    checks = preflight._capabilities()
+    assert all(type(value) is bool for value in checks.values())
+    monkeypatch.setattr(preflight, "_capabilities", lambda: dict.fromkeys(checks, True))
+    raw = {
+        "score_images.success": server.score_images(directory, no_vlm=True, workers=1),
+        "score_images.error": server.score_images(directory, top=0),
+        "score_single_image.success": server.score_single_image(str(image), no_vlm=True),
+        "score_single_image.error": server.score_single_image(str(image)),
+        "score_uploaded_images.success": server.score_uploaded_images(
+            [str(image)], no_vlm=True, workers=1
+        ),
+        "score_uploaded_images.error": server.score_uploaded_images([]),
+        "check_invocation.success": server.check_invocation(
+            "score_images", {"directory": directory, "no_vlm": True, "workers": 1}
+        ),
+        "check_invocation.error": server.check_invocation("missing", {}),
+        "check_invocation.blocked": server.check_invocation(
+            "cleanup_workspace_images",
+            {"workspace": directory, "no_vlm": True, "workers": 1, "dry_run": False, "force": True},
+        ),
+        "cleanup_workspace_images.error": server.cleanup_workspace_images(directory, top=0),
+        "export_selected_images.error": server.export_selected_images(directory, dest_dir=""),
+        "restore_workspace_images.error": server.restore_workspace_images(str(image)),
+    }
+
+    def clean(*, dry_run: bool = True, force: bool = False) -> str:
+        raw_cleanup = server.cleanup_workspace_images(
+            directory, no_vlm=True, workers=1, threshold=100, dry_run=dry_run, force=force
+        )
+
+        assert isinstance(raw_cleanup, str)
+        return raw_cleanup
+
+    def fail_recycle(batch: Path, rel: Path) -> Path:
+        raise OSError("device busy")
+
+    raw["cleanup_workspace_images.success"] = clean()
+    with monkeypatch.context() as patch:
+        patch.setattr(cleanup, "_recycle_target", fail_recycle)
+        raw["cleanup_workspace_images.blocked"] = clean(dry_run=False, force=True)
+        raw["cleanup_workspace_images.partial"] = clean(dry_run=False)
+    assert image.is_file()
+    (ws / "occupied").touch()
+    raw["export_selected_images.partial"] = server.export_selected_images(
+        directory, dest_dir="occupied", no_vlm=True, workers=1
+    )
+    raw["export_selected_images.success"] = server.export_selected_images(
+        directory, dest_dir="picks", no_vlm=True, workers=1
+    )
+    assert (ws / "picks" / image.name).read_bytes() == image.read_bytes()
+
+    trash = ws / ".flashgaze_deleted" / "old.jpg"
+    trash.parent.mkdir()
+    shutil.copy2(image, trash)
+    manifest = ws / ".flashgaze_deleted_test.jsonl"
+    record = {
+        "workspace": directory,
+        "original_path": str(ws / "old.jpg"),
+        "trash_path": str(trash),
+    }
+    write_json(manifest, record)
+    raw["restore_workspace_images.success"] = server.restore_workspace_images(str(manifest))
+    manifest.write_text(manifest.read_text(encoding="utf-8") + "\n{}", encoding="utf-8")
+    raw["restore_workspace_images.partial"] = server.restore_workspace_images(str(manifest))
+    assert trash.is_file() and not (ws / "old.jpg").exists()
+
+    expected = {f"{tool}.{status}" for tool in _MCP_TOOLS for status in ("success", "error")}
+    expected.update(
+        {
+            "export_selected_images.partial",
+            "cleanup_workspace_images.partial",
+            "restore_workspace_images.partial",
+            "cleanup_workspace_images.blocked",
+            "check_invocation.blocked",
+        }
+    )
+    assert raw.keys() == expected
+    responses = {}
+    for case, text in raw.items():
+        tool, status = case.split(".")
+        report = read_report(text, compact=status != "success")
+        assert report["status"] == status, case
+        fields = ["status", "code", "message", "summary", "images", "details"]
+        if status == "success" and tool in {"score_images", "score_uploaded_images"}:
+            fields.insert(4, fields.pop(2))
+        assert list(report) == fields, case
+        responses[case] = report
+    return responses
+
+
+@pytest.mark.golden_cv
+def test_mcp_tool_states_snapshot(
+    tmp_path: Path, golden_ws: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    shutil.copy2(golden_ws / "gray.jpg", tmp_path)
+    compare_golden("mcp_tool_states.json", _mcp_tool_states(tmp_path, monkeypatch), str(tmp_path))

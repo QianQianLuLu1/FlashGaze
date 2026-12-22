@@ -31,9 +31,8 @@ coverage[toml]==7.16.2
 # 性能基准（基准套件在 benchmarks/，CI 由 benchmark.yml 的 benchmark job 执行；
 # 回归阈值与本地运行命令见 docs/bench/README.md）
 # 钉死单版本（原 >=4.0,<6）：它同属「测量引擎」而非普通 helper。`fullname`（即上游
-# 那个 `_nodeid`）是 --benchmark-compare ±15% 门禁与 gh-pages 趋势序列的 join key，
-# 插件版本一变、命名或统计口径一变，对比会静默失配且日志无痕；benchmark-head.json
-# 顶层就带插件 __version__，与 coverage.xml 的 version 属性同族。
+# 那个 `_nodeid`）是 PR 同机门禁和 gh-pages 趋势的匹配键。插件若改变命名或统计口径，
+# 跨版本结果可能无法比较。benchmark-head.json 顶层记录插件版本。
 # 实证分裂：开发机装的是 5.2.3、CI 解析 5.3.0，本地与 CI 已经不同源。
 # 解除条件：与上方 pytest 抬钉同步评审（pytest-benchmark 发出含 #323 的新版后一起换）。
 pytest-benchmark==5.3.0

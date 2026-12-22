@@ -16,6 +16,8 @@ from pathlib import Path
 
 import pytest
 
+from tests import REPO_ROOT
+
 pytestmark = [pytest.mark.e2e]
 
 FLASHGAZE_CMD = [sys.executable, "-m", "flashgaze"]
@@ -295,7 +297,7 @@ def test_e2e_enable_composition_with_partial_weights_injects_composition() -> No
             --weights '{"sharpness":0.7,"exposure":0.3}' --no-vlm --json
     此前 composition 零贡献；修复后按注入权重 0.56/0.24/0.20 计入最终分。
     """
-    tests_dir = str(Path(__file__).resolve().parent)  # 即仓库 ./tests
+    tests_dir = str(REPO_ROOT / "tests")  # 即仓库 ./tests
     result = _run(
         [
             tests_dir,

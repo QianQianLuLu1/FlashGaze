@@ -6,9 +6,9 @@
 
 from __future__ import annotations
 
-from flashgaze.models.options import ScoringOptions
 from flashgaze.models.schemas import Config, ImageScore
 from flashgaze.webui.runner import ScoringResult, build_run_config
+from tests.factories import OFFLINE_OPTIONS
 
 # build_app 装配时会读取这些环境变量预填默认值；测试（e2e conftest 与
 # test_webui_components）共享同一清单保证确定性（B4 治理：单一来源）。
@@ -67,5 +67,5 @@ def make_score(
 def make_result(scored: list[ImageScore], config: Config | None = None) -> ScoringResult:
     """构造 ScoringResult（用于 to_rows / gallery / filter_rows / 导出测试）。"""
     if config is None:
-        config = build_run_config(".", ScoringOptions(no_vlm=True))
+        config = build_run_config(".", OFFLINE_OPTIONS)
     return ScoringResult(scored=scored, elapsed_ms=100, config=config)

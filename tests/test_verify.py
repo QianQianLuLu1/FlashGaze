@@ -33,6 +33,8 @@ def test_full_gate_rejects_skipped_xlsx_and_duplicate_cases(tmp_path: Path) -> N
         "test_cli_cleanup_dry_run_snapshot",
         "test_mcp_responses_snapshot",
         "test_mcp_schema_snapshot",
+        "test_webui_report_snapshot",
+        "test_mcp_tool_states_snapshot",
     ]
     cases = [_case(name) for name in names]
     for xlsx in ("", cases[0], _case(names[2], "<skipped/>"), cases[2] * 2):
@@ -41,7 +43,7 @@ def test_full_gate_rejects_skipped_xlsx_and_duplicate_cases(tmp_path: Path) -> N
         with pytest.raises(ValueError):
             verify.check_snapshots(xml, full=True)
     xml.write_text("<testsuite>" + "".join(cases) + "</testsuite>", encoding="utf-8")
-    assert verify.check_snapshots(xml, full=True) == 6
+    assert verify.check_snapshots(xml, full=True) == 8
     with pytest.raises(ValueError):
         verify.check_snapshots(xml, full=False)
 
@@ -90,3 +92,14 @@ def test_full_profile_requires_two_successes_without_retry(
     assert "--cov=flashgaze" in calls[0] and "tests/" in calls[0]
     if len(calls) == 2:
         assert "golden" in calls[1] and "--cov=flashgaze" not in calls[1]
+
+
+def test_local_verification_checks_both_target_platforms(monkeypatch: pytest.MonkeyPatch) -> None:
+    commands: list[tuple[str, ...]] = []
+    monkeypatch.setattr(verify, "_run", lambda *args: commands.append(args))
+    monkeypatch.setattr(verify, "_tests", lambda *args, **kw: None)
+    assert verify.main([]) == 0
+    assert ("tools.coverage_policy", "--check") in commands
+    assert ("tools.sync_docs", "--check") in commands
+    for args in [("mypy",), ("mypy", "--platform", "linux"), ("mypy", "--platform", "win32")]:
+        assert commands.count(args) == 1

@@ -6,7 +6,6 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +23,7 @@ from flashgaze.webui.runner import (
     export_manifest,
     run_scoring,
 )
+from tests.factories import OFFLINE_OPTIONS, write_json
 from tests.webui_helpers import make_result as _make_result
 from tests.webui_helpers import make_score as _make_score
 
@@ -56,7 +56,7 @@ def test_build_run_config_basic() -> None:
 
 def test_build_run_config_no_vlm() -> None:
     """传入 no_vlm=True 时 config.no_vlm 必须为 True。"""
-    config = build_run_config("/tmp/demo", ScoringOptions(no_vlm=True))
+    config = build_run_config("/tmp/demo", OFFLINE_OPTIONS)
     assert config.no_vlm is True
 
 
@@ -70,7 +70,7 @@ def test_build_run_config_env_config_file_applies(
 ) -> None:
     """M-11：FLASHGAZE_CONFIG_FILE 指向的配置文件在 WebUI 入口同样生效。"""
     cfg_file = tmp_path / "cfg.json"
-    cfg_file.write_text(json.dumps({"enable_noise": True}), encoding="utf-8")
+    write_json(cfg_file, {"enable_noise": True})
     monkeypatch.setenv("FLASHGAZE_CONFIG_FILE", str(cfg_file))
     config = build_run_config("/tmp/demo")
     assert config.enable_noise is True
@@ -185,7 +185,7 @@ def test_filter_rows_keyword() -> None:
 def test_run_scoring_empty_directory(tmp_path: Path) -> None:
     """传入不存在的目录返回 NO_IMAGES 错误码，且 result 为 None。"""
     missing = str(tmp_path / "does_not_exist")
-    code, msg, result = run_scoring(missing, options=ScoringOptions(no_vlm=True))
+    code, msg, result = run_scoring(missing, options=OFFLINE_OPTIONS)
     assert code == ExitCode.NO_IMAGES
     assert result is None
     assert "目录不存在" in msg
@@ -193,7 +193,7 @@ def test_run_scoring_empty_directory(tmp_path: Path) -> None:
 
 def test_run_scoring_no_images(tmp_path: Path) -> None:
     """传入存在但无图片的目录，返回 NO_IMAGES 错误码。"""
-    code, msg, result = run_scoring(str(tmp_path), options=ScoringOptions(no_vlm=True))
+    code, msg, result = run_scoring(str(tmp_path), options=OFFLINE_OPTIONS)
     assert code == ExitCode.NO_IMAGES
     assert result is None
     assert "无支持" in msg or "无图片" in msg
@@ -202,7 +202,7 @@ def test_run_scoring_no_images(tmp_path: Path) -> None:
 @pytest.mark.slow
 def test_run_scoring_no_vlm(fixtures_dir: Path) -> None:
     """对 tests/fixtures 跑纯离线评分（no_vlm=True），应成功并返回非空结果。"""
-    code, msg, result = run_scoring(str(fixtures_dir), options=ScoringOptions(no_vlm=True))
+    code, msg, result = run_scoring(str(fixtures_dir), options=OFFLINE_OPTIONS)
     assert code == ExitCode.SUCCESS
     assert result is not None
     assert isinstance(result, ScoringResult)
@@ -217,7 +217,9 @@ def test_run_scoring_no_vlm(fixtures_dir: Path) -> None:
 # ── 10b. run_scoring C-01 导出目录排除（M-9 回归） ─────────────────
 
 
-def test_run_scoring_passes_exclude_dirs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_run_scoring_passes_exclude_dirs(
+    canonical_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """run_scoring 的扫描链路把 exclusion_dirs 传入 iter_images（与 CLI/cleanup/MCP 对齐，C-01）。
 
     WebUI 曾漏传 exclude_dirs，导出过 ./精选 后重新评分会把导出副本重新计入
@@ -235,17 +237,17 @@ def test_run_scoring_passes_exclude_dirs(tmp_path: Path, monkeypatch: pytest.Mon
         ),
     )
 
-    ws = tmp_path / "ws"
+    ws = canonical_tmp / "ws"
     ws.mkdir()
-    code, _, result = run_scoring(str(ws), options=ScoringOptions(no_vlm=True))
+    code, _, result = run_scoring(str(ws), options=OFFLINE_OPTIONS)
 
     assert "args" in calls, "iter_images 应被 run_scoring 调用"
     directory_arg, exclude_dirs_arg = calls["args"]
     # 扫描根与其他三入口一致：resolve 后的 workspace
-    assert Path(directory_arg).resolve() == ws.resolve()
+    assert Path(directory_arg) == ws
     assert exclude_dirs_arg, "run_scoring 必须传入非空 exclude_dirs"
-    assert (ws / "精选").resolve() in exclude_dirs_arg
-    assert (ws / ".flashgaze_backup").resolve() in exclude_dirs_arg
+    assert (ws / "精选") in exclude_dirs_arg
+    assert (ws / ".flashgaze_backup") in exclude_dirs_arg
     # 记录桩返回空列表 → 正常落入 NO_IMAGES 分支，不触发评分
     assert code == ExitCode.NO_IMAGES
     assert result is None
@@ -385,9 +387,7 @@ def test_export_manifest_xlsx(tmp_path: Path) -> None:
     ]
     # M-10 后清单路径须落在允许根内：显式把 workspace 设为 tmp_path，
     # 不再隐式依赖「pytest basetemp 恰在系统临时目录内」经临时分支放行
-    result = _make_result(
-        scored, config=build_run_config(str(tmp_path), ScoringOptions(no_vlm=True))
-    )
+    result = _make_result(scored, config=build_run_config(str(tmp_path), OFFLINE_OPTIONS))
     out = tmp_path / "report.xlsx"
     ok, _ = export_manifest(result, "xlsx", str(out))
     assert ok is True

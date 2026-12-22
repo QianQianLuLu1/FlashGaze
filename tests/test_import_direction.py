@@ -7,13 +7,16 @@
 from __future__ import annotations
 
 import ast
+import sys
 from dataclasses import dataclass
 from importlib.util import resolve_name
 from pathlib import Path
 
 import pytest
 
-PKG_ROOT = Path(__file__).resolve().parents[1] / "flashgaze"
+from tests import REPO_ROOT
+
+PKG_ROOT = REPO_ROOT / "flashgaze"
 
 _LAYERS = {
     "defaults": 0,
@@ -210,3 +213,33 @@ def test_unverifiable_graph_is_rejected(
     (package / source).write_text(statement, encoding="utf-8")
     with pytest.raises(AssertionError, match=diagnosis):
         _build_graph(package)
+
+
+def _eager_packages(source: str) -> set[str]:
+    """模块体中条件分支、try 和类定义会在导入时执行，函数体则不会。"""
+    found: set[str] = set()
+
+    class EagerImports(ast.NodeVisitor):
+        def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+            return
+
+        def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+            return
+
+        def visit_Import(self, node: ast.Import) -> None:
+            found.update(alias.name.partition(".")[0] for alias in node.names)
+
+        def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+            found.add((node.module or "").partition(".")[0] if not node.level else ".")
+
+    EagerImports().visit(ast.parse(source))
+    return found - sys.stdlib_module_names
+
+
+def test_optional_guard_has_no_eager_third_party_imports() -> None:
+    source = (PKG_ROOT / "utils" / "optional.py").read_text(encoding="utf-8")
+    assert not _eager_packages(source)
+    assert _eager_packages(
+        "import os, numpy\ntry:\n    from cv2.quality import API\nexcept ImportError:\n    pass\n"
+        "def run():\n    import gradio\n"
+    ) == {"numpy", "cv2"}

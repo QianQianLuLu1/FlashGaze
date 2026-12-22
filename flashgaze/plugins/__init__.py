@@ -27,6 +27,7 @@ from types import ModuleType
 from flashgaze.defaults import ENV_USER_PLUGINS
 from flashgaze.plugins.base import ScoringPlugin
 from flashgaze.utils.logging import get_logger
+from flashgaze.utils.optional import guard_import
 
 _USER_PLUGIN_DIR = Path.home() / ".flashgaze" / "plugins"
 _BUILTIN_PKG = "flashgaze.plugins.builtin"
@@ -58,7 +59,7 @@ def discover_plugins(plugin_dir: str | None = None) -> list[ScoringPlugin]:
     """扫描并返回所有 ScoringPlugin 实例。
 
     搜索顺序：内置 builtin/ → 自定义 plugin_dir（若存在）→ 用户目录
-    ~/.flashgaze/plugins/（若存在）。
+    ~/.flashgaze/plugins/（仅显式启用时）。
     加载失败的插件只记 warning，不阻塞、不抛异常。
     """
     logger = get_logger()
@@ -70,12 +71,7 @@ def discover_plugins(plugin_dir: str | None = None) -> list[ScoringPlugin]:
     if builtin_dir.is_dir():
         for _finder, mod_name, _ispkg in pkgutil.iter_modules([str(builtin_dir)]):
             full = f"{_BUILTIN_PKG}.{mod_name}"
-            try:
-                mod = importlib.import_module(full)
-            except Exception as e:  # noqa: BLE001 — 内置插件加载失败仅告警跳过（插件代码可抛任意异常）
-                logger.warning("内置插件 %s 加载失败，已跳过: %s", mod_name, e)
-                continue
-            plugins += _collect(mod, mod_name, logger, seen_names)
+            plugins += _load_plugin(full, mod_name, logger, seen_names)
 
     # 2) 自定义目录（文件级加载，若存在）
     if plugin_dir:
@@ -149,25 +145,38 @@ def _load_dir(
     for py in sorted(directory.glob("*.py")):
         if py.name == "__init__.py":
             continue
-        try:
-            # FIX(#11-3): 单个文件校验异常不应中断整目录扫描，仅跳过该坏文件。
-            if not _declares_plugin_marker(py, logger):
-                continue
-        except Exception as e:  # noqa: BLE001 — 单插件校验失败仅跳过，不中断目录扫描
-            logger.warning("插件 %s 校验失败，已跳过: %s", py.name, e)
-            continue
-        mod_name = f"{prefix}_{py.stem}"
-        try:
-            spec = importlib.util.spec_from_file_location(mod_name, py)
-            if spec is None or spec.loader is None:
-                continue
-            mod = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(mod)
-        except Exception as e:  # noqa: BLE001 — 不可信插件代码任意异常仅告警跳过（安全模型 C-03）
-            logger.warning("插件 %s 加载失败，已跳过: %s", py.name, e)
-            continue
-        found += _collect(mod, py.name, logger, seen_names)
+        found += _load_plugin(f"{prefix}_{py.stem}", py.name, logger, seen_names, source=py)
     return found
+
+
+def _load_plugin(
+    module_name: str,
+    label: str,
+    logger: logging.Logger,
+    seen_names: set[str],
+    *,
+    source: Path | None = None,
+) -> list[ScoringPlugin]:
+    """自定义脚本先静态验证标记，内置模块才允许按包名导入。"""
+    stage = "校验" if source is not None else "加载"
+    kind = "插件" if source is not None else "内置插件"
+    try:
+        if source is not None and not _declares_plugin_marker(source, logger):
+            return []
+        stage = "加载"
+        with guard_import(module_name):
+            if source is None:
+                module = importlib.import_module(module_name)
+            else:
+                spec = importlib.util.spec_from_file_location(module_name, source)
+                if spec is None or spec.loader is None:
+                    return []
+                module = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(module)
+        return _collect(module, label, logger, seen_names)
+    except Exception as exc:  # noqa: BLE001 — 单个插件可抛任意异常，不能阻断后续发现
+        logger.warning("%s %s %s失败，已跳过: %s", kind, label, stage, exc)
+        return []
 
 
 def _collect(
@@ -178,7 +187,8 @@ def _collect(
     for attr in vars(mod).values():
         if isinstance(attr, type) and issubclass(attr, ScoringPlugin) and attr is not ScoringPlugin:
             try:
-                inst = attr()
+                with guard_import(label):
+                    inst = attr()
             except Exception as e:  # noqa: BLE001 — 插件实例化失败仅告警跳过
                 logger.warning("插件 %s 实例化失败，已跳过: %s", label, e)
                 continue

@@ -766,66 +766,33 @@ def build_app(
             outputs=[export_status, download_file],
         )
 
-        # ── 事件：下载 JSON ────────────────────────────────
+        def _download(result_val: ScoringResult | None, fmt: str) -> tuple[str, Any]:
+            if not result_val:
+                return "无结果可导出", None
+            try:
+                suffix = os.path.splitext(DEFAULT_CSV_OUTPUT)[1] if fmt == "csv" else f".{fmt}"
+                tmp = _next_download_path(suffix, fmt)
+                ok, msg = export_manifest(result_val, fmt, tmp)
+                # 裸路径不会改变初始可见性，成功时须显式显示下载组件。
+                return msg, gr.update(value=tmp, visible=True) if ok else None
+            except Exception as exc:  # noqa: BLE001 — 下载失败转为 UI 错误消息
+                return f"{fmt.upper()} 导出失败: {exc}", None
+
         def _on_download_json(result_val: ScoringResult | None) -> tuple[str, Any]:
-            if not result_val:
-                return "无结果可导出", None
-            try:
-                tmp = _next_download_path(".json", "json")  # C-08：唯一临时文件
-                ok, msg = export_manifest(result_val, "json", tmp)
-                if not ok:
-                    return msg, None
-                # 返回裸路径不会改变 visible=False 的初始状态，必须显式 update，
-                # 否则下载组件永不出现、用户拿不到文件。
-                return msg, gr.update(value=tmp, visible=True)
-            except Exception as e:  # noqa: BLE001 — 导出失败转为 UI 错误消息，不崩 WebUI
-                return f"JSON 导出失败: {e}", None
+            return _download(result_val, "json")
 
-        json_btn.click(
-            _on_download_json,
-            inputs=[result_state],
-            outputs=[export_status, download_file],
-        )
-
-        # ── 事件：下载 CSV ────────────────────────────────
         def _on_download_csv(result_val: ScoringResult | None) -> tuple[str, Any]:
-            if not result_val:
-                return "无结果可导出", None
-            try:
-                # C-08：唯一临时文件；.csv 扩展名沿用 DEFAULT_CSV_OUTPUT 约定
-                suffix = os.path.splitext(DEFAULT_CSV_OUTPUT)[1]
-                tmp = _next_download_path(suffix, "csv")
-                ok, msg = export_manifest(result_val, "csv", tmp)
-                if not ok:
-                    return msg, None
-                return msg, gr.update(value=tmp, visible=True)
-            except Exception as e:  # noqa: BLE001 — 导出失败转为 UI 错误消息，不崩 WebUI
-                return f"CSV 导出失败: {e}", None
+            return _download(result_val, "csv")
 
-        csv_btn.click(
-            _on_download_csv,
-            inputs=[result_state],
-            outputs=[export_status, download_file],
-        )
-
-        # FIX(#13-2): XLSX 清单下载入口，与 JSON/CSV 完全对称
         def _on_download_xlsx(result_val: ScoringResult | None) -> tuple[str, Any]:
-            if not result_val:
-                return "无结果可导出", None
-            try:
-                tmp = _next_download_path(".xlsx", "xlsx")
-                ok, msg = export_manifest(result_val, "xlsx", tmp)
-                if not ok:
-                    return msg, None
-                return msg, gr.update(value=tmp, visible=True)
-            except Exception as e:  # noqa: BLE001 — 导出失败转为 UI 错误消息，不崩 WebUI
-                return f"XLSX 导出失败: {e}", None
+            return _download(result_val, "xlsx")
 
-        xlsx_btn.click(
-            _on_download_xlsx,
-            inputs=[result_state],
-            outputs=[export_status, download_file],
-        )
+        for button, handler in (
+            (json_btn, _on_download_json),
+            (csv_btn, _on_download_csv),
+            (xlsx_btn, _on_download_xlsx),
+        ):
+            button.click(handler, inputs=[result_state], outputs=[export_status, download_file])
 
     return demo
 

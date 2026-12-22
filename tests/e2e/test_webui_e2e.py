@@ -289,7 +289,7 @@ def _download_json(page: Page, tmp_path: Path) -> Path:
     with page.expect_download(timeout=30000) as download_info:
         page.locator("#fg-download a").first.click()
     download = download_info.value
-    target = tmp_path / download.suggested_filename
+    target = tmp_path / str(download.suggested_filename)
     download.save_as(target)
     return target
 

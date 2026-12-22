@@ -39,9 +39,10 @@ from flashgaze.mcp_server import (
     score_uploaded_images,
 )
 from flashgaze.models.options import ENTRY_MCP, ScoringOptions, knobs_for
-from flashgaze.models.schemas import Config
+from flashgaze.models.schemas import Config, ExitCode
 from flashgaze.utils.config import build_config
 from tests.factories import make_score, write_json
+from tests.factories import scores_for_paths as _scores_for
 
 # ── H-12：允许扫描根（allowed roots）路径边界 ──────────
 
@@ -118,7 +119,7 @@ class TestBuildConfig:
     ) -> None:
         """M-11：FLASHGAZE_CONFIG_FILE 指向的配置文件在 MCP 入口同样生效。"""
         cfg_file = tmp_path / "cfg.json"
-        cfg_file.write_text(json.dumps({"enable_noise": True}), encoding="utf-8")
+        write_json(cfg_file, {"enable_noise": True})
         monkeypatch.setenv("FLASHGAZE_CONFIG_FILE", str(cfg_file))
         cfg = _config_from("/tmp", ScoringOptions())
         assert cfg.enable_noise is True
@@ -131,7 +132,7 @@ class TestResponseSchema:
     """验证所有响应遵循六字段统一 Schema。"""
 
     def test_error_has_six_fields(self) -> None:
-        raw = _error(3, "目录不存在")
+        raw = _error(int(ExitCode.NO_IMAGES), "目录不存在")
         data = json.loads(raw)
         assert set(data.keys()) == {"status", "code", "message", "summary", "images", "details"}
         assert data["status"] == "error"
@@ -151,6 +152,35 @@ class TestResponseSchema:
         assert data["summary"] == {"total": 1}
         assert data["images"] == [{"file": "a.jpg"}]
         assert data["details"] == {"k": "v"}
+
+    @pytest.mark.parametrize(
+        ("status", "code"),
+        [
+            ("success", ExitCode.SUCCESS),
+            ("error", ExitCode.IMAGE_ERROR),
+            ("blocked", ExitCode.PARAM_ERROR),
+            ("partial", ExitCode.EXPORT_ERROR),
+        ],
+    )
+    def test_wire_format(self, status: str, code: ExitCode) -> None:
+        from tests.golden_compare import read_report
+
+        success = status == "success"
+        raw = (
+            _success({"total": 1}, details={"note": "测试"})
+            if success
+            else _error(int(code), "异常", {"total": 1}, {"note": "测试"}, status)
+        )
+        data = read_report(raw, compact=not success)
+        assert list(data) == ["status", "code", "message", "summary", "images", "details"]
+        assert list(data.values()) == [
+            status,
+            int(code),
+            None if success else "异常",
+            {"total": 1},
+            None,
+            {"note": "测试"},
+        ]
 
     def test_success_minimal(self) -> None:
         raw = _success(summary={})
@@ -279,9 +309,9 @@ def test_directory_roots_reject_before_scan(
 
 @pytest.mark.parametrize("default_root", [True, False])
 def test_directory_roots_allow_relative_subdirectory(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, default_root: bool
+    canonical_tmp: Path, monkeypatch: pytest.MonkeyPatch, default_root: bool
 ) -> None:
-    monkeypatch.chdir(tmp_path)
+    monkeypatch.chdir(canonical_tmp)
     if default_root:
         monkeypatch.delenv(ENV_MCP_ALLOWED_ROOTS)
     else:
@@ -296,8 +326,8 @@ def test_directory_roots_allow_relative_subdirectory(
             assert check["code"] == 0 and check["summary"]["total"] == 1
             tool(str(directory), no_vlm=True)
             batch = score.call_args.args[0]
-            assert batch.workspace == directory.resolve()
-            assert batch.config.directory == str(directory.resolve())
+            assert batch.workspace == canonical_tmp / directory
+            assert batch.config.directory == str(canonical_tmp / directory)
             score.reset_mock()
 
 
@@ -403,8 +433,8 @@ class TestExportSelectedImages:
         assert not (ws / "forged.jpg").exists()
         assert not (dest / "a.jpg").exists()
 
-    def test_untrusted_export_rescores_except_errors(self, tmp_path: Path) -> None:
-        a, b = tmp_path / "a.jpg", tmp_path / "b.jpg"
+    def test_untrusted_export_rescores_except_errors(self, canonical_tmp: Path) -> None:
+        a, b = canonical_tmp / "a.jpg", canonical_tmp / "b.jpg"
         a.touch()
         b.touch()
         scores = [
@@ -415,11 +445,13 @@ class TestExportSelectedImages:
             factory.return_value.score_paths.return_value = [
                 make_score(file=a.name, path=a, selected=True)
             ]
-            data = json.loads(export_selected_images(str(tmp_path), no_vlm=True, scored=scores))
-        factory.return_value.score_paths.assert_called_once_with([str(a.resolve())])
+            data = json.loads(
+                export_selected_images(str(canonical_tmp), no_vlm=True, scored=scores)
+            )
+        factory.return_value.score_paths.assert_called_once_with([str(a)])
         assert data["summary"]["scored_source"] == "engine_with_caller_errors"
-        assert (tmp_path / "精选" / a.name).exists()
-        assert not (tmp_path / "精选" / b.name).exists()
+        assert (canonical_tmp / "精选" / a.name).exists()
+        assert not (canonical_tmp / "精选" / b.name).exists()
 
     def test_invalid_trusted_scores_do_not_export(self, tmp_path: Path) -> None:
         p = tmp_path / "a.jpg"
@@ -441,18 +473,18 @@ class TestExportSelectedImages:
         check = check_invocation("export_selected_images", {"directory": directory})
         assert json.loads(check)["code"] == 3
 
-    def test_export_success(self, tmp_path: Path, sharp_img: str) -> None:
+    def test_export_success(self, canonical_tmp: Path, sharp_img: str) -> None:
         import shutil
 
-        dst = tmp_path / "src" / "sharp.jpg"
+        dst = canonical_tmp / "src" / "sharp.jpg"
         dst.parent.mkdir()
         shutil.copy(sharp_img, dst)
         # dest_dir 须落在 workspace（directory）内，否则被 M2 路径穿越防护拒绝
-        dest = tmp_path / "src" / "out"
+        dest = canonical_tmp / "src" / "out"
         raw = export_selected_images(str(dst.parent), no_vlm=True, dest_dir=str(dest), top=1)
         data = json.loads(raw)
         assert data["status"] == "success"
-        assert data["details"]["dest_dir"] == str(dest.resolve())
+        assert data["details"]["dest_dir"] == str(dest)
         assert data["details"]["mode"] == "copy"
         # 导出目录应有文件
         assert any(dest.iterdir())
@@ -478,7 +510,7 @@ class TestExportSelectedImages:
         assert not outside.exists()
 
     def test_relative_dest_resolves_against_workspace(
-        self, tmp_path: Path, sharp_img: str, monkeypatch: pytest.MonkeyPatch
+        self, canonical_tmp: Path, sharp_img: str, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """N-1 契约对齐：相对 dest_dir 以 workspace 为基准解析，与服务进程 CWD 无关。
 
@@ -487,22 +519,22 @@ class TestExportSelectedImages:
         """
         import shutil
 
-        dst = tmp_path / "ws" / "sharp.jpg"
+        dst = canonical_tmp / "ws" / "sharp.jpg"
         dst.parent.mkdir()
         shutil.copy(sharp_img, dst)
-        monkeypatch.chdir(tmp_path)  # CWD = ws 父目录，≠ workspace
+        monkeypatch.chdir(canonical_tmp)  # CWD = ws 父目录，≠ workspace
         # 不传 dest_dir，走默认相对路径 ./精选
         raw = export_selected_images(str(dst.parent), no_vlm=True, top=1)
         data = json.loads(raw)
         assert data["status"] == "success", data
         out = dst.parent / "精选"
         assert any(out.iterdir())
-        assert data["details"]["dest_dir"] == str(out.resolve())
+        assert data["details"]["dest_dir"] == str(out)
         # 不得按 CWD 落盘（证明解析基准确为 workspace）
-        assert not (tmp_path / "精选").exists()
+        assert not (canonical_tmp / "精选").exists()
 
     def test_export_partial_failure_nonzero(
-        self, tmp_path: Path, sharp_img: str, monkeypatch: pytest.MonkeyPatch
+        self, canonical_tmp: Path, sharp_img: str, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """M-13（P0 序 24）：部分导出失败不得返回 success。
 
@@ -510,10 +542,10 @@ class TestExportSelectedImages:
         ① status="partial" 且 code=5（与 CLI 退出码 5 同义）；② summary 暴露
         export_failed 计数；③ details.failures 给出逐项结构化明细。
         """
-        dst = tmp_path / "src" / "sharp.jpg"
+        dst = canonical_tmp / "src" / "sharp.jpg"
         dst.parent.mkdir()
         shutil.copy(sharp_img, dst)
-        dest = tmp_path / "src" / "out"
+        dest = canonical_tmp / "src" / "out"
 
         def _boom(*a: object, **k: object) -> None:
             raise OSError("disk full")  # 模拟磁盘满 / 权限不足
@@ -531,7 +563,7 @@ class TestExportSelectedImages:
         assert failures[0]["file"] == "sharp.jpg"
         assert "disk full" in failures[0]["error"]
         # 六字段 Schema 完整保留，Agent 仍可读统计与落点
-        assert data["details"]["dest_dir"] == str(dest.resolve())
+        assert data["details"]["dest_dir"] == str(dest)
         assert data["details"]["mode"] == "copy"
 
     def test_export_full_success_reports_zero_failures(
@@ -596,18 +628,18 @@ class TestScoreUploadedImages:
         assert "skipped" in data["details"]
         assert len(data["details"]["skipped"]) == 1
 
-    def test_scores_exactly_the_uploaded_paths(self, sharp_img: str, tmp_path: Path) -> None:
+    def test_scores_exactly_the_uploaded_paths(self, sharp_img: str, canonical_tmp: Path) -> None:
         """跨目录上传：只评这 3 张，不漏其它目录的、也不吞同目录的诱饵图。"""
         uploads = []
         for i in range(3):
-            d = tmp_path / f"upload_{i}"
+            d = canonical_tmp / f"upload_{i}"
             d.mkdir()
             target = d / f"img_{i}.jpg"
             shutil.copy(sharp_img, target)
             uploads.append(str(target))
 
         # 诱饵与首张上传图同目录，但不在 image_paths 中，绝不能被评分
-        decoy = tmp_path / "upload_0" / "decoy.jpg"
+        decoy = canonical_tmp / "upload_0" / "decoy.jpg"
         shutil.copy(sharp_img, decoy)
 
         raw = score_uploaded_images(uploads, no_vlm=True)
@@ -615,9 +647,9 @@ class TestScoreUploadedImages:
 
         assert data["status"] == "success"
         assert data["summary"]["total"] == 3
-        scored = {Path(img["path"]).resolve() for img in data["images"]}
-        assert scored == {Path(p).resolve() for p in uploads}
-        assert decoy.resolve() not in scored
+        scored = {Path(img["path"]) for img in data["images"]}
+        assert scored == {Path(p) for p in uploads}
+        assert decoy not in scored
 
 
 # ── H-12：上传评分 / 单图评分的允许扫描根边界 ──────────
@@ -692,15 +724,15 @@ class TestUploadPathBoundary:
                 outside.unlink()
 
     def test_allowed_roots_env_parsing(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, canonical_tmp: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """env 解析：逗号分隔、忽略空白项、去重；未配置或全空白回退 CWD。"""
         import flashgaze.mcp_server as mcp_mod
 
-        root_a = tmp_path / "a"
-        root_b = tmp_path / "b"
+        root_a = canonical_tmp / "a"
+        root_b = canonical_tmp / "b"
         monkeypatch.setenv("FLASHGAZE_MCP_ALLOWED_ROOTS", f" {root_a} ,,{root_b} ,{root_a}")
-        assert mcp_mod._allowed_scan_roots() == [root_a.resolve(), root_b.resolve()]
+        assert mcp_mod._allowed_scan_roots() == [root_a, root_b]
 
         monkeypatch.setenv("FLASHGAZE_MCP_ALLOWED_ROOTS", "  , ,")
         assert mcp_mod._allowed_scan_roots() == [Path.cwd()]
@@ -965,15 +997,15 @@ class TestCleanupWorkspace:
 
 
 class TestRestoreWorkspaceImages:
-    def test_manifest_from_cleanup_preview_and_restore(self, tmp_path: Path) -> None:
+    def test_manifest_from_cleanup_preview_and_restore(self, canonical_tmp: Path) -> None:
         from flashgaze.mcp_server import restore_workspace_images
 
-        a, b = tmp_path / "a.jpg", tmp_path / "b.jpg"
+        a, b = canonical_tmp / "a.jpg", canonical_tmp / "b.jpg"
         a.write_bytes(b"high")
         b.write_bytes(b"low")
         cleanup = json.loads(
             cleanup_workspace_images(
-                str(tmp_path),
+                str(canonical_tmp),
                 top=1,
                 scored=[make_score(file=p.name, path=p, score=s) for p, s in [(a, 90), (b, 10)]],
                 trust_scored=True,
@@ -988,7 +1020,7 @@ class TestRestoreWorkspaceImages:
         restored = json.loads(restore_workspace_images(manifest, dry_run=False))
         assert restored["status"] == "success" and restored["code"] == 0
         assert restored["summary"]["restored"] == 1
-        assert restored["details"]["restored"][0]["original_path"] == str(b.resolve())
+        assert restored["details"]["restored"][0]["original_path"] == str(b)
         assert restored["images"] is None and restored["details"]["failed"] == []
         assert b.read_bytes() == b"low"
         again = json.loads(restore_workspace_images(manifest, dry_run=False))
@@ -1013,10 +1045,10 @@ class TestRestoreWorkspaceImages:
                 assert json.loads(restore_workspace_images(str(p)))["code"] == 1
             restore.assert_not_called()
 
-    def test_partial_manifest_protects_other_workspaces(self, tmp_path: Path) -> None:
+    def test_partial_manifest_protects_other_workspaces(self, canonical_tmp: Path) -> None:
         from flashgaze.mcp_server import restore_workspace_images
 
-        ws = tmp_path.resolve()
+        ws = canonical_tmp
         other = ws / "other"
         records = []
         for root in [other, ws]:
@@ -1049,10 +1081,10 @@ class TestRestoreWorkspaceImages:
         assert (ws / "a.jpg").read_bytes() == b"test"
         assert not (other / "a.jpg").exists()
 
-    def test_rejects_symlink_manifest_and_recycle(self, tmp_path: Path) -> None:
+    def test_rejects_symlink_manifest_and_recycle(self, canonical_tmp: Path) -> None:
         from flashgaze.mcp_server import restore_workspace_images
 
-        ws = tmp_path.resolve()
+        ws = canonical_tmp
         manifest = ws / ".flashgaze_deleted_actual.jsonl"
         alias = ws / ".flashgaze_deleted_alias.jsonl"
         recycle = ws / ".flashgaze_deleted"
@@ -1069,7 +1101,7 @@ class TestRestoreWorkspaceImages:
             "original_path": str(ws / "a.jpg"),
             "trash_path": str(recycle / "a.jpg"),
         }
-        manifest.write_text(json.dumps(record), encoding="utf-8")
+        write_json(manifest, record)
         assert json.loads(restore_workspace_images(str(alias), dry_run=False))["code"] == 1
         result = json.loads(restore_workspace_images(str(manifest), dry_run=False))
         assert result["code"] == 5
@@ -1651,26 +1683,6 @@ def _occupied_ws(ws: Path, sharp_img: str, n: int = 3) -> list[Path]:
         shutil.copy(sharp_img, f)
         paths.append(f)
     return paths
-
-
-def _scores_for(paths: list[Path], scores: list[float], keep: int = 1) -> list[Any]:
-    """按 (路径, 分数) 逐项构造 ImageScore，前 keep 张标 selected=True。
-
-    scored=None 时 MCP 走 `_score_or_raise`、不经 `_reselect`，selected 由评分器（此处
-    为桩）决定，而 ImageScore.selected 默认 False——不显式标注会让 top 参数失效、
-    全批落选（三张全进待删）。
-    """
-    return [
-        make_score(
-            file=p.name,
-            path=p,
-            score=s,
-            selected=i < keep,
-            sharpness=1.0,
-            exposure=1.0,
-        )
-        for i, (p, s) in enumerate(zip(paths, scores))
-    ]
 
 
 def _synthetic_result(

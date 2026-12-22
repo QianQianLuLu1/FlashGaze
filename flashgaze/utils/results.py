@@ -39,14 +39,14 @@ def cv_error_placeholder(error: str) -> CVResult:
     return CVResult(sharpness=0.0, exposure=0.0, error=error)
 
 
-def empty_portrait_result() -> PortraitResult:
-    """构造人像空占位：``PortraitResult(face_count=0)``（无 error）。
+def empty_portrait_result(*, error: str | None = None) -> PortraitResult:
+    """构造人像空占位：``PortraitResult(face_count=0)``（默认无 error）。
 
     用于关闭人像 / 人像未参与评分的路径——与
     ``PortraitEngine(enable=False).evaluate()`` 的空结果语义一致
     （hybrid_scorer 现状多处直接构造此形态）。
     """
-    return PortraitResult(face_count=0)
+    return PortraitResult(face_count=0, error=error)
 
 
 def worker_error_result(reason: str) -> tuple[CVResult, PortraitResult]:

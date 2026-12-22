@@ -14,7 +14,8 @@ from pathlib import Path
 
 import pytest
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
+from tests import REPO_ROOT
+
 TOOL = REPO_ROOT / "tools" / "ci" / "push_gh_pages.py"
 IDENT = ["-c", "user.name=ci-test", "-c", "user.email=ci-test@example.com"]
 

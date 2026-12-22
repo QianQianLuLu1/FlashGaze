@@ -11,11 +11,14 @@ TestAllMcpToolsExposeMcpKnobs；本文件补 A12 双向差集断言
 
 from __future__ import annotations
 
+import argparse
 import inspect
+from typing import Any
 
 import pytest
 
-from flashgaze.cli.parser import _OPTION_DESTS, CLIParser
+from flashgaze.cli.contract import build_contract
+from flashgaze.cli.parser import CLIParser
 from flashgaze.models.options import (
     ENTRY_CLI,
     ENTRY_MCP,
@@ -23,16 +26,105 @@ from flashgaze.models.options import (
     knobs_for,
 )
 
+# 只排除已知的非评分参数。子解析器没有顶层 command，但注册了 help 和 version。
+_CLI_COMMON = {
+    "directory",
+    "config_file",
+    "api_key_file",
+    "output_json",
+    "output_path",
+    "force",
+    "verbose",
+    "help",
+    "version",
+}
+_CLI_NON_SCORING = {
+    "score": _CLI_COMMON
+    | {
+        "task",
+        "task_status",
+        "task_result",
+        "task_budget",
+        "task_retry_uncertain",
+        "output_csv",
+        "csv_output_path",
+        "output_xlsx",
+        "xlsx_output_path",
+        "export",
+        "export_dir",
+        "move",
+        "exif",
+        "no_exif_backup",
+    },
+    "cleanup": _CLI_COMMON | {"dry_run", "apply", "confirm_fingerprint", "no_recycle"},
+}
 
-def test_cli_exposes_exactly_cli_knobs() -> None:
-    """CLI 泛型收集的旋钮集合（_OPTION_DESTS + weights）必须等于 knobs_for(cli)。"""
-    expected = set(knobs_for(ENTRY_CLI))
-    parser = CLIParser()
-    ns = parser.parse_namespace(["score", "/tmp"])
-    # 仅统计 parser 实际挂了 add_argument 的旋钮；entries=() 的 timeout 类不挂，保持 None
-    provided = {d for d in _OPTION_DESTS if hasattr(ns, d)}
-    provided.add("weights")  # --weights JSON 单独提供，属 CLI 旋钮
-    assert provided == expected
+
+def _assert_cli_knobs(command: str) -> None:
+    # properties 直接来自 argparse 注册的 dest，含默认不写入 Namespace 的选项。
+    # test_invocation_contract 另行逐字段核对它与真实解析器的对应关系。
+    schema = build_contract()["cli"]["commands"][command]["inputSchema"]
+    provided = set(schema["properties"]) - _CLI_NON_SCORING[command]
+    expected = knobs_for(ENTRY_CLI)
+    if command == "cleanup":
+        expected -= {"enable_plugins", "plugin_dir"}
+    missing = sorted(expected - provided)
+    unexpected = sorted(provided - expected)
+    assert not missing and not unexpected, (
+        f"{command} 缺少评分参数 {missing}，出现未声明参数 {unexpected}"
+    )
+
+
+@pytest.mark.parametrize("command", ["score", "cleanup"])
+def test_cli_exposes_exactly_cli_knobs(command: str) -> None:
+    _assert_cli_knobs(command)
+
+
+@pytest.mark.parametrize("command", ["score", "cleanup"])
+@pytest.mark.parametrize(
+    ("remove_weights", "add_extra"),
+    [
+        pytest.param(True, False, id="remove"),
+        pytest.param(False, True, id="add"),
+        pytest.param(True, True, id="replace"),
+    ],
+)
+def test_cli_rejects_registration_drift(
+    monkeypatch: pytest.MonkeyPatch, command: str, remove_weights: bool, add_extra: bool
+) -> None:
+    """在 argparse 注册时引入偏差，先用真实解析确认反例生效。"""
+    register = argparse.ArgumentParser.add_argument
+
+    def altered(
+        parser: argparse.ArgumentParser, *flags: str, **kwargs: Any
+    ) -> argparse.Action | None:
+        if "--weights" in flags and parser.prog.endswith(f" {command}"):
+            if add_extra:
+                # 未传时不出现在 Namespace 中，单查默认解析结果会漏检。
+                register(parser, "--extra-knob", action="store_true", default=argparse.SUPPRESS)
+            if remove_weights:
+                return None
+        return register(parser, *flags, **kwargs)
+
+    monkeypatch.setattr(argparse.ArgumentParser, "add_argument", altered)
+    argv = [command, "."]
+    if add_extra:
+        argv.append("--extra-knob")
+    fields = vars(CLIParser().parse_namespace(argv))
+    assert ("weights" not in fields) is remove_weights
+    assert ("extra_knob" in fields) is add_extra
+    with pytest.raises(AssertionError) as exc:
+        _assert_cli_knobs(command)
+    message = str(exc.value)
+    assert command in message
+    assert ("weights" in message) is remove_weights
+    assert ("extra_knob" in message) is add_extra
+
+
+@pytest.mark.parametrize("command", ["score", "cleanup"])
+def test_cli_weights_json(command: str) -> None:
+    config = CLIParser().parse([command, ".", "--weights", '{"sharpness":3,"exposure":1}'])
+    assert config.weights == {"sharpness": 0.75, "exposure": 0.25}
 
 
 def test_webui_exposes_exactly_webui_knobs() -> None:

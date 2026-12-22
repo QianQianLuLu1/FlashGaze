@@ -12,6 +12,7 @@ import logging
 import math
 import os
 import urllib.request
+from http.client import HTTPException
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -41,6 +42,7 @@ from flashgaze.utils.image_io import (
     load_image_color,
     load_image_grayscale,
 )
+from flashgaze.utils.optional import guard_import
 
 logger = logging.getLogger(__name__)
 
@@ -49,7 +51,8 @@ logger = logging.getLogger(__name__)
 _BRISQUE_API: Any | None = None
 _BRISQUE_MODEL_DIR: Traversable | None = None
 try:
-    from cv2.quality import QualityBRISQUE  # 基础 opencv 无此模块时经 overrides 忽略导入
+    with guard_import("cv2.quality"):
+        from cv2.quality import QualityBRISQUE  # 基础 opencv 无此模块时经 overrides 忽略导入
 
     _BRISQUE_API = QualityBRISQUE
     # 包内资源目录：用 importlib.resources.files() 按包的导入位置解析，
@@ -141,7 +144,7 @@ def _as_path(directory: Traversable | None) -> Path | None:
         return None
     try:
         return Path(str(directory))
-    except Exception:  # noqa: BLE001 — 模型文件定位失败降级为 None
+    except (OSError, TypeError, ValueError, RuntimeError):
         return None
 
 
@@ -219,7 +222,7 @@ def _download_model_pair(directory: Path | None) -> tuple[Path, Path] | None:
             _fetch_model_file(f"{_BRISQUE_BASE_URL}/{name}", dest, _BRISQUE_SHA256[name])
         except BrisqueIntegrityError:
             raise
-        except Exception:  # noqa: BLE001 — 模型加载失败降级为 None
+        except (OSError, HTTPException, ValueError):  # 传输中断或本地写入失败
             return None
     return _existing_model_pair(directory)
 
@@ -258,6 +261,38 @@ def _resolve_model_pair() -> tuple[Path, Path] | None:
     return pair
 
 
+def _brisque_from_memory(factory: Any, model: Path, ranges: Path) -> Any:
+    """让 Python 打开 Unicode 路径，OpenCV 只解析内存中的 YAML。"""
+
+    def storage(path: Path) -> cv2.FileStorage:
+        with path.open("rb") as stream:
+            payload = stream.read(_BRISQUE_MAX_BYTES + 1)
+        if len(payload) > _BRISQUE_MAX_BYTES:
+            raise ValueError("BRISQUE 模型文件过大")
+        return cv2.FileStorage(
+            payload.decode("utf-8"), cv2.FILE_STORAGE_READ | cv2.FILE_STORAGE_MEMORY
+        )
+
+    # OpenCV 5 的基础 wheel 不含 ml，只有提供 BRISQUE 的 contrib 版本才用到它。
+    ml = getattr(cv2, "ml", None)
+    if ml is None:
+        raise ImportError("BRISQUE 需要 cv2.ml")
+    svm = ml.SVM_create()
+    data = storage(model)
+    try:
+        svm.read(data.getFirstTopLevelNode())
+    finally:
+        data.release()
+    data = storage(ranges)
+    try:
+        limits = data.getNode("range").mat()
+    finally:
+        data.release()
+    if not svm.isTrained() or limits is None or limits.shape != (2, svm.getVarCount()):
+        raise ValueError("BRISQUE 模型或归一化参数无效")
+    return factory(svm, limits)
+
+
 def _load_brisque() -> Any | None:
     """构造 BRISQUE 评分对象；依赖或模型不可用时返回 None，并记下原因。
 
@@ -275,6 +310,10 @@ def _load_brisque() -> Any | None:
     # 表现成噪点分永远算不出来，且异常被 compute_noise 吞掉，极难定位。
     factory = getattr(_BRISQUE_API, "create", None) or _BRISQUE_API
     try:
+        # Windows 版 OpenCV 的 FileStorage 按本地代码页打开文件，安装目录含
+        # 中文时会误报模型损坏。使用同一个 create 的 SVM + Mat 重载。
+        if os.name == "nt" and not all(str(path).isascii() for path in pair):
+            return _brisque_from_memory(factory, *pair)
         return factory(str(pair[0]), str(pair[1]))
     except Exception:  # noqa: BLE001 — BRISQUE 初始化失败标记坏模型并降级
         _BRISQUE_FAILURE = _REASON_BAD_MODEL

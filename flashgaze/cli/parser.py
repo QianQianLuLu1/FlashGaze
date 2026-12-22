@@ -31,7 +31,7 @@ from flashgaze.defaults import (
 )
 from flashgaze.models.options import ScoringOptions
 from flashgaze.models.schemas import Config
-from flashgaze.utils.config import _parse_weights, build_config, load_config_file
+from flashgaze.utils.config import _parse_weights, build_config_with_sources, load_config_file
 from flashgaze.utils.logging import get_logger
 
 # 每个 argparse dest 都与 ScoringOptions 字段同名，故可泛型收集，
@@ -507,7 +507,7 @@ class CLIParser:
         # 统一调用 build_config 装配（CLI args 作为 overrides 覆盖 env/file/default）
         # 仅评分旋钮以外的字段用 getattr 兜底，cleanup 等子命令缺省字段回落默认。
         # exif/output_xlsx/no_exif_backup 的兜底同为 None（未传 = 不覆盖下层配置）。
-        config = build_config(
+        config, explicit = build_config_with_sources(
             directory=args.directory,
             file_cfg=file_cfg,
             **opts.to_config_kwargs(),
@@ -527,10 +527,12 @@ class CLIParser:
             xlsx_output_path=getattr(args, "xlsx_output_path", None),
             verbose=getattr(args, "verbose", False),
         )
+        # 导出目录总有默认值。显式给出同一个值也必须遵守输出开关及任务约束。
+        args._export_dir_explicit = "export_dir" in explicit
         if getattr(args, "task", None) is not None and (
             any(getattr(config, key) for key in _TASK_OUTPUT_FLAGS)
             or any(getattr(config, key) is not None for key in _TASK_OUTPUT_PATHS)
-            or config.export_dir != DEFAULT_EXPORT_DIR
+            or args._export_dir_explicit
             or not config.exif_backup
         ):
             self.parser.error("--task 不支持配置中的输出文件、导出或 EXIF 设置")

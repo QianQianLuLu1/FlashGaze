@@ -89,9 +89,7 @@
   就能在无人改一行代码时把 `typecheck` 打红。**诚实标注**：钉版消除的是「先怀疑版本」的
   归因成本，它拦不住本节两类平台盲区。
 - **契约测试**：`tests/test_coverage_gate_contract.py::test_static_analysis_tools_are_pinned_to_single_version`
-- **反方向未覆盖**：CI（ubuntu）不跑 `mypy --platform win32` 视角，Windows-only 的类型错误
-  仍只靠开发机默认 `python -m mypy` 发现。本轮未加该步骤，因为无法在 Windows 之外实测它会
-  带出多少既有报错——加进去等于用一次新的红灯换对称性，需单独排期。
+- **双向检查**　Ubuntu 的类型检查任务先跑默认 mypy，再跑 `python -m mypy --platform win32`。本地 `tools.verify` 还显式运行 `--platform linux`。仍需实际 Windows 测试来发现本地库的路径与管道问题。
 
 ## 3.9 测试桩的跨平台/跨版本原语选择
 
@@ -135,10 +133,10 @@ Neumaier 补偿求和，3.10/3.11 仍是朴素左折叠；叠加两次归一化�
 
 `face_recognition_models` 0.3.0 [导入 `pkg_resources`](https://github.com/ageitgey/face_recognition_models/blob/master/face_recognition_models/__init__.py)，[setuptools 82.0.0 已移除该模块](https://setuptools.pypa.io/en/latest/history.html#v82-0-0)。安装了模型包也可能导入失败。上游 `face_recognition` 会打印提示并调用 `quit()`，其行为取决于输入流。
 
-- **CLI**　`quit()` 可触发 `SystemExit(None)`，退出码为 0。仅捕获异常仍可能在 JSON 前留下提示，CI `40107357212` 就有四条解析失败。`portrait_engine` 捕获 `ImportError` 和 `SystemExit` 并重定向标准输出与错误流。`tests/test_portrait_import_guard.py` 用假包和独立哨兵验证探测确实发生且输出干净。
-- **MCP stdio**　`quit()` 可能先阻塞在关闭 stdin，尚未抛出 `SystemExit`，见 [fixes.md §4.16](fixes.md)。真实通道测试保留 90 秒时限。
+- **CLI**　`quit()` 会关闭 stdin 再抛 `SystemExit(None)`。`utils.optional.guard_import` 用可重入锁串行化探测，临时换用独立空输入并重定向输出，退出时还原原始流。导入期退出转为 `ImportError`，其他运行时错误交给调用方。`tests/test_portrait_import_guard.py` 验证提示未泄露、输入可继续读。
+- **MCP stdio**　另有 Windows 原生库加载与读取管道相互等待的风险。仅 `python -m flashgaze.mcp_server` 在 Windows 先加载两个可选引擎宿主，再启动 stdio。普通导入与 spawn 保留按需探测。真实通道测试仍有 90 秒时限。
 
-仅 CI 的两条 extras 工作流通过 [共享依赖清单](../../.github/requirements-extras.txt) 限制 `setuptools<82` 并预检真实导入。产品依赖和运行逻辑未变，非 CI 环境缺少 `pkg_resources` 时仍有上述风险。
+仅 CI 的两条 extras 工作流通过 [共享依赖清单](../../.github/requirements-extras.txt) 限制 `setuptools<82` 并预检真实导入。产品安装不强制该版本。非 CI 环境缺少 `pkg_resources` 时仍会缺失人像能力，导入守卫负责保持进程和输入流可用。
 
 导入成功后，[上游代码](https://github.com/ageitgey/face_recognition/blob/master/face_recognition/api.py) 会把 Pillow 的 `ImageFile.LOAD_TRUNCATED_IMAGES` 设为 `True`。[CI #49 的 Ubuntu](https://github.com/QianQianLuLu1/FlashGaze/actions/runs/49288188693/job/151653024040) 和 [macOS](https://github.com/QianQianLuLu1/FlashGaze/actions/runs/49288188693/job/151653024049) 都因此读入了原本预期报错的截断 BMP。验证关闭像素预算时，用真实的一亿像素文件头，在加载像素前截停。另用小图和测试局部的严格模式验证截断错误。
 
@@ -230,8 +228,8 @@ Neumaier 补偿求和，3.10/3.11 仍是朴素左折叠；叠加两次归一化�
   所以观测到的 rc=1 恰好排除这两类，唯一指向 per-test 错误。一次性 venv 单变量复核
   （同 venv、同插件版本，只换 pytest）：`9.2.0 + 5.3.0` → `ERROR AttributeError: 'Function'
   object has no attribute '_nodeid'`、rc=1；`9.1.1 + 5.3.0` → 1 passed、rc=0。
-- **为什么默认矩阵与开发机都看不见**：`tests/` 从不使用 `benchmark` fixture，基准只在
-  `benchmark.yml` 的 step 8 里跑。这条路径**只有 nightly 会天天走**，所以红灯有最长 24 小时的
+- **为什么默认矩阵与开发机都看不见**：当时 `tests/` 未使用 `benchmark` fixture，基准只在
+  旧版 `benchmark.yml` 的 step 8 里跑。这条路径**只有 nightly 会天天走**，所以红灯有最长 24 小时的
   发现延迟。**定向证据**：extras-health run 40598565970 同晚 22:56 装的正是 9.2.0、
   跑 `pytest tests/` 全绿——所以本条**不是**「9.2.0 有毒」，钉版只针对基准路径，
   文档与注释都不许把它写成通用判定。
@@ -240,10 +238,10 @@ Neumaier 补偿求和，3.10/3.11 仍是朴素左折叠；叠加两次归一化�
   两个 tag 的源码逐字比对、退出码语义、一次性 venv 复现。另有一处反信号须如实记账：
   失败那轮 step 4「Install dependencies」9s、绿的两轮 16s（装了新 wheel 本该更慢），
   在 runner 噪声范围内但方向相反——这正是「复现步骤不可省略」的理由，不是「结论不成立」的理由。
-- **修法与口径**：`pytest==9.1.1` + `pytest-benchmark==5.3.0`（后者同属测量引擎：`fullname`
-  是 `--benchmark-compare` ±15% 门禁与 gh-pages 趋势序列的 **join key**，插件换代改的是对比键本身，
-  失配是静默的、日志无痕；且实测开发机 5.2.3 / CI 5.3.0 已经不同源）。阈值、矩阵、超时预算
-  一条未动，也**没有**用 `continue-on-error` 或删基准腿来让红灯消失。
+- **修法与口径**　当时开发机和 CI 分别用了 5.2.3 和 5.3.0。修复时固定
+  `pytest==9.1.1` 和 `pytest-benchmark==5.3.0`。旧版 PR 门禁和 gh-pages 趋势都按
+  `fullname` 匹配。插件若改变用例名，`--benchmark-compare` 可能静默跳过失配项。
+  当时保留了阈值、矩阵、超时预算和基准任务的失败状态。现行校验见 §3.17。
 - **一般化**：
   1. 「钉死单版本」这条守卫**只查 `==` 是不够的**：dependabot 的 monthly pip 配了
      `ignore semver-major`，于是 `9.1.1 → 9.2.0` 会以 **minor** 的身份提 PR，而
@@ -339,3 +337,26 @@ Neumaier 补偿求和，3.10/3.11 仍是朴素左折叠；叠加两次归一化�
 - **格式**　单独校验 JSON 输出的排版和 CSV 原始 BOM、CRLF。分数、状态、退出码、签名、列顺序和单元格值继续严格比对。
 
 修改比对规则前先用 `tests/test_golden_compare.py` 证明会拦截变异。只改平台分隔符应通过，改文件名、非路径文本或计时字段类型应失败。完整入口见 [AGENTS.md §5](../../AGENTS.md)。
+
+## 3.17 旧版 Performance Alert 与现行 PR 门禁
+
+旧版 Benchmark 的 push 运行 `#81`（`d4e5ce8`）和 `#82`（`fc444f9`）都成功了。两次提交之间只改了测试和文档。机器人用最近一条不同提交的吞吐量作基线，越线后发提交评论，GitHub 随后通知作者。当前 115% 仅供趋势观察，已关闭趋势评论。详见[邮件复盘与复测步骤](../bench/README.md)。
+
+仅切换 editable 安装可能让 `python -m pytest` 仍从当前目录导入被测代码。PR 由 `tools/bench/run_pr.py` 在对应检出根目录分别启动 pytest，各进程用 `FLASHGAZE_BENCH_EXPECTED_ROOT` 核对来源。所有运行共用被测版本的基准和 pytest 配置。测试、导入、Git SHA 或任一份结果校验失败均阻断，六份 JSON 的 `fullname` 集合必须非空且一致。
+
+同机顺序固定为 AB、BA、AB。A 为 merge-base，B 为当前检出（可能是 PR 合并提交）。即使顺序交换，仍按 `B.mean / A.mean` 计算。同一用例至少两组严格超过 1.15，且 `flashgaze/` 的 Git 目录树有变化，才判性能回归。目录树相同仅标波动。单独跑 `check_pair.py` 只能复核一对数据。结果见 Job Summary 和保留 14 天的 PR 产物，同仓可写 PR 维护一条报告评论。
+
+
+## 3.18 Windows 的 BRISQUE 模型路径
+
+模型存在且可读时，Windows 版本的 OpenCV 仍可能无法按文件名打开含中文的路径。`_load_brisque` 在该分支用 Python 限长读取两份 YAML，再通过 `FileStorage` 的内存模式构造 SVM 和归一化矩阵。不要改变工作目录，也不要在用户目录复制模型。下载校验失败仍优先抛出 `BrisqueIntegrityError`。
+
+## 3.19 覆盖率统计范围
+
+`pytest-cov --cov=flashgaze` 覆盖 `[run] source`。可选依赖配置还需限定 `[report] include`，并检查覆盖率数据库确实包含五个目标文件。Codecov 的排除列表按 Python 文件路径生成。[治理规范](../extras-governance.md)记录逐模块、合计和严格模式的区别。
+
+## 3.20 审计退出码、报告接收与证明环境
+
+- `pip-audit` 2.x 提供 JSON 输出。发现漏洞和部分执行错误都可能返回 1。只有本次 JSON 可解析、有实际审计的依赖、发现数量与退出码一致时才生成 SARIF。文本审计独立保留 `pipefail`，上传条件按转换结果判断。
+- Windows 上 Codecov CLI 可能按 CP1252 读取整个配置，中文注释也会触发解码异常。`codecov.yml` 的手写区及受管区均用 ASCII。非阻塞上传的步骤状态只用于排查，最终按提交和报告名检查服务端记录。
+- 仅有 `dist/` 的任务缺少 `setup-python` 缓存所需的依赖清单。保留[证明任务的独立环境](release.md)，勿为缓存引入额外检出。

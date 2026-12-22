@@ -1,4 +1,4 @@
-"""文档一致性守门：AGENTS.md 完整性及 SKILL.md / README.md 的 LiteLLM 口径。
+"""文档一致性守门，覆盖 AGENTS.md、生成内容、插件目录及 LiteLLM 说明。
 
 真源：flashgaze/core/vlm_client.py 的 `_post_with_retry` —— 所有 provider
 （qwen/openai/anthropic/ollama）默认走内置 pin-IP 直连层，litellm 仅为
@@ -10,9 +10,8 @@ from pathlib import Path
 
 import pytest
 
+from tests import REPO_ROOT
 from tools import check_agents_md
-
-REPO_ROOT = Path(__file__).resolve().parents[1]
 
 # 已废弃的「LiteLLM 统一接入 / 非 qwen 需装 litellm」旧口径与已移除的错误码。
 # 清单为带上下文的精确短语，避免误伤合法的 opt-in 后端表述（如「可选 LiteLLM 后端」）。
@@ -107,3 +106,130 @@ def test_docs_document_pinned_direct_connect_default(doc_name: str) -> None:
             f"{doc_name} 缺少「默认 pin-IP 直连」口径的关键描述：{needle!r}。"
             f"请对照 flashgaze/core/vlm_client.py 的 _post_with_retry / _post_pinned_requests。"
         )
+
+
+def test_reference_is_current_and_skill_is_self_contained() -> None:
+    from flashgaze.cli.contract import build_contract
+    from tools import sync_docs
+
+    assert sync_docs.sync(REPO_ROOT, write=False) == []
+    skill = _read_doc("SKILL.md")
+    contract = build_contract()
+    assert all(f"`{name}`" in skill for name in contract["environment"])
+    for command in contract["cli"]["commands"].values():
+        for spec in command["inputSchema"]["properties"].values():
+            for flag in spec["x-flags"]:
+                assert flag in skill
+    assert 'pip install -e ".[mcp]"' in skill
+    assert "默认关闭" in skill and "FLASHGAZE_USER_PLUGINS=1" in skill
+    readme = _read_doc("README.md")
+    for claim in (
+        "自动发现内置与用户插件目录",
+        "把 CLI 的全部参数映射",
+        "mirrors every CLI parameter",
+    ):
+        assert claim not in readme
+
+
+@pytest.mark.parametrize(
+    ("heading", "default_off", "independent"),
+    [
+        ("Key Features", "off by default", None),
+        ("Optional Features", "off by default", "independently"),
+        ("核心特性", "默认关闭", None),
+        ("可选功能", "默认关闭", "不依赖"),
+    ],
+    ids=["features-en", "options-en", "features-zh", "options-zh"],
+)
+def test_readme_plugin_opt_in(heading: str, default_off: str, independent: str | None) -> None:
+    """逐节检查手写正文，其他语言或生成表格中的正确说明不能抵消错误。"""
+    _, found, rest = _read_doc("README.md").partition(f"\n## {heading}\n")
+    assert found, heading
+    lines = [line for line in rest.split("\n## ", 1)[0].splitlines() if not line.startswith("|")]
+    mentions = [line for line in lines if "~/.flashgaze/plugins" in line]
+    assert mentions, heading
+    for line in mentions:
+        assert default_off in line and "FLASHGAZE_USER_PLUGINS=1" in line, line
+    assert any("--enable-plugins" in line for line in lines)
+    assert any("--plugin-dir" in line for line in lines)
+    if independent:
+        assert any("--plugin-dir" in line and independent in line for line in lines)
+        commands = [line for line in lines if "flashgaze score " in line]
+        for option in ("FLASHGAZE_USER_PLUGINS=1", "--plugin-dir"):
+            assert any(option in cmd and "--enable-plugins" in cmd for cmd in commands), option
+
+
+@pytest.mark.parametrize(
+    ("name", "before", "after"),
+    [
+        ("SKILL.md", "| 8 |", "| 999 |"),
+        ("SKILL.md", "`--enable-color`", "`--wrong-color`"),
+        ("SKILL.md", 'pip install -e ".[mcp]"', 'pip install -e ".[unknown]"'),
+        ("README.md", 'pip install -e ".[gui]"\nflashgaze-webui', "wrong_gui_install"),
+        ("README.md", ".[gui,xlsx]", ".[gui,missing]"),
+        ("README.md", "-e . -r requirements-dev.txt\npython -m pytest benchmarks/", "wrong_bench"),
+        ("README.md", "`FLASHGAZE_WORKERS`", "`FLASHGAZE_THREADS`"),
+        ("README.md", "`--task-budget SECONDS`", "`--bad-budget`"),
+        ("README.md", "| `7` |", "| `88` |"),
+        ("使用指南.md", "pip install -e .", "pip install -e wrong"),
+        ("AGENTS.md", ".[mcp,gui,exif,heic,xlsx]", ".[mcp]"),
+    ],
+)
+def test_document_drift_is_rejected_and_repair_is_idempotent(
+    tmp_path: Path, name: str, before: str, after: str
+) -> None:
+    from tools import sync_docs
+
+    for filename in sync_docs.OUTPUTS:
+        path = tmp_path / filename
+        path.parent.mkdir(exist_ok=True, parents=True)
+        path.write_text(_read_doc(filename), encoding="utf-8")
+    broken = tmp_path / name
+    original = _read_doc(name)
+    assert before in original
+    broken.write_text(original.replace(before, after), encoding="utf-8")
+    assert sync_docs.sync(tmp_path, write=False) == [name]
+    assert after in broken.read_text(encoding="utf-8")
+    assert sync_docs.sync(tmp_path, write=True) == [name]
+    assert sync_docs.sync(tmp_path, write=False) == []
+
+
+def test_marker_loss_prevents_rewriting_surrounding_prose() -> None:
+    from tools.managed_text import replace_block
+
+    for doc in (
+        "user notes",
+        "<!-- BEGIN x -->",
+        "<!-- END x --><!-- BEGIN x -->",
+        "<!-- BEGIN x --><!-- BEGIN x --><!-- END x -->",
+    ):
+        with pytest.raises(ValueError, match="markers"):
+            replace_block(doc, "x", "generated")
+
+
+@pytest.mark.parametrize(
+    ("filename", "reference"),
+    [
+        ("AGENTS.md", "README.md#cli-选项"),
+        ("使用指南.md", "README.md#可选功能"),
+        ("docs/agent-context/architecture.md", "../../README.md#cli-选项"),
+        ("docs/agent-context/release.md", "../../README.md#发布流程"),
+    ],
+)
+def test_documentation_points_to_live_reference(filename: str, reference: str) -> None:
+    assert f"]({reference})" in _read_doc(filename)
+    target, anchor = reference.split("#")
+    readme = REPO_ROOT / filename
+    headings = (readme.parent / target).read_text(encoding="utf-8").splitlines()
+    assert anchor in {
+        line.removeprefix("## ").lower().replace(" ", "-")
+        for line in headings
+        if line.startswith("## ")
+    }
+
+
+def test_portrait_import_documentation_describes_current_fallback() -> None:
+    for filename in ("README.md", "docs/extras-governance.md"):
+        text = _read_doc(filename)
+        assert "缺少 `pkg_resources` 可能阻塞" not in text
+        assert "人像评分不可用" in text

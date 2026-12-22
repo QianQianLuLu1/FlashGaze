@@ -24,7 +24,9 @@ from xml.etree import ElementTree as ET
 
 import pytest
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+from tests import REPO_ROOT
+from tests.factories import write_json
+
 SCRIPT = REPO_ROOT / "tools" / "extras_health.py"
 
 # CI 实测的（覆盖行数, 总行数），键为 coverage.xml 里相对包根的 filename。
@@ -121,6 +123,7 @@ def test_ci_real_numbers_no_longer_bail_out_critical(tmp_path: Path) -> None:
     proc, decision, snapshot = _run(tmp_path, _write_coverage(tmp_path, CI_REAL))
 
     assert decision["decision"] == "ok", decision
+    assert decision["assignees"] == []
     assert decision["criticals"] == [] and decision["warnings"] == [], decision
     assert decision["actions"]["write_lock"] is False, "判定 ok 却仍要写锁：会把锁真的推进 main"
     assert decision["actions"]["create_issue"] is False, decision
@@ -140,6 +143,7 @@ def test_judged_module_below_crit_line_is_critical(tmp_path: Path) -> None:
     proc, decision, _ = _run(tmp_path, coverage)
 
     assert decision["decision"] == "critical", decision
+    assert decision["assignees"] == ["QianQianLuLu1"]
     assert [c["module"] for c in decision["criticals"]] == ["flashgaze.mcp_server"], decision
     assert decision["actions"]["write_lock"] is True, decision
     assert proc.returncode == 2, f"critical 的对外契约是退出码 2：实际 {proc.returncode}"
@@ -235,6 +239,7 @@ def test_history_drop_triggers_r2_inside_judged_set_only(tmp_path: Path) -> None
 def test_persistent_failure_escalates_and_two_clean_runs_recover(tmp_path: Path) -> None:
     results = [_night(tmp_path, failure="one") for _ in range(5)]
     assert [r["decision"] for r in results] == ["ok", "ok", "warning", "warning", "critical"]
+    assert results[2]["assignees"] == ["QianQianLuLu1"]
     assert results[2]["warnings"][0]["rule"] == "R3"
     assert results[2]["warnings"][0]["nodeid"] == "tests.mod::one"
     assert results[4]["criticals"][0]["rule"] == "R4"
@@ -243,6 +248,7 @@ def test_persistent_failure_escalates_and_two_clean_runs_recover(tmp_path: Path)
     # 观测项 portrait 仍为 47.62%，不能阻止 R5。
     recovered = _night(tmp_path)
     assert recovered["decision"] == "recovered"
+    assert recovered["assignees"] == []
     assert recovered["actions"]["clear_lock"] and recovered["actions"]["close_issue"]
 
 
@@ -303,7 +309,7 @@ def test_legacy_history_alone_is_not_proof_of_recovery(tmp_path: Path) -> None:
     history = tmp_path / "health_out/history.json"
     history.parent.mkdir()
     legacy = {"modules": dict.fromkeys(MODULE_NAMES, 90), "failures": []}
-    history.write_text(json.dumps([legacy] * 2), encoding="utf-8")
+    write_json(history, [legacy] * 2)
     assert not _night(tmp_path)["actions"]["clear_lock"]
     assert _night(tmp_path)["actions"]["clear_lock"]
 
@@ -339,7 +345,7 @@ def test_older_run_id_cannot_be_appended(tmp_path: Path) -> None:
     history = tmp_path / "health_out/history.json"
     snapshots = json.loads(history.read_text(encoding="utf-8"))
     snapshots[0]["run_id"] = "10"
-    history.write_text(json.dumps(snapshots), encoding="utf-8")
+    write_json(history, snapshots)
     before = history.read_bytes()
     proc = _invoke(
         tmp_path, _write_coverage(tmp_path, CI_REAL), "--history", str(history), "--run-id", "9"
@@ -354,7 +360,7 @@ def test_corrupted_streak_cannot_trigger_a_lock(tmp_path: Path) -> None:
     history = tmp_path / "health_out/history.json"
     snapshots = json.loads(history.read_text(encoding="utf-8"))
     snapshots[-1]["active_alerts"][0]["streak"] = 3
-    history.write_text(json.dumps(snapshots), encoding="utf-8")
+    write_json(history, snapshots)
     before = history.read_bytes()
     result = _invoke(tmp_path, _write_coverage(tmp_path, CI_REAL), "--history", str(history))
     assert result.returncode == 1 and "history" in result.stderr
@@ -397,3 +403,52 @@ def test_missing_or_damaged_coverage_degrades_without_red(tmp_path: Path) -> Non
     )
     _, decision3, _ = _run(tmp_path, broken)
     assert not decision3["valid"] and not decision3["actions"]["clear_lock"]
+
+
+def test_owner_overrides_apply_to_affected_modules_only(tmp_path: Path) -> None:
+    config = tmp_path / "config.json"
+    owners = {
+        "flashgaze.mcp_server": "Mcp-Team",
+        "flashgaze.webui.app": "mcp-team",
+        "flashgaze.core.deduplicator": "unused",
+    }
+    write_json(config, {"module_owners": owners})
+    stats = _stats_with("mcp_server.py", 4, 10)
+    stats["webui/app.py"] = (5, 10)
+    _, decision, snapshot = _run(
+        tmp_path, _write_coverage(tmp_path, stats), "--config", str(config)
+    )
+    assert decision["assignees"] == ["Mcp-Team"]
+    assert "assignees" not in snapshot
+    stats["core/xlsx_exporter.py"] = (5, 10)
+    _, decision, _ = _run(tmp_path, _write_coverage(tmp_path, stats), "--config", str(config))
+    assert decision["assignees"] == ["Mcp-Team", "QianQianLuLu1"]
+
+
+@pytest.mark.parametrize("bad", ["team/name", "", 7, None])
+def test_bad_owner_uses_default_and_preserves_critical(tmp_path: Path, bad: object) -> None:
+    config = tmp_path / "owners.json"
+    write_json(config, {"module_owners": {"flashgaze.mcp_server": bad}})
+    coverage = _write_coverage(tmp_path, _stats_with("mcp_server.py", 4, 10))
+    proc, decision, _ = _run(tmp_path, coverage, "--config", str(config))
+    assert proc.returncode == 2 and "module_owners" in proc.stderr
+    assert decision["assignees"] == ["QianQianLuLu1"]
+
+
+@pytest.mark.parametrize("config_data", [None, "invalid", [], {"crit_line": "50"}, {"n_drop": 1}])
+def test_malformed_health_config_keeps_default_alert(tmp_path: Path, config_data: object) -> None:
+    config = tmp_path / "health.json"
+    write_json(config, config_data)
+    coverage = _write_coverage(tmp_path, _stats_with("mcp_server.py", 4, 10))
+    proc, decision, _ = _run(tmp_path, coverage, "--config", str(config))
+    assert proc.returncode == 2 and "--config" in proc.stderr
+    assert decision["assignees"] == ["QianQianLuLu1"]
+    assert decision["actions"]["write_lock"] is True
+
+
+def test_health_owner_and_threshold_overrides_work_together(tmp_path: Path) -> None:
+    config = tmp_path / "health.json"
+    write_json(config, {"module_owners": {"flashgaze.mcp_server": "Mcp-Team"}, "crit_line": 55})
+    coverage = _write_coverage(tmp_path, _stats_with("mcp_server.py", 52, 100))
+    proc, decision, _ = _run(tmp_path, coverage, "--config", str(config))
+    assert proc.returncode == 2 and decision["assignees"] == ["Mcp-Team"]

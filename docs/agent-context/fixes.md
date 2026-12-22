@@ -346,9 +346,8 @@
 - **已知残余缺口（如实标注，不在本次处理）**：
   1. **Codecov 从未收到任何数据**：每条腿都报
      `Upload queued for processing failed: {"message":"Token required - not valid tokenless upload"}`，
-     即 `secrets.CODECOV_TOKEN` 缺失或失效；`fail_ci_if_error: false` 使其恒绿。§4.8/`e837d50`
-     修的 flag 名对齐因此仍无实际收益——`extras-ubuntu`/`extras-macos` 的
-     carryforward/informational 继续落空。属仓库 secret 配置项，需人工处理，**不改代码绕过**。
+     当时未能确认上传身份生效，原因可能是凭据或事件限制。§4.8/`e837d50` 修复了 flag 名，
+     该次运行仍未向 `extras-ubuntu` 和 `extras-macos` 提供数据。后续 OIDC 方案见 §4.20。
   2. extras 腿仍无逐腿 job summary（只有 junit 产物），且 **job 被 timeout 杀掉时 junit
      不会写出**，超时类问题仍需原始日志。
   3. macOS extras 的真实性能杠杆在 `test_hybrid_scorer` 的 spawn 池成本（单条 145.6s），
@@ -416,7 +415,10 @@
     spawn worker 多付一遍 import」。
   - `coverage-extras-macos-latest-py3.12` 与 `junit-extras-macos-latest-py3.12` **首次真实生成**
     （产物 26 → 28 条，三轮皆然），macOS 侧可选模块覆盖率自此可比、可取证。
-  - `benchmark` job（同 SHA）三轮均 **success**：±15% 均值回归门禁未被本次改动触发。
+  - 对应的 Benchmark [#9](https://github.com/QianQianLuLu1/FlashGaze/actions/runs/40183752114)、
+    [#10](https://github.com/QianQianLuLu1/FlashGaze/actions/runs/40186485845) 和
+    [#11](https://github.com/QianQianLuLu1/FlashGaze/actions/runs/40189037757) 都是成功的 push 运行。
+    这三次均未执行 PR 同机门禁，其中后两次仍产生了趋势告警评论。判读方法见[基准指南](../bench/README.md)。
   - **别拿单样本当结论（本条自己栽了两次，记作教训）**：第一版只看 macOS 一轮 380s 就写
     「变成 ~377s 完成」，第三轮实测 505s、同一轮 install 也从 252s 跳到 349s——同一条腿跨运行
     波动约 ±35%。可信的表述只有两种形态：**完成性与上界**（「三轮全部完成，最差 882s =
@@ -465,7 +467,7 @@
 - **修（阈值 / 矩阵 / 超时预算一条未动，也没有删腿或 `continue-on-error`）**：
   `requirements-dev.txt` 钉 `pytest==9.1.1` 与 `pytest-benchmark==5.3.0`，各带「因果链 + 时间
   证据 + 同 sha 对照 + 上游凭证 + 范围限定 + 禁止区间式 + 解除条件」六段注释。后者一并钉的理由
-  与 `coverage[toml]` 同族：`fullname` 是 `--benchmark-compare` ±15% 门禁与 gh-pages 趋势序列的
+  与 `coverage[toml]` 同族：`fullname` 是当时 PR 的 `--benchmark-compare` 与 gh-pages 趋势序列的
   **join key**，插件换代失配是静默的、日志无痕（`benchmark-head.json` 顶层就带插件
   `__version__`）；且实测开发机 5.2.3 / CI 5.3.0 已经不同源。
 - **新增契约守卫 1 条（`test_coverage_gate_contract.py` 18 → 19 条）**：
@@ -702,8 +704,24 @@
 
 `tests/test_health_history.py` 使用临时 Git 远端，`.github/scripts/extras-health.test.cjs` 执行实际写锁脚本并模拟 Issue 接口。两者都可在本地复验。
 
+
+## 4.18 导出、计时、可选依赖与工程守卫
+
+- 配置文件单独设置 `export_dir` 曾使预检和评分都成功，但没有导出副本。`build_config_with_sources` 保留显式键。CLI 与预检在扫描前拒绝无效组合，配置值等于内置目录也会检查。
+- 原 CLI 将扫描和 EXIF 计入 `summary.elapsed_ms`。三入口的目录评分现共用 `score_prepared`。模拟时钟将扫描、构造、评分和写回分开验证。
+- 在 Windows 的完整依赖环境，MCP 首次评分曾连续两次触发 90 秒超时，堆栈停在 `imagededup` 引入的 SciPy 本地库。实际启动时提前加载宿主，`tests/test_worker_import_budget.py` 另验证普通导入不加载它们。`quit()` 关闭真实 stdin 的问题另由可选依赖守卫处理。
+- 同一份 BRISQUE 模型在纯英文目录可读、在含中文的安装路径下会出现 `noise=null`。Windows 非 ASCII 路径改用内存解析，覆盖模型文件和 100 张图单进程与多进程同分。
+- `python -m tools.coverage_policy --check` 与 `python -m tools.sync_docs --check` 核对派生文件。CI 安装测试离线重放 Bash 步骤。手动运行和周报不追加夜间历史，新增指派只追加专用告警缺少的登录名。
+
 ## 4.19 WebUI 零权重与 MCP 降采样配置继承
 
 - WebUI 根据复选框决定是否提交构图、噪点和色彩的权重。已启用维度的零值须保留，否则配置层会给缺失的键自动分配权重。有效滑块全零时省略整组权重。用 `tests/test_webui_components.py` 核对固定算例的 80 分，用 `tests/e2e/test_webui_e2e.py` 对比浏览器下载和 CLI 报告中的分数、顺序及入选标志。
 - 四个批量工具保留 `no_downscale: bool = False`。FastMCP 校验时会补默认值，预检和执行都通过对应入参模型的 `model_fields_set` 识别调用方是否传值。Python 直接调用在补默认值前绑定位置参数和关键字参数。省略时继承配置文件，未配置时允许降采样。客户端主动发送的 `false` 总是覆盖文件值。
 - 升级 MCP SDK 时，运行 `tests/test_mcp_server.py` 的五工具配置矩阵及 `tests/test_mcp_stdio.py`。真实会话用 4K 图和长边 2048 像素的边界图对照，另检查工具发现、契约资源和预评分复用。
+
+## 4.20 审计与覆盖率报告、发布演练和精简环境检查
+
+- [Security 运行记录](https://github.com/QianQianLuLu1/FlashGaze/actions/runs/50684661746/job/156397868539) 中 pip-audit 2.10.1 拒绝 `--format=sarif`。现在先输出 JSON，再运行 `python -m tools.ci.audit_sarif <报告目录> --exit-code <审计退出码>`。直接依赖标在声明行，其他已安装的包标在依赖清单开头。用 `tests/test_audit_sarif.py` 核对输入边界，用 `tests/test_coverage_gate_contract.py` 重放审计命令和检查权限条件。
+- [CI #52 的 Ubuntu 任务](https://github.com/QianQianLuLu1/FlashGaze/actions/runs/50808071893/job/156798821780) 已上传 CI 产物，Codecov 仍拒绝匿名请求。[Windows 任务](https://github.com/QianQianLuLu1/FlashGaze/actions/runs/50808071893/job/156798821837) 在配置第 12 字节遇到 CP1252 解码错误。改用 ASCII 配置与独立的 OIDC 上传矩阵。核验步骤见[治理规范 §3](../extras-governance.md)。
+- [类型检查任务](https://github.com/QianQianLuLu1/FlashGaze/actions/runs/50808071893/job/156798821459) 未装 Playwright，下载文件名的类型为 `Any`。先转为 `str` 再与临时目录拼接，确保下载辅助函数返回 `Path`。在只装基础包与开发工具的环境里复验 mypy，再在浏览器环境验证下载。
+- `attest` 保持无源码检出，移除 pip 缓存。构建和 SBOM 的本地验证与[手动签名演练](release.md)分开记录。

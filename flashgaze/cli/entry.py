@@ -18,7 +18,6 @@ import io
 import logging
 import os
 import sys
-import time
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -40,7 +39,7 @@ try:
     from flashgaze.core.cleanup import CleanupError, restore_from_manifest, run_cleanup
     from flashgaze.core.cv_engine import BrisqueIntegrityError
     from flashgaze.core.factory import make_scorer
-    from flashgaze.core.pipeline import prepare
+    from flashgaze.core.pipeline import prepare, score_prepared
     from flashgaze.core.vlm_client import sampling_params_for_config
 except ImportError as exc:
     _IMPORT_ERROR = exc.name or "unknown"
@@ -48,6 +47,7 @@ except ImportError as exc:
 if TYPE_CHECKING:
     # 仅类型检查期导入：piexif 属可选依赖，exif_writer 运行时须 lazy import（见 _cmd_score）
     from flashgaze.core.exif_writer import ExifWriteResult
+    from flashgaze.core.hybrid_scorer import HybridScorer
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -81,8 +81,6 @@ def main(argv: list[str] | None = None) -> int:
         # 配置装配的范围校验（--top/--threshold）与 LOW-1 输出路径前置校验
         # （score 全部落盘点 / cleanup 报告路径）都可能 sys.exit(2)，此处统一收敛
         return ExitCode.PARAM_ERROR if e.code else ExitCode.SUCCESS
-    # 无 noqa: BLE001——本处理器逐句为「记录异常后返回退出码」，ruff 的盲捕获
-    # 规则对此形态豁免（改成分支结构后会重新触发，届时须补回 noqa）。
     except Exception as e:  # 最后防线：杜绝裸 traceback（H-8）
         # H-8：子命令未自行收敛的异常此前穿透 main() 直达解释器，进程以 traceback
         # 终结并返回 Python 默认的 1，与 PARAM_ERROR 数值重叠导致 Agent/CI 误判。
@@ -192,10 +190,9 @@ def _check_command(
             if ns.task is None:
                 return check_environment(deferred=deferred)
 
-    try:
-        config = clp._config_from_ns(ns, read_stdin=False)
-    except Exception:  # noqa: BLE001 — 与真实命令的配置装配错误映射一致
-        return failure(ExitCode.CONFIG_ERROR, "配置装配失败", "invalid_config")
+    config = _command_config(clp, ns, preflight=True)
+    if isinstance(config, dict):
+        return config
     if ns.api_key_file == "-":
         deferred.append("api_key_stdin")
     if ns.command == "cleanup":
@@ -305,17 +302,13 @@ def _score_guard(
             ExitCode.PARAM_ERROR,
             "--xlsx-output 需搭配 --xlsx（仅提供路径不会启用 .xlsx 输出）；已中止，未进行评分",
         )
-    # M-07：--move / --export-dir 单独给出（未开 --export）时导出分支根本不进入，
-    # 两参数静默无效、exit 0——按「已移动」做的后续清理会误删源文件。判定源与
-    # 导出 gate（if config.export:）同源：move 看 effective Config（配置文件来源
-    # 同样覆盖）；export_dir 的有效值恒被默认填充，显式提供与否只能看原始
-    # 命名空间（配置文件来源的 export_dir 不在本校验范围，属已知缺口）。
+    # M-07：导出开关取最终值，目录检查保留命令行和两层配置文件的显式来源。
     if config.move and not config.export:
         return failure(
             ExitCode.PARAM_ERROR,
             "--move 需搭配 --export（单独提供不会启用导出，源文件不会被移动）；已中止，未进行评分",
         )
-    if getattr(ns, "export_dir", None) is not None and not config.export:
+    if ns._export_dir_explicit and not config.export:
         return failure(
             ExitCode.PARAM_ERROR,
             "--export-dir 需搭配 --export（仅提供目录不会启用导出）；已中止，未进行评分",
@@ -338,27 +331,32 @@ def _score_guard(
     return None
 
 
+def _command_config(
+    clp: CLIParser, ns: argparse.Namespace, *, preflight: bool = False
+) -> Config | dict[str, Any]:
+    """预检不读 stdin，不回显敏感参数。参数检查的 SystemExit 交给入口处理。"""
+    try:
+        if preflight:
+            return clp._config_from_ns(ns, read_stdin=False)
+        return clp._config_from_ns(ns)
+    except Exception as exc:  # noqa: BLE001 — 配置装配的所有非参数异常映射为 CONFIG_ERROR
+        message = "配置装配失败" if preflight else f"配置装配失败: {exc}"
+        return failure(ExitCode.CONFIG_ERROR, message, "invalid_config")
+
+
 def _cmd_score(clp: CLIParser, ns: argparse.Namespace, logger: logging.Logger) -> int:
     """目录评分。查询已保存的任务时不装配评分配置或读取密钥。"""
     if ns.task_status is not None or ns.task_result is not None:
         return _cmd_task(ns, logger)
-    try:
-        config = clp._config_from_ns(ns)
-    except Exception as e:  # noqa: BLE001 — 入口兜底：非 SystemExit 异常统一收敛为 CONFIG_ERROR（FIX #12-2）
-        # FIX(#12-2): 配置装配（build_config 及范围校验外的逻辑）若抛非 SystemExit
-        # 异常，原会冒泡为裸 traceback + exit 1；统一收敛为 CONFIG_ERROR 并保留日志。
-        # （参数错误经 sys.exit(2) 抛 SystemExit，由 main 的 except SystemExit 映射为
-        #  PARAM_ERROR，不在此捕获，避免重复处理。）
-        logger.error("配置装配失败: %s", e)
-        return ExitCode.CONFIG_ERROR
+    config = _command_config(clp, ns)
+    if isinstance(config, dict):
+        return _reject(config, logger)
     if ns.task is not None:
         return _cmd_task(ns, logger, config)
     if error := _score_guard(ns, config, logger):
         return _reject(error, logger)
 
     _cleanup_output_tmp(config, logger)
-
-    start = time.time()
 
     # 一次性遍历目录图片列表（缓存复用，避免 entry 预检查 + score_batch 双重遍历）
     # C-01：与 cleanup 对齐，扫描时排除导出副本目录与 EXIF 备份目录，避免重复运行
@@ -385,10 +383,17 @@ def _cmd_score(clp: CLIParser, ns: argparse.Namespace, logger: logging.Logger) -
     # 保证 finally 的 close() 在任何失败路径都可达（close 幂等）。
     reporter = make_progress_reporter(verbose=bool(getattr(ns, "verbose", False)))
     constructing = True
-    try:
-        scorer = make_scorer(config)
+
+    def construct(cfg: Config) -> HybridScorer:
+        nonlocal constructing
+        scorer = make_scorer(cfg)
         constructing = False
-        scored = scorer.score_paths(images, progress_callback=reporter.update)
+        return scorer
+
+    try:
+        scored, elapsed_ms, phase1_stats = score_prepared(
+            batch, progress_callback=reporter.update, scorer_factory=construct
+        )
     except BrisqueIntegrityError as e:
         # 供应链信号（模型哈希不符）必须响亮失败，日志语义与 _cmd_cleanup 逐字一致
         # （M-05）。必须排在 Exception 之前：它是 RuntimeError 子类，后置会被通用
@@ -441,8 +446,6 @@ def _cmd_score(clp: CLIParser, ns: argparse.Namespace, logger: logging.Logger) -
         except ImportError:
             logger.error('piexif 未安装，请运行 pip install -e ".[exif]"')
             return ExitCode.CONFIG_ERROR
-
-    elapsed_ms = int((time.time() - start) * 1000)
 
     # 导出与清单
     exporter = Exporter(config)
@@ -503,7 +506,7 @@ def _cmd_score(clp: CLIParser, ns: argparse.Namespace, logger: logging.Logger) -
                 config,
                 exif_results=exif_results,
                 export=export_outcome,
-                phase1_stats=scorer.phase1_stats,
+                phase1_stats=phase1_stats,
                 vlm_sampling=sampling_params_for_config(config),
             )
         except OSError as e:
@@ -617,12 +620,9 @@ def _cleanup_guard(
 
 def _cmd_cleanup(clp: CLIParser, ns: argparse.Namespace, logger: logging.Logger) -> int:
     """工作空间清理：评分后原地删除低分图（默认 dry_run）。"""
-    try:
-        config = clp._config_from_ns(ns)
-    except Exception as e:  # noqa: BLE001 — 入口兜底：配置装配异常统一收敛为 CONFIG_ERROR（FIX #12-2）
-        # FIX(#12-2): 同 _cmd_score，配置装配异常统一收敛为 CONFIG_ERROR。
-        logger.error("配置装配失败: %s", e)
-        return ExitCode.CONFIG_ERROR
+    config = _command_config(clp, ns)
+    if isinstance(config, dict):
+        return _reject(config, logger)
     if error := _cleanup_guard(ns, config, logger):
         return _reject(
             error, logger, output_json=ns.output_json and error["code"] == ExitCode.CONFIG_ERROR

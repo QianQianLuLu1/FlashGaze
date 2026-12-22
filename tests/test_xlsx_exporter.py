@@ -22,7 +22,7 @@ from flashgaze.core.xlsx_exporter import (
     XlsxExporter,
 )
 from flashgaze.models.schemas import MANIFEST_COLUMNS, ImageScore
-from tests.factories import make_score
+from tests.factories import enhanced_score, make_score
 
 pytest.importorskip("openpyxl")
 
@@ -148,23 +148,7 @@ def test_xlsx_row_matches_to_row(tmp_path: Path) -> None:
     from flashgaze.models.schemas import ImageScore
 
     scored = [
-        ImageScore(
-            file="a.jpg",
-            path="/a.jpg",
-            sharpness=80.0,
-            exposure=70.0,
-            composition=None,
-            vlm_adjustment=0.0,
-            score=92.0,
-            selected=True,
-            vlm_reason="清晰",
-            vlm_provider="qwen",
-            noise=60.0,
-            color=50.0,
-            face_count=1,
-            face_sharpness=85.0,
-            portrait_bonus=2.0,
-        ),
+        enhanced_score("/a.jpg"),
         ImageScore(
             file="b.jpg",
             path="/b.jpg",

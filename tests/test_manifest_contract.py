@@ -12,7 +12,7 @@ from typing import Any
 
 from flashgaze.core.exporter import Exporter
 from flashgaze.models.schemas import MANIFEST_COLUMNS, Config, ImageScore
-from tests.factories import make_score
+from tests.factories import enhanced_score, make_score
 
 
 def _score(**kw: Any) -> ImageScore:
@@ -34,16 +34,7 @@ def _score(**kw: Any) -> ImageScore:
 
 def _sample() -> list[ImageScore]:
     return [
-        _score(
-            selected=True,
-            vlm_reason="清晰",
-            vlm_provider="qwen",
-            noise=60.0,
-            color=50.0,
-            face_count=1,
-            face_sharpness=85.0,
-            portrait_bonus=2.0,
-        ),
+        enhanced_score("/a/a.jpg"),
         _score(selected=False, error="corrupt"),
     ]
 

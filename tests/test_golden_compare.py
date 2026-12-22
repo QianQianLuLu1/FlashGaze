@@ -197,3 +197,45 @@ def test_incomplete_inputs_are_never_regenerated(
     with pytest.raises(ValueError, match="输入清单不符"):
         golden.fixture_digest()
     assert not list(tmp_path.iterdir())
+
+
+def test_extended_mcp_snapshot_validates_raw_values(tmp_path: Path) -> None:
+    name = "mcp_tool_states.json"
+    root = tmp_path.as_posix()
+    fp = pending_fingerprint([tmp_path / "gray.jpg"])
+
+    def reports() -> dict[str, Any]:
+        data: dict[str, Any] = json.loads(
+            (golden.GOLDEN_DIR / name)
+            .read_text(encoding="utf-8")
+            .replace("<FP>", fp)
+            .replace("<WS>", root)
+        )
+        for tool in ("score_images", "score_uploaded_images"):
+            data[f"{tool}.success"]["summary"]["elapsed_ms"] = 17
+        for status in ("success", "partial", "blocked"):
+            data[f"cleanup_workspace_images.{status}"]["summary"]["fingerprint"] = fp
+        return data
+
+    golden.compare_golden(name, reports(), root)
+    for case, field, value in [
+        ("score_uploaded_images.success", "elapsed_ms", True),
+        ("cleanup_workspace_images.success", "fingerprint", pending_fingerprint([])),
+        ("cleanup_workspace_images.partial", "elapsed_ms", 2),
+        ("restore_workspace_images.success", "manifest", "/outside/file"),
+        ("check_invocation.blocked", "confirm_required", False),
+    ]:
+        data = reports()
+        data[case]["summary"][field] = value
+        with pytest.raises(AssertionError):
+            golden.compare_golden(name, data, root)
+    for location in ("message", "details"):
+        data = reports()
+        blocked = data["cleanup_workspace_images.blocked"]
+        if location == "message":
+            blocked["message"] = blocked["message"].replace(fp, "deadbeef0000")
+        else:
+            lines = blocked["details"]["blocked_files"]
+            lines[0] = lines[0].replace(fp, "deadbeef0000")
+        with pytest.raises(AssertionError):
+            golden.compare_golden(name, data, root)

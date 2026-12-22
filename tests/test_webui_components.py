@@ -42,11 +42,10 @@ from flashgaze.defaults import (
     SUPPORTED_SCENES,
     SUPPORTED_VLM_PROVIDERS,
 )
-from flashgaze.models.options import ScoringOptions
 from flashgaze.models.schemas import CVResult, ExitCode
 from flashgaze.webui.app import TABLE_HEADERS, _weights_from_sliders, build_app
 from flashgaze.webui.runner import ScoringResult, build_run_config
-from tests.factories import write_json
+from tests.factories import OFFLINE_OPTIONS, write_json
 from tests.webui_helpers import PREFILL_ENV_VARS, make_result, make_score
 
 # build_app 会在装配时读取这些环境变量预填默认值，测试前统一清空保证确定性
@@ -657,7 +656,7 @@ def test_on_export_copies_selected_images(demo: gradio.Blocks, tmp_path: Path) -
             make_score("sharp.jpg", str(src_selected), score=90.0, selected=True),
             make_score("blurry.jpg", str(src_dropped), score=10.0, selected=False),
         ],
-        config=build_run_config(str(ws), ScoringOptions(no_vlm=True)),
+        config=build_run_config(str(ws), OFFLINE_OPTIONS),
     )
     dest = ws / "exported"
     _, download = _fn(demo, "_on_export").fn(result, str(dest), False)

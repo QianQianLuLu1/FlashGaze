@@ -68,7 +68,7 @@ Picking the best shots from a folder of hundreds is tedious. FlashGaze automates
 - **Optional CV enhancements** — four opt-in dimensions (noise / color / portrait / dedup) that default off and degrade gracefully when their dependencies are missing
 - **EXIF write-back** — `--exif` writes the final score into image EXIF metadata (JPEG/WebP only); install with `pip install -e ".[exif]"`
 - **Excel export** — `--xlsx` emits a `.xlsx` scoring sheet (openpyxl) alongside JSON/CSV; install with `pip install -e ".[xlsx]"`
-- **Plugin system** — `--enable-plugins` runs a discoverable plugin scoring stage (`flashgaze/plugins/builtin/` + `~/.flashgaze/plugins/` + `--plugin-dir`); no extra install required
+- **Scoring plugins** — `--enable-plugins` runs the built-in plugins. Scanning `~/.flashgaze/plugins/` is off by default. Set `FLASHGAZE_USER_PLUGINS=1` to include it or use `--plugin-dir` to [add a trusted directory](#plugin-directories).
 
 ## How It Works
 
@@ -110,34 +110,17 @@ Default weights: sharpness 50%, exposure 50%. Composition is opt-in via `--enabl
 
 ## Installation
 
+<!-- BEGIN install-en -->
 ```bash
 git clone https://github.com/QianQianLuLu1/FlashGaze.git
 cd FlashGaze
-pip install -e .
+python -m pip install -e .
 ```
+<!-- END install-en -->
 
-For MCP Server support:
+See [Optional Features](#optional-features) for MCP, GUI, formats and scoring extensions. Plugins ship with the package.
 
-```bash
-pip install -e ".[mcp]"
-```
-
-For optional CV enhancement dimensions (install only the ones you need):
-
-```bash
-pip install -e ".[cv-enhanced]"   # BRISQUE noise scoring (opencv-contrib-python)
-pip install -e ".[portrait]"      # Portrait scoring (face_recognition)
-pip install -e ".[dedup]"         # PHash deduplication (imagededup)
-pip install -e ".[vlm-multi]"     # Optional LiteLLM backend (use_litellm=True) for VLM providers
-pip install -e ".[gui]"           # Web GUI (Gradio) — run `flashgaze-webui` after install
-pip install -e ".[heic]"          # HEIC/HEIF format support (pillow-heif)
-pip install -e ".[all]"           # Everything except portrait & mcp (deliberate, see pyproject.toml)
-pip install -e ".[exif]"   # EXIF write-back (piexif)
-pip install -e ".[xlsx]"   # Excel export (openpyxl)
-# Plugin support is built in — enable at runtime with --enable-plugins, no extra install needed
-```
-
-> Requires Python 3.10+. Missing optional dependencies degrade gracefully — the corresponding dimension returns `null`/`0`/`false` instead of erroring. `provider=qwen` (default) does NOT require LiteLLM.
+> Requires Python 3.10+. Missing optional CV engines disable the corresponding metric. Explicit EXIF or XLSX output requires its extra. `provider=qwen` (default) does NOT require LiteLLM.
 
 ## Quick Start
 
@@ -259,43 +242,57 @@ Preflight and MCP tools return JSON with `status`, `code`, `message`, `summary`,
 
 ## CLI Options
 
-| Option | Description |
+Directory scoring measures `summary.elapsed_ms` from scorer construction through scoring. Scanning, EXIF writes and exports fall outside this interval in the CLI, MCP and GUI.
+
+<!-- BEGIN score-en -->
+| Argument | Description |
 |---|---|
-| `--top N` | Select top N images by score (default 30) |
+| `--contract` | Print the invocation contract as JSON. Use this flag alone. |
+| `--check` | Check the environment or prefix a command to validate it without executing it. |
+| `-h` / `--help` | Show command help. |
+| `DIRECTORY` | Directory to scan. The score command is the default. |
+| `--top N` | Select the first N images by score (default 30). |
 | `--threshold SCORE` | Score threshold, overrides `--top` |
-| `--export` | Copy selected images to export directory |
-| `--export-dir PATH` | Export destination (default `./精选`; requires `--export`, rejected with exit code 1 otherwise; paths resolving outside the scanned directory are rejected, exit code 1) |
-| `--move` | Move instead of copy (requires `--export`, rejected with exit code 1 otherwise) |
-| `--json` | Output JSON report to stdout |
-| `--csv` | Output CSV report |
-| `--output PATH` | Write JSON report to file (requires `--json`; paths resolving outside the scanned directory are rejected, exit code 1) |
-| `--csv-output PATH` | Write CSV report to file (requires `--csv`; default `flashgaze_result.csv`; paths resolving outside the scanned directory are rejected, exit code 1) |
-| `--exif` | Write final score back to image EXIF metadata (JPEG/WebP only; requires `pip install -e ".[exif]"`) |
-| `--no-exif-backup` | Skip creating the `.flashgaze_backup` original before writing EXIF (dangerous: in-place rewrite with no rollback point; requires `--force` to confirm) |
-| `--force` | Dangerous-action confirmation switch. **Semantics differ per subcommand**: on `score` it only needs to be present (required by `--no-exif-backup`); on `cleanup` it must be paired with `--confirm-fingerprint` taken from a prior dry-run report, otherwise it is rejected with exit code 1 **before any scoring** |
-| `--xlsx` | Also emit a `.xlsx` scoring sheet (requires `pip install -e ".[xlsx]"`) |
-| `--xlsx-output PATH` | `.xlsx` output path (requires `--xlsx`; default `flashgaze_result.xlsx`; paths resolving outside the scanned directory are rejected, exit code 1) |
-| `--enable-plugins` | Enable the plugin scoring stage (auto-discovers builtin + user plugin dirs) |
-| `--plugin-dir PATH` | Additional plugin directory merged with builtin and user dirs |
 | `--no-vlm` | Disable VLM, CV-only mode (zero API cost) |
-| `--vlm-provider PROVIDER` | VLM provider: `qwen` (default) / `openai` / `anthropic` / `ollama`. All use the built-in pinned layer (no LiteLLM required); `.[vlm-multi]` only needed for the optional LiteLLM backend |
-| `--scene SCENE` | Scene-based scoring mode: `auto` (default) / `portrait` / `landscape` / `still_life` |
 | `--enable-composition` | Enable rule-of-thirds scoring *(experimental)* |
 | `--enable-noise` | Enable BRISQUE no-reference noise scoring *(requires the `cv-enhanced` extra — `opencv-contrib-python-headless` — plus the model files bundled under `flashgaze/models/brisque/`)* |
 | `--enable-color` | Enable HSV color richness scoring |
 | `--enable-portrait` | Enable portrait scoring (face count + face-region sharpness, +3~5 bonus) *(requires face_recognition)* |
 | `--enable-dedup` | Enable PHash deduplication (similar images keep only the highest score) *(requires imagededup)* |
-| `--dedup-threshold N` | PHash hamming distance threshold (default 8, lower is stricter) |
-| `--weights JSON` | Custom weight JSON, e.g. `'{"sharpness":0.5,"exposure":0.3,"composition":0.2}'`; optional keys: `composition`/`noise`/`color` |
-| `--workers N` | Worker concurrency (default 4): a process pool scores CV dimensions, a thread pool fans out VLM calls |
-| `--config-file PATH` | Path to JSON config file |
-| `--verbose` | Verbose logging to stderr (replaces the terminal progress bar with one `进度 k/N` log line per image) |
-| `--no-downscale` | Disable downscaling of large images; process at original resolution (default: downscale when long edge > 2048px) |
-| `--api-key KEY` | VLM API key (overrides env var; visible in the process command line — prefer `--api-key-file`) |
+| `--dedup-threshold N` | PHash Hamming distance (default 8). Lower values match fewer images. |
+| `--no-downscale` | Use the original resolution. Otherwise the long edge is capped at 2048 px in memory. |
+| `--workers N` | CV processes and VLM threads (default 4). Tasks require one worker. |
+| `--guard-min-sample N` | Minimum total number of scored records for the 95% deletion limit (default 6, minimum 1). Only `cleanup` uses this setting. |
+| `--vlm-provider PROVIDER` | VLM provider: `qwen` (default) / `openai` / `anthropic` / `ollama`. All use the built-in pinned layer (no LiteLLM required). `.[vlm-multi]` only needed for the optional LiteLLM backend |
+| `--scene SCENE` | Scene-based scoring mode: `auto` (default) / `portrait` / `landscape` / `still_life` |
+| `--weights JSON` | Provide weights as JSON, e.g. `'{"sharpness":0.5,"exposure":0.3,"composition":0.2}'`. Optional keys include `composition`, `noise` and `color`. |
+| `--config-file PATH` | JSON configuration file. Explicit keys override those from `FLASHGAZE_CONFIG_FILE`. |
+| `--api-key KEY` | Override the VLM API key. Use `--api-key-file` to keep it out of the process command line. |
 | `--api-key-file PATH` | Read the VLM API key from a file (`-` reads stdin), keeping it out of the process command line. Mutually exclusive with `--api-key` (exit code 1) |
 | `--api-base URL` | VLM API base endpoint (overrides env var) |
 | `--model NAME` | VLM model name (overrides env var) |
+| `--task ID` | Start or resume this ID. Scores one image at a time and emits JSON. |
+| `--task-status ID` | Read task progress without changing the task. |
+| `--task-result ID` | Read completed images or the final report. |
+| `--task-budget SECONDS` | Soft time limit for this run of `--task`. Finish the current image before pausing. |
+| `--task-retry-uncertain N` | Retry the specified unsettled VLM request for `--task`. This may incur a second charge. |
+| `--export` | Copy selected images to export directory |
+| `--export-dir PATH` | Destination inside the scanned directory (default `./精选`). A directory explicitly set on the CLI or in a config file requires export to be enabled. Otherwise preflight and scoring return 1. |
+| `--move` | Move selected files. Requires `--export`. Supplying this alone returns 1. |
+| `--json` | Output JSON report to stdout |
+| `--csv` | Output CSV report |
+| `--output PATH` | Save JSON inside the scanned directory. Requires `--json`. Scoring also prints the report. |
+| `--csv-output PATH` | Write CSV inside the scanned directory (default `flashgaze_result.csv`). Requires `--csv`. |
+| `--exif` | Write scores to JPEG or WebP metadata. Requires the `exif` extra. |
+| `--no-exif-backup` | Skip the original file backup in `.flashgaze_backup`. Writing EXIF in place without a backup requires `--force`. |
+| `--force` | Confirm writing EXIF without a backup. Required with `--exif --no-exif-backup`. |
+| `--xlsx` | Export the Excel scoring sheet. Requires the `xlsx` extra. |
+| `--xlsx-output PATH` | Write XLSX inside the scanned directory (default `flashgaze_result.xlsx`). Requires `--xlsx`. |
+| `--enable-plugins` | Enable built-in scoring plugins. User directory discovery is off by default. Opt in with `FLASHGAZE_USER_PLUGINS=1`. |
+| `--plugin-dir PATH` | Add a trusted directory for `--enable-plugins`. Loading a plugin executes its code. |
+| `--verbose` | Verbose logging to stderr (replaces the terminal progress bar with one `进度 k/N` log line per image) |
 | `--version` | Show program version and exit |
+<!-- END score-en -->
 
 > **Oversized images** (more than **64 megapixels** by default) are rejected **before decoding**: they land in the report with a non-empty `error` (`图片尺寸超限：…`), score `0`, and are excluded from VLM scoring — the rest of the batch is scored normally and the exit code does not change. This is the decompression-bomb guard: a few-hundred-byte file can declare hundreds of millions of pixels and make the decoder allocate gigabytes. Raise the limit with `FLASHGAZE_MAX_IMAGE_PIXELS` (e.g. `200000000` for 100MP+ medium format), or set it to `0` to restore the previous unbounded behaviour.
 
@@ -305,23 +302,30 @@ Progress display: when stderr is a real terminal, a progress bar renders on stde
 
 The table above is the `score` surface. `flashgaze cleanup` shares the scoring knobs (`--top`, `--threshold`, `--no-vlm`, `--workers`, `--scene`, `--json`, `--output`, …) and adds its own group:
 
-| Option | Description |
+<!-- BEGIN cleanup-en -->
+| Argument | Description |
 |---|---|
 | `--dry-run` | Report only, delete nothing — **the default** (mutually exclusive with `--apply`) |
-| `--apply` | Actually remove low-score images. Nothing is unlinked: each file is renamed into `<workspace>/.flashgaze_deleted/deleted_<UTC>_<pid>/` and an audit line (original path / recycle path / SHA256 / size / score) is appended to `<workspace>/.flashgaze_deleted_<UTC>_<pid>.jsonl` |
-| `--force` | Bypass the 95% batch-deletion guard. **Must** be paired with `--confirm-fingerprint`; `--force` on its own is rejected with exit code 1 **before scoring starts** (no VLM cost is burned on an input that cannot pass) |
+| `--apply` | Remove low-scoring images. By default each file moves to `.flashgaze_deleted/` on the same volume. The workspace records original and recycled paths, SHA256, size and score in `.flashgaze_deleted_<UTC>_<pid>.jsonl`. |
+| `--force` | Override the 95% deletion limit. Always supply `--confirm-fingerprint` with this flag, even in a preview. A missing fingerprint returns 1 before scoring. |
 | `--confirm-fingerprint FP` | Pair `--force` with `summary.fingerprint` from the reviewed `--dry-run --json` report. A missing or stale fingerprint when forcing deletion blocks the whole batch with exit code 1 (`status="blocked"` over MCP) |
-| `--no-recycle` | Delete in place instead of moving to the recycle bin — no rollback point, therefore requires `--force` |
-| `--guard-min-sample N` | Fewest scored images before the ratio guard engages (default 6 = `CLEANUP_GUARD_MIN_SAMPLE`, floored at 1). Declared in the shared scoring group, so `score` accepts it too, though it only constrains the deletion guard. Changing this setting cannot disable the guard. `--force` always requires a matching fingerprint |
+| `--no-recycle` | Permanently delete files during `--apply`. Requires both `--force` and `--confirm-fingerprint`. |
+| `--json` | Print the report to stdout, or fall back to stdout if writing `--output` fails. |
+| `--output PATH` | Save the cleanup report inside the workspace. Requires `--json`. |
+<!-- END cleanup-en -->
 
 `flashgaze restore` rolls one cleanup batch back from its audit manifest:
 
+<!-- BEGIN restore-en -->
 | Argument | Description |
 |---|---|
-| `MANIFEST` (positional) | The `.flashgaze_deleted_<UTC>_<pid>.jsonl` written by `cleanup --apply` |
-| `--dry-run` | Report which files would be moved back; move nothing |
-| `--json` | Print `summary`, `restored` and `failed` as JSON. A missing manifest returns a six-field error with code 1. Without `--dry-run`, the CLI performs the restore |
-| `--verbose`, `--version` | Same as `score` |
+| `-h` / `--help` | Show command help. |
+| `MANIFEST` | Path to the JSONL audit manifest from `cleanup --apply`. Use `--dry-run` first. |
+| `--dry-run` | Preview which files would be restored. Without this flag the CLI restores files. |
+| `--json` | Print `summary`, `restored` and `failed` as JSON. A missing manifest returns code 1. |
+| `--verbose` | Verbose logging to stderr (replaces the terminal progress bar with one `进度 k/N` log line per image) |
+| `--version` | Show program version and exit |
+<!-- END restore-en -->
 
 Both the recycle directory and the manifest start with `.`, so `iter_images` skips them: a deleted batch is never re-picked-up by a later `score` / `export` / `cleanup` run.
 
@@ -430,25 +434,42 @@ All four enhancement dimensions are **off by default** and degrade gracefully wh
 
 Install the extras you need. Missing CV enhancements can reduce the available metrics. Requesting EXIF or XLSX output without the required dependency returns code 6.
 
-| Extra | Install | Enable | What it adds | Details |
-|---|---|---|---|---|
-| `mcp` | `pip install -e ".[mcp]"` | built-in after install | MCP Server for AI tools | [MCP Server](#mcp-server) |
-| `cv-enhanced` | `pip install -e ".[cv-enhanced]"` | `--enable-noise` | BRISQUE noise scoring | [Optional CV Enhancements](#optional-cv-enhancements) |
-| `portrait` | `pip install -e ".[portrait]"` | `--enable-portrait` | Face-based portrait bonus | same as above |
-| `dedup` | `pip install -e ".[dedup]"` | `--enable-dedup` | PHash deduplication | same as above |
-| `vlm-multi` | `pip install -e ".[vlm-multi]"` | optional LiteLLM backend (`use_litellm=True`) | GPT-4o / Claude 3 / Ollama | [VLM Providers](#vlm-providers) |
-| `gui` | `pip install -e ".[gui]"` | `flashgaze-webui` | Browser-based GUI | [Web GUI](#web-gui) |
-| `heic` | `pip install -e ".[heic]"` | auto on HEIC/HEIF decode | HEIC/HEIF image format support (pillow-heif) | [Installation](#installation) |
-| `exif` | `pip install -e ".[exif]"` | `--exif` (`--no-exif-backup`) | Write score into image EXIF (JPEG/WebP) | [CLI Options](#cli-options) |
-| `xlsx` | `pip install -e ".[xlsx]"` | `--xlsx` (`--xlsx-output`) | Emit `.xlsx` scoring sheet | [CLI Options](#cli-options) |
-| _plugins_ | built-in, no extra | `--enable-plugins` (`--plugin-dir`) | Discoverable plugin scoring stage | [CLI Options](#cli-options) |
-| `all` | `pip install -e ".[all]"` | all of the above | Installs everything **except** `portrait` and `mcp` (deliberate, matches the legacy setup.py) | — |
+<!-- BEGIN extras-en -->
+| Extra | Install | Enable | Purpose |
+|---|---|---|---|
+| `mcp` | `python -m pip install -e ".[mcp]"` | `python -m flashgaze.mcp_server` | MCP Server for AI tools |
+| `cv-enhanced` | `python -m pip install -e ".[cv-enhanced]"` | `--enable-noise` | BRISQUE noise scoring |
+| `portrait` | `python -m pip install -e ".[portrait]"` | `--enable-portrait` | Face-based portrait bonus |
+| `dedup` | `python -m pip install -e ".[dedup]"` | `--enable-dedup` | PHash deduplication |
+| `vlm-multi` | `python -m pip install -e ".[vlm-multi]"` | `VLMClient(use_litellm=True)` | Optional LiteLLM backend for custom endpoints |
+| `gui` | `python -m pip install -e ".[gui]"` | `flashgaze-webui` | Browser-based GUI |
+| `heic` | `python -m pip install -e ".[heic]"` | As needed | HEIC/HEIF image format support (pillow-heif) |
+| `exif` | `python -m pip install -e ".[exif]"` | `--exif` | Write score into image EXIF (JPEG/WebP) |
+| `xlsx` | `python -m pip install -e ".[xlsx]"` | `--xlsx` | Emit `.xlsx` scoring sheet |
+| `all` | `python -m pip install -e ".[all]"` | As needed | All extras except `portrait` and `mcp` |
+<!-- END extras-en -->
 
 **EXIF write-back** (`pip install -e ".[exif]"`): `--exif` stores the final 0–100 score (and selected flag) into the image's EXIF `UserComment` field, plus `ImageDescription` (ASCII reason) and `Software` (`FlashGaze/<provider>`). JPEG/WebP only; pass `--no-exif-backup` to skip the `.flashgaze_backup` copy.
 
 **Excel export** (`pip install -e ".[xlsx]"`): `--xlsx` produces `flashgaze_result.xlsx` (override path with `--xlsx-output`) with the same columns as the CSV report.
 
-**Plugin system** (built in): `--enable-plugins` runs a scoring stage that auto-discovers `flashgaze/plugins/builtin/` and `~/.flashgaze/plugins/`; `--plugin-dir` adds an extra directory. No `pip` extra required.
+### Plugin directories
+
+`--enable-plugins` turns on plugin scoring. The built-in plugins ship with FlashGaze and require no extra installation.
+
+- Scanning `~/.flashgaze/plugins/` is off by default. Set `FLASHGAZE_USER_PLUGINS=1` to include that directory.
+- `--plugin-dir PATH` adds a trusted directory independently of the environment variable. You can use both settings together.
+
+External plugins must declare `__flashgaze_plugin__ = True`. Loading a plugin executes its Python code, so only use directories you trust.
+
+```bash
+# Built-in plugins only, with the default settings
+flashgaze score ./photos --no-vlm --enable-plugins
+# Also scan the user directory for this run
+FLASHGAZE_USER_PLUGINS=1 flashgaze score ./photos --no-vlm --enable-plugins
+# Add a specific directory without enabling user directory scanning
+flashgaze score ./photos --no-vlm --enable-plugins --plugin-dir ./trusted-plugins
+```
 
 ## MCP Server
 
@@ -521,16 +542,18 @@ A blocked batch returns `status="blocked"`, `code=1` and `details.blocked_files`
 
 ## Web GUI
 
-FlashGaze ships with an optional browser-based GUI built on Gradio. It mirrors every CLI parameter in the interface and reuses the same `HybridScorer` scoring path — no separate scoring logic is introduced. Config files are honored here too: set `FLASHGAZE_CONFIG_FILE` in the server process environment and its values apply as the config-file layer for every scoring run (form inputs still override it, following CLI args > env > config file > defaults).
+FlashGaze ships with an optional browser-based GUI built on Gradio. Its scoring controls use the shared `HybridScorer` pipeline. Use the CLI for plugins, cleanup and restore. Config files are honored here too: set `FLASHGAZE_CONFIG_FILE` in the server process environment and its values apply as the config-file layer for every scoring run (form inputs still override it, following CLI args > env > config file > defaults).
 
 **Install and launch:**
 
+<!-- BEGIN launch-en -->
 ```bash
-pip install -e ".[gui]"
+python -m pip install -e ".[gui]"
 flashgaze-webui
 ```
+<!-- END launch-en -->
 
-> Verified with gradio 6.24.0.
+> Gradio 6.24.0 passed the smoke test. Chromium and Firefox were tested with Gradio 6.33.0.
 
 Open `http://127.0.0.1:7860` in your browser. The GUI defaults to localhost-only; pass `--host 0.0.0.0` for LAN access.
 
@@ -612,30 +635,32 @@ Priority order: **CLI args** > **environment variables** > **config file** > **d
 <details>
 <summary><b>Environment Variables</b></summary>
 
+<!-- BEGIN environment-en -->
 | Variable | Description | Default |
 |---|---|---|
-| `FLASHGAZE_CONFIG_FILE` | **Config file shared by all three entries**: path to a JSON config file, loaded as the file layer inside `build_config` — honored identically by CLI, MCP Server, and Web GUI. Same layer as CLI `--config-file` (merged per-key, `--config-file` keys win when both are set); still below the other environment variables. No default-path discovery: unset means no config file is loaded. A missing/corrupt file logs a WARNING and falls back to defaults. | unset |
+| `FLASHGAZE_CONFIG_FILE` | Path to a JSON file shared by the CLI, MCP server and Web GUI. The CLI merges `--config-file` over it by key. Other environment variables override both files. No file is loaded by default. Missing or invalid files produce a warning and are skipped. | — |
 | `FLASHGAZE_API_KEY` | VLM API key (required unless `--no-vlm`) | — |
 | `FLASHGAZE_API_BASE` | API endpoint | `https://dashscope.aliyuncs.com/compatible-mode/v1` |
 | `FLASHGAZE_MODEL` | Model name | `qwen-vl-max` |
 | `FLASHGAZE_VLM_PROVIDER` | VLM provider: `qwen`/`openai`/`anthropic`/`ollama` | `qwen` |
 | `FLASHGAZE_SCENE` | Scene mode: `auto`/`portrait`/`landscape`/`still_life` | `auto` |
-| `FLASHGAZE_WEIGHTS` | Scoring weights as JSON, e.g. `{"sharpness":0.5,"exposure":0.5}` — `sharpness`/`exposure` required, `composition`/`noise`/`color` optional, auto-normalized to sum 1 | built-in `sharpness 0.5 / exposure 0.5` |
-| `FLASHGAZE_DEDUP_THRESHOLD` | PHash hamming-distance threshold for dedup (`--enable-dedup`); lower is stricter | `8` |
-| `FLASHGAZE_ALLOW_PRIVATE_TARGETS` | **SSRF escape hatch**: set `true` to allow the VLM endpoint to resolve to a private/link-local/reserved/multicast address (e.g. self-hosted qwen/openai-compatible). Default `false` keeps the guard on for public-cloud providers. `ollama` auto-allows private targets, so this is only needed for non-ollama self-hosting. | `false` |
-| `FLASHGAZE_API_BASE_ALLOWLIST` | **Endpoint allowlist**: comma-separated host suffixes. Supplying a value **replaces the built-in official-domain list outright — it does not extend it** (defaults: `dashscope.aliyuncs.com`, `dashscope-intl.aliyuncs.com`, `api.openai.com`, `api.anthropic.com`, `localhost`, `host.docker.internal`; an empty/invalid value falls back to those defaults). Adding one self-hosted host therefore silences only that host and starts warning on the six official ones — list all seven to keep both. Matching is exact-host or `.suffix`, so `dashscope.aliyuncs.com.evil.com` does **not** match. | built-in official domains |
-| `FLASHGAZE_MCP_ALLOWED_ROOTS` | Comma-separated roots for `score_images`, `export_selected_images`, `score_uploaded_images`, `score_single_image` and `restore_workspace_images`. | MCP server working directory |
-| `FLASHGAZE_ALLOW_UNTRUSTED_API_BASE` | Set `1`/`true`/`yes`/`on` to declare the current `api_base` trusted — silences the non-allowlist warning for self-hosted / custom gateways. | unset |
+| `FLASHGAZE_WEIGHTS` | Scoring weights as JSON, e.g. `{"sharpness":0.5,"exposure":0.5}` — `sharpness`/`exposure` required, `composition`/`noise`/`color` optional, auto-normalized to sum 1 | `{"sharpness": 0.5, "exposure": 0.5}` |
+| `FLASHGAZE_DEDUP_THRESHOLD` | PHash Hamming distance for `--enable-dedup`. Lower values match fewer images. | `8` |
+| `FLASHGAZE_ALLOW_PRIVATE_TARGETS` | Set `true` only for trusted, self-hosted endpoints. This allows private, link-local, reserved and multicast addresses. `ollama` already allows private targets by default. | `false` |
+| `FLASHGAZE_API_BASE_ALLOWLIST` | Comma-separated host suffixes replace the complete built-in list. Include all official hosts you still trust. Invalid or empty input restores the built-in list. Only exact hosts or subdomains match. | `dashscope.aliyuncs.com`, `dashscope-intl.aliyuncs.com`, `api.openai.com`, `api.anthropic.com`, `localhost`, `host.docker.internal` |
+| `FLASHGAZE_MCP_ALLOWED_ROOTS` | Comma-separated roots for `score_images`, `export_selected_images`, `score_uploaded_images`, `score_single_image` and `restore_workspace_images`. | `cwd` |
+| `FLASHGAZE_ALLOW_UNTRUSTED_API_BASE` | Set `1`/`true`/`yes`/`on` to declare the current `api_base` trusted — silences the non-allowlist warning for self-hosted / custom gateways. | `false` |
 | `FLASHGAZE_TIMEOUT` | Request timeout (seconds) | `30` |
 | `FLASHGAZE_WORKERS` | Worker concurrency (process pool for CV scoring, thread pool for VLM calls) | `4` |
 | `FLASHGAZE_MAX_RETRIES` | VLM retry count (timeout/connection only) | `3` |
 | `FLASHGAZE_VLM_MAX_ADJUSTMENT` | VLM adjustment cap | `10.0` |
-| `FLASHGAZE_VLM_BREAKER_THRESHOLD` | Batch circuit breaker: trip after N consecutive VLM failures (or ≥80% failure rate over ≥20 samples); remaining images skip VLM (pure-CV caliber, marked in cleanup reports). `0` disables. | `5` |
-| `FLASHGAZE_VLM_TEMPERATURE` | VLM sampling temperature, clamped to `[0, 2]` (further clamped per provider — Anthropic caps at `1.0`). Fixed by default to converge sampling randomness; set `null` in the config file to omit the parameter entirely (server default). | `0.0` |
-| `FLASHGAZE_VLM_SEED` | Fixed VLM random seed, injected only for providers whose protocol supports it (`qwen`/`openai`; Anthropic has no `seed` field, Ollama's OpenAI-compat layer doesn't promise one). Must be a non-negative integer; `null` in the config file omits it. Effective parameters are echoed in the JSON report `summary.vlm_sampling`. | `42` |
-| `FLASHGAZE_MAX_IMAGE_PIXELS` | **Decode pixel budget**: images whose header declares more pixels than this are rejected *before* any pixel buffer is allocated (decompression-bomb guard) and degrade to an `error` placeholder instead of OOM. Raise it for 100MP+ medium-format files; set `0` to disable the project limit and fall back to Pillow's own threshold (~89M warn / ~178M raise). | `64000000` |
-| `FLASHGAZE_USER_PLUGINS` | Set `1` to enable scanning the user plugin directory `~/.flashgaze/plugins` (off by default as an RCE guard; an explicit `--plugin-dir` always works) | unset |
-| `FLASHGAZE_BRISQUE_ALLOW_DOWNLOAD` | Set `1` to allow network download of missing BRISQUE model files (size-capped and SHA256-verified; off by default — missing files degrade gracefully instead) | unset |
+| `FLASHGAZE_VLM_BREAKER_THRESHOLD` | After N consecutive VLM failures or an 80% failure rate over at least 20 samples, the rest of the batch uses only CV. Cleanup reports flag affected images. Set `0` to disable this circuit breaker. | `5` |
+| `FLASHGAZE_VLM_TEMPERATURE` | Sampling temperature, limited to `[0, 2]`. Anthropic caps it at `1.0`. Set `null` in the config file to use the server default. | `0.0` |
+| `FLASHGAZE_VLM_SEED` | Non-negative random seed for `qwen` and `openai`. Set `null` in the config file to omit it. Check `summary.vlm_sampling` for the parameters used. | `42` |
+| `FLASHGAZE_MAX_IMAGE_PIXELS` | Reject oversized images before decoding and report an `error` for each. Raise this limit for large images or set `0` to rely on Pillow’s own limit. | `64000000` |
+| `FLASHGAZE_USER_PLUGINS` | Set `1` to scan `~/.flashgaze/plugins` when plugins are enabled. The default is off. An explicit `--plugin-dir` works independently. | `false` |
+| `FLASHGAZE_BRISQUE_ALLOW_DOWNLOAD` | Set `1` to download missing BRISQUE files with size and SHA256 checks. By default, missing models disable noise scoring without a network request. | `false` |
+<!-- END environment-en -->
 
 See `config.example.json` for the file-based config format. The `weights` field can be set three ways: CLI `--weights` (JSON string), the `FLASHGAZE_WEIGHTS` environment variable, or the config file. The config file applies to **all three entries** the same way: `--config-file` on the CLI, or `FLASHGAZE_CONFIG_FILE` for CLI / MCP / Web GUI alike (per-key merge, `--config-file` wins when both are set). No default config-file name is auto-discovered from the working directory.
 
@@ -643,17 +668,19 @@ See `config.example.json` for the file-based config format. The `weights` field 
 
 ## Exit Codes
 
+<!-- BEGIN exit-codes-en -->
 | Code | Meaning |
 |---|---|
 | `0` | Success |
-| `1` | Argument error |
+| `1` | Invalid arguments or a safety check blocked the operation. Review the cleanup preview and fingerprint before retrying. |
 | `2` | API failure *(reserved — VLM failure degrades to CV-only)* |
 | `3` | Invalid directory or no images found |
-| `4` | Image processing error — scoring-stage failure; single-image failures degrade to an `error` field, and this code is also emitted when the BRISQUE model integrity check aborts the run (see notes below) |
+| `4` | Scoring failed or a BRISQUE integrity check stopped the run. Individual image failures normally appear in the `error` field. |
 | `5` | Export, output, task I/O, deletion or restore failure, including partial failure. Inspect `summary.export_failed` and `summary.export.failures` for partial exports, or `summary.failed` and `failed` in CLI restore reports. Export failures take precedence over code `7` |
 | `6` | Configuration error (missing API key, etc.) |
-| `7` | EXIF write-back failure — at least one image failed to update; the run still emits exports/manifests, and the JSON report exposes `summary.exif_failed` plus per-item `summary.exif.failures` |
-| `8` | Unexpected internal error — an exception escaped a subcommand's own handling. The error type and message are logged as a single line on stderr (`未预期的内部错误（<type>）: <msg>`); the process never prints a traceback (the stack trace is emitted at DEBUG level, i.e. only with `--verbose`) |
+| `7` | At least one EXIF write failed. Exports and manifests still run. Check `summary.exif_failed` and `summary.exif.failures` in the JSON report. |
+| `8` | Unexpected error. The CLI logs its type and message to stderr. Use `--verbose` for a debug traceback. |
+<!-- END exit-codes-en -->
 
 > Code 2 is reserved: VLM call failure degrades to CV-only with zero adjustment. Single-image corruption likewise degrades to `score=0` with an `error` field and never interrupts the batch — code `4` itself is emitted only for whole-run scoring failures such as the BRISQUE model integrity check (see below).
 >
@@ -671,20 +698,23 @@ See `config.example.json` for the file-based config format. The `weights` field 
 
 From the repository root, install the test dependencies once and run the local gate.
 
+<!-- BEGIN verify-en -->
 ```bash
 python -m pip install -e ".[mcp,gui,exif,heic,xlsx]" -r requirements-dev.txt
 python -m tools.verify
 ```
+<!-- END verify-en -->
 
-`make verify` calls the same entry point. It runs Ruff checks, mypy for the host and Linux, the documentation guard and the full non-`e2e` suite with coverage. A separate pytest process checks all six snapshots again. Each round must record one passing JUnit result per snapshot. Compare the fixture SHA-256 in the logs to check that runs used the same images. Use `python -m tools.verify --golden` for one snapshot-only run.
+`make verify` calls the same entry point. It runs Ruff checks, mypy for the host, Linux and Windows, the documentation guard and the full non-`e2e` suite with coverage. A separate pytest process checks all eight snapshots again. Each round must record one passing JUnit result per snapshot. Compare the fixture SHA-256 in the logs to check that runs used the same images. Use `python -m tools.verify --golden` for one snapshot-only run.
 
 Bare `pytest` uses `testpaths = ["tests"]` and `-m "not e2e"` from `pyproject.toml`. An explicit `-m` replaces that filter. The standalone browser and benchmark commands follow below.
 
 **CI coverage and snapshots**
 
-- The 12 OS/Python combinations run the comparison tests, dependency and duplicate-counter checks, and MCP signature snapshot. Ubuntu, Windows and macOS on Python 3.12 also install `xlsx` and run the five image-based snapshots (`golden_cv`). Each of these three jobs repeats all six snapshots and uploads both `junit.xml` and `junit-golden.xml` in its `junit-*` artifact.
+- The 12 OS/Python combinations run the comparison tests, dependency and duplicate-counter checks, and MCP signature snapshot. Ubuntu, Windows and macOS on Python 3.12 also install `xlsx` and run the seven fixture-based snapshots (`golden_cv`). Each of these three jobs repeats all eight snapshots and uploads both `junit.xml` and `junit-golden.xml` in its `junit-*` artifact.
 - The main matrix installs `mcp,gui,exif,heic`. The 80% floor in `.coveragerc` includes `mcp_server`, `webui/app` and `exif_writer`. Each `coverage-*` artifact contains `coverage.xml`.
-- Push and PR jobs fail on either pytest failures or [insufficient extras coverage](docs/extras-governance.md). Nightly `extras-health` continues collecting results after test failures. Both exclude `golden_cv`, install the [CI extras requirements](.github/requirements-extras.txt) and check that `face_recognition_models` imports successfully. Outside CI, missing `pkg_resources` can still [block MCP scoring](docs/agent-context/pitfalls.md).
+- A separate Codecov job uses GitHub OIDC to upload 12 main reports and 2 extras reports. Fork PRs and Dependabot PRs retain the CI artifacts and skip this upload. [Check the commit and report names](docs/extras-governance.md#3-趋势监控与可视化不阻塞合并) to confirm delivery. Upload errors do not block CI.
+- Push and PR jobs fail on either pytest failures or [insufficient extras coverage](docs/extras-governance.md). Nightly `extras-health` continues collecting results after test failures. Both exclude `golden_cv`, install the [CI extras requirements](.github/requirements-extras.txt) and check that `face_recognition_models` imports successfully. Outside CI, a missing `pkg_resources` [disables portrait scoring](docs/agent-context/pitfalls.md). The import guard keeps the MCP input stream open.
 - `requirements-dev.txt` pins coverage and the static analysis tools. Linux sees execution bits and platform-specific types that Windows can miss. See [platform pitfalls](docs/agent-context/pitfalls.md) §§3.7–3.8 and 3.16.
 
 ### Web GUI test layers
@@ -695,10 +725,16 @@ The Gradio Web GUI is covered by three layers beyond the pure-logic `tests/test_
 - **Component-level** (`tests/test_webui_components.py`): component tree and defaults, event wiring via `demo.fns` (input/output order of every `click`/`change` binding), and direct invocation of the closures behind the buttons — form adaptation, error statuses, filtering, export and download handlers. Runs in the CI `extras` job.
 - **E2E** (`tests/e2e/`, marker `e2e`): a real Gradio server on an ephemeral port driven by Playwright — form interactions (VLM toggle, `top` input), error messages, result rendering (status / JSON summary / table / gallery), filtering, export, and JSON download. Runs in the blocking CI `e2e` job against **Chromium and Firefox** (both required gates); WebKit is optional.
 
+<!-- BEGIN browsers-en -->
 ```bash
-pip install -e ".[gui,xlsx]" -r requirements-dev.txt -r requirements-e2e.txt
-# Install the browser binaries you want to run (omit --with-deps on Windows/macOS)
-python -m playwright install chromium firefox          # required gates
+python -m pip install -e ".[gui,xlsx]" -r requirements-dev.txt -r requirements-e2e.txt
+python -m playwright install chromium firefox
+```
+<!-- END browsers-en -->
+
+For the optional WebKit run, install its browser too. On Linux, add `--with-deps` if system libraries are missing.
+
+```bash
 python -m playwright install webkit                   # optional, if you want WebKit
 pytest tests/test_webui_components.py -v     # component level (no browser)
 pytest tests/e2e -m "e2e" -v --browser chromium       # E2E, Chromium (default)
@@ -709,26 +745,34 @@ pytest tests/ -m "not e2e"                   # default scope, excludes all e2e t
 
 ## Performance Benchmarks
 
+<!-- BEGIN bench-en -->
 ```bash
-pip install -r requirements-dev.txt        # includes pytest-benchmark
-pytest benchmarks/ -m "not bench_full" --benchmark-autosave
+python -m pip install -e . -r requirements-dev.txt
+python -m pytest benchmarks/ -m "not bench_full" --benchmark-disable-gc --benchmark-autosave
 ```
+<!-- END bench-en -->
 
-Performance benchmarks live in the top-level `benchmarks/` directory (pytest-benchmark; `pytest tests/` never collects them). The `benchmark.yml` workflow gates every PR: the merge-base baseline and the PR head run back-to-back **on the same runner**, and a mean regression beyond **15%** fails CI with a comparison table written to the job summary. Pushes to `main` and the nightly run append results to the `gh-pages` branch, rendering trend charts at `https://<org>.github.io/FlashGaze/dev/bench/`. See [docs/bench/README.md](docs/bench/README.md) for the benchmark inventory, threshold tuning, and local usage.
+`pytest tests/` skips the separate `benchmarks/` suite. Each PR runs three pairs of quick benchmarks on the same runner (**AB, BA, AB**). A is the merge base and B is the checked-out revision. If the Git trees for `flashgaze/` differ, the job fails when the same benchmark’s mean runtime in B exceeds A’s by **more than 15%** in at least two pairs. With identical trees, the report flags slowdowns as measurement noise. Test failures and invalid comparisons always fail the job.
+
+See the Job Summary or download the PR benchmark artifacts within 14 days. The bot updates one comment on same-repository PRs with write access. Pushes to `main` or `master` and nightly runs update `dev/bench/` on `gh-pages`. The 115% historical threshold no longer triggers commit comments. The [benchmark guide](docs/bench/README.md) explains earlier **Performance Alert** emails and local reproduction.
 
 ## Type Checking
 
+<!-- BEGIN typecheck-en -->
 ```bash
-pip install -r requirements-dev.txt
+python -m pip install -e . -r requirements-dev.txt
 python -m mypy
+python -m mypy --platform win32
 ```
+<!-- END typecheck-en -->
 
 Static type checking with mypy runs in CI (`typecheck` job, blocking). The configuration lives in `pyproject.toml` (`[tool.mypy]`): fully **strict** (`strict = true`), covering the `flashgaze` package, `tests/`, and the benchmark helpers in `tools/bench/` — the staged tightening roadmap (per-module `disallow_untyped_defs` → global strictness flags → `strict = true`) has been completed. Optional extras (gradio / mcp / piexif, …) are handled via `ignore_missing_imports` overrides, so a minimal base install produces the same result as CI. The same check runs locally before commit via a pre-commit hook and the Makefile — see [Local Code Quality Guard](#local-code-quality-guard).
 
 ## Linting & Formatting
 
+Install the [development dependencies](#testing) first.
+
 ```bash
-pip install -r requirements-dev.txt
 python -m ruff format .        # format before committing
 python -m ruff check .
 ```
@@ -739,8 +783,8 @@ Lint and format enforcement runs in CI (`lint` job, blocking). The configuration
 
 Dependency security scanning runs in the dedicated `security.yml` workflow, triggered on **every pull request** (vulnerabilities found fail the check), **daily** (scheduled), and **manually** (`workflow_dispatch`).
 
-- **Tooling:** [pip-audit](https://github.com/pypa/pip-audit) audits the **installed environment** — the real transitive dependency tree resolved from `pyproject.toml` (the single source of truth) — against the OSV and PyPI advisory databases.
-- **Failure policy:** a known CVE in a core (product-shipped) dependency fails the check. Whether a failed check actually blocks merging depends on the repository's branch protection rules — to enforce blocking, add this check (`Security`) as a required status check under *Settings → Branches*. `requirements-dev.txt` is scanned separately in **report-only** mode (`continue-on-error`) — dev tooling is never distributed with the product.
+- [pip-audit](https://github.com/pypa/pip-audit) checks the installed environment. The independent text audit fails the job on known vulnerabilities or execution errors. Branch protection determines whether failures block merging. The scan of `requirements-dev.txt` is informational.
+- The `pip-audit-report` artifact collects JSON, text logs, diagnostics and any valid SARIF 2.1.0 report. Code Scanning uploads are non-blocking and skip fork PRs. Check the job summary for generation and upload results.
 - **Exemptions:** an audited, temporarily unfixable vulnerability can be exempted via the `PIP_AUDIT_IGNORE` variable in `security.yml`, mapped to `--ignore-vuln`; every exemption must carry the vulnerability ID, the justification (e.g. "version cap pinned for compatibility, no fix released yet"), and a review date.
 - **Division of labor with Dependabot:** pip-audit is the *detection* side (finds known vulnerabilities), while `dependabot.yml` is the *remediation* side (proposes version-bump PRs).
 
@@ -748,21 +792,21 @@ Dependency security scanning runs in the dedicated `security.yml` workflow, trig
 
 CI's `lint` / `typecheck` jobs are the gate that can actually block a merge; the repo also ships two complementary local guards that reuse the *exact same* commands (so versions and rules stay in `pyproject.toml` — single source of truth, zero drift), which means the same check fires before a commit is accepted locally:
 
-- **pre-commit hook** (`.pre-commit-config.yaml`): auto-runs `ruff check`, `ruff format --check`, `mypy`, and `python -m tools.check_agents_md` (AGENTS.md section + scoped-doc integrity) on every `git commit`. Install once with:
+- **pre-commit hook** (`.pre-commit-config.yaml`): auto-runs `ruff check`, `ruff format --check`, `mypy`, and `python -m tools.check_agents_md` (AGENTS.md section + scoped-doc integrity) on every `git commit`. After installing the [development dependencies](#testing), run this command once.
   ```bash
-  pip install -r requirements-dev.txt
   pre-commit install
   ```
   Each commit is then blocked until all four checks pass. All four are declared `always_run: true`, so they fire on **every** commit regardless of which files changed — the same coverage as CI. Run them manually on every file with `pre-commit run --all-files`.
 
 - **Makefile** (one-click manual checks, also useful for CI-local parity):
   ```bash
-  make check        # lint + format-check + typecheck + typecheck-posix
+  make check        # lint + format-check + typecheck + typecheck-posix + typecheck-windows
   make verify       # python -m tools.verify
   make lint         # python -m ruff check .
   make format       # python -m ruff format .
   make format-check # python -m ruff format --check .
   make typecheck    # python -m mypy
+  make typecheck-windows # python -m mypy --platform win32
   make typecheck-posix # python -m mypy --platform linux — mirrors the CI typecheck job.
                       # mypy resolves typeshed's `sys.platform` branches for the machine it
                       # runs on, so win32-only type errors are invisible on the other view.
@@ -804,7 +848,7 @@ Releases are fully automated by the `release.yml` workflow: pushing a version ta
    git push origin vx.y.z
    ```
 
-You can also trigger the workflow manually from the **Actions** tab (`Run workflow`), but a manual run is **always a rehearsal** — it only builds and verifies, never publishes. A real release must come from pushing a version tag (manual runs operate on a branch ref, so the publish path is deliberately excluded).
+Choose **Run workflow** in Actions to rehearse the build, tests and [signed provenance and SBOM generation](docs/agent-context/release.md). A manual run always skips PyPI publication and GitHub Release creation. Only a version tag push triggers publication.
 
 **Authentication (PyPI Trusted Publishing / OIDC):** no repository secret is required. Before the first release, register a *Trusted Publisher* on the PyPI project page (*Publishing* section) with:
 
@@ -855,7 +899,7 @@ twine check --strict dist/*
 - **可选 CV 增强维度** — 噪点 / 色彩 / 人像 / 去重四类可选维度，默认全部关闭，依赖缺失时优雅降级
 - **EXIF 写回** — `--exif` 将最终评分写回图片 EXIF 元数据（仅 JPEG/WebP），需 `pip install -e ".[exif]"`
 - **Excel 清单导出** — `--xlsx` 额外生成 `.xlsx` 评分表（openpyxl），需 `pip install -e ".[xlsx]"`
-- **插件系统** — `--enable-plugins` 启用可发现式插件评分阶段（`flashgaze/plugins/builtin/` + `~/.flashgaze/plugins/` + `--plugin-dir`），无需额外安装
+- **评分插件** — `--enable-plugins` 启用内置插件。用户目录 `~/.flashgaze/plugins/` 的扫描默认关闭，设置 `FLASHGAZE_USER_PLUGINS=1` 可开启。也可以用 `--plugin-dir` [指定可信目录](#插件目录)。
 
 ## 工作原理
 
@@ -897,34 +941,17 @@ twine check --strict dist/*
 
 ## 安装
 
+<!-- BEGIN install-zh -->
 ```bash
 git clone https://github.com/QianQianLuLu1/FlashGaze.git
 cd FlashGaze
-pip install -e .
+python -m pip install -e .
 ```
+<!-- END install-zh -->
 
-如需 MCP Server 功能：
+MCP、图形界面、图片格式和评分扩展详见[可选功能](#可选功能)。插件系统随程序安装。
 
-```bash
-pip install -e ".[mcp]"
-```
-
-如需可选 CV 增强维度（按需安装）：
-
-```bash
-pip install -e ".[cv-enhanced]"   # BRISQUE 噪点评分（opencv-contrib-python）
-pip install -e ".[portrait]"      # 人像评分（face_recognition）
-pip install -e ".[dedup]"         # PHash 去重（imagededup）
-pip install -e ".[vlm-multi]"     # 可选 LiteLLM 后端（use_litellm=True，VLM 提供商）
-pip install -e ".[gui]"           # Web GUI（基于 Gradio），安装后运行 flashgaze-webui
-pip install -e ".[heic]"          # HEIC/HEIF 格式支持（pillow-heif）
-pip install -e ".[all]"           # 除 portrait 与 mcp 外的全部（刻意为之，见 pyproject.toml）
-pip install -e ".[exif]"   # EXIF 写回（piexif）
-pip install -e ".[xlsx]"   # Excel 清单导出（openpyxl）
-# 插件系统为内置功能，无需 extra，运行时加 --enable-plugins 即可
-```
-
-> 要求 Python 3.10+。可选依赖缺失时不会报错，对应维度返回 `null`/`0`/`false`。`provider=qwen`（默认）不需要安装 LiteLLM。
+> 要求 Python 3.10+。可选 CV 引擎缺失时相应指标会降级，显式要求 EXIF 或 XLSX 输出时需要安装对应扩展。`provider=qwen`（默认）不需要安装 LiteLLM。
 
 ## 快速开始
 
@@ -1047,43 +1074,57 @@ Windows 下通过管道读取 JSON 时，可给子进程设置 `PYTHONUTF8=1`，
 
 ## CLI 选项
 
-| 选项 | 说明 |
+CLI、MCP 和 Web GUI 均从构造评分器开始计算目录评分的 `summary.elapsed_ms`，到评分完成为止。扫描、EXIF 写回和导出耗时单独排除。
+
+<!-- BEGIN score-zh -->
+| 参数 | 说明 |
 |---|---|
-| `--top N` | 选取前 N 张高分图（默认 30） |
+| `--contract` | 单独使用，输出 JSON 调用契约。 |
+| `--check` | 单独使用检查环境，放在命令前可预检参数，不执行实际操作。 |
+| `-h` / `--help` | 显示当前命令帮助。 |
+| `DIRECTORY` | 待扫描目录。省略子命令时默认使用 `score`。 |
+| `--top N` | 按分数选前 N 张，默认 30。 |
 | `--threshold SCORE` | 分数阈值（替代 `--top`） |
-| `--export` | 复制高分图至导出目录 |
-| `--export-dir PATH` | 导出目标目录（默认 `./精选`；需搭配 `--export`，单独提供会被拒绝、退出码 1；相对路径以被扫描目录为基准解析，越出被扫描目录的路径会被拒绝，退出码 1） |
-| `--move` | 移动而非复制（需搭配 `--export`，单独提供会被拒绝、退出码 1） |
-| `--json` | 输出 JSON 清单到 stdout |
-| `--csv` | 输出 CSV 清单 |
-| `--output PATH` | JSON 清单输出到文件（需搭配 `--json`；越出被扫描目录的路径会被拒绝，退出码 1） |
-| `--csv-output PATH` | CSV 清单输出路径（需搭配 `--csv`；默认 `flashgaze_result.csv`；越出被扫描目录的路径会被拒绝，退出码 1） |
-| `--exif` | 将最终评分写回图片 EXIF 元数据（仅 JPEG/WebP；需 `pip install -e ".[exif]"`） |
-| `--no-exif-backup` | 写 EXIF 时不创建 `.flashgaze_backup` 原文件备份（危险：原地改写且无回滚点，须配合 `--force` 确认） |
-| `--force` | 危险操作确认开关，**语义随子命令而变**：`score` 下只需出现即可（`--no-exif-backup` 必须配合）；`cleanup` 下必须与 `--confirm-fingerprint` 同行，单独使用会在**评分开始之前**就以退出码 1 被拒 |
-| `--xlsx` | 额外生成 `.xlsx` 评分表（需 `pip install -e ".[xlsx]"`） |
-| `--xlsx-output PATH` | `.xlsx` 输出路径（需搭配 `--xlsx`；默认 `flashgaze_result.xlsx`；越出被扫描目录的路径会被拒绝，退出码 1） |
-| `--enable-plugins` | 启用插件评分阶段（自动发现内置与用户插件目录） |
-| `--plugin-dir PATH` | 额外插件目录，与内置及用户目录合并发现 |
 | `--no-vlm` | 禁用 VLM，仅用 CV（零 API 成本） |
-| `--vlm-provider 提供商` | VLM 提供商：`qwen`（默认）/ `openai` / `anthropic` / `ollama`。全部走内置 pin 直连层（无需 LiteLLM）；`.[vlm-multi]` 仅用于可选的 LiteLLM 后端 |
-| `--scene 场景` | 场景化评分模式：`auto`（默认）/ `portrait` / `landscape` / `still_life` |
 | `--enable-composition` | 启用构图评分 *（实验性）* |
 | `--enable-noise` | 启用 BRISQUE 无参考噪点评分 *（需 `cv-enhanced` extras——`opencv-contrib-python-headless`——以及 `flashgaze/models/brisque/` 随包分发的模型文件）* |
 | `--enable-color` | 启用色彩丰富度评分 |
 | `--enable-portrait` | 启用人像专项评分（人脸数 + 区域清晰度，加分 +3~5） *（需 face_recognition）* |
 | `--enable-dedup` | 启用 PHash 图片去重（相似图保留最高分） *（需 imagededup）* |
-| `--dedup-threshold N` | PHash 汉明距离阈值（默认 8，越小越严格） |
+| `--dedup-threshold N` | PHash 汉明距离阈值，默认 8。数值越小，去重匹配越严格。 |
+| `--no-downscale` | 按原始分辨率处理。默认在内存中把长边缩至不超过 2048 像素。 |
+| `--workers N` | CV 进程数和 VLM 线程数，默认 4。任务模式只允许单进程。 |
+| `--guard-min-sample N` | 启用 95% 删除比例护栏所需的最少评分记录数，默认 6，下限 1。仅 `cleanup` 使用。 |
+| `--vlm-provider PROVIDER` | VLM 提供商：`qwen`（默认）/ `openai` / `anthropic` / `ollama`。全部走内置 pin 直连层（无需 LiteLLM）。`.[vlm-multi]` 仅用于可选的 LiteLLM 后端 |
+| `--scene SCENE` | 场景化评分模式：`auto`（默认）/ `portrait` / `landscape` / `still_life` |
 | `--weights JSON` | 自定义权重 JSON，如 `'{"sharpness":0.5,"exposure":0.3,"composition":0.2}'`，可选 key：`composition`/`noise`/`color` |
-| `--workers N` | 并发工作进程数（默认 4）：CV 评分走进程池，VLM 调用走线程池 |
-| `--config-file PATH` | JSON 配置文件路径 |
-| `--verbose` | 详细日志（stderr；逐行输出 `进度 k/N`，替代终端进度条） |
-| `--no-downscale` | 禁用大图降采样，使用原始分辨率处理（默认长边超 2048px 时降采样以降低内存占用） |
-| `--api-key KEY` | VLM API Key（覆盖环境变量；会进入进程命令行，建议改用 `--api-key-file`） |
-| `--api-key-file PATH` | 从文件读取 VLM API Key（`-` 表示读 stdin），避免密钥进入进程命令行；与 `--api-key` 互斥（同传退出码 1） |
+| `--config-file PATH` | JSON 配置文件，同名键优先于 `FLASHGAZE_CONFIG_FILE` 指定的文件。 |
+| `--api-key KEY` | VLM API Key（覆盖环境变量。会进入进程命令行，建议改用 `--api-key-file`） |
+| `--api-key-file PATH` | 从文件读取 VLM API Key（`-` 表示读 stdin），避免密钥进入进程命令行。与 `--api-key` 互斥（同传退出码 1） |
 | `--api-base URL` | VLM 端点（覆盖环境变量） |
 | `--model NAME` | VLM 模型名称（覆盖环境变量） |
+| `--task ID` | 新建或续跑该任务，逐图保存结果，始终输出 JSON。 |
+| `--task-status ID` | 只读查询任务进度。 |
+| `--task-result ID` | 读取已完成图片的结果或最终报告。 |
+| `--task-budget SECONDS` | `--task` 本次运行的软时限，超时后完成当前图片再暂停。 |
+| `--task-retry-uncertain N` | 与 `--task` 一起使用，确认重试指定序号的未决 VLM 请求，可能重复计费。 |
+| `--export` | 复制高分图至导出目录 |
+| `--export-dir PATH` | 导出到扫描目录内，默认 `./精选`。命令行或配置文件显式指定目录时必须启用导出，否则预检和评分均返回 1。 |
+| `--move` | 移动入选文件。需要开启 `--export`，单独使用返回 1。 |
+| `--json` | 输出 JSON 清单到 stdout |
+| `--csv` | 输出 CSV 清单 |
+| `--output PATH` | 将 JSON 保存到扫描目录内。需要 `--json`，评分时仍向 stdout 输出报告。 |
+| `--csv-output PATH` | 指定扫描目录内的 CSV 路径，默认 `flashgaze_result.csv`，需要 `--csv`。 |
+| `--exif` | 将评分写回 JPEG 或 WebP 的 EXIF 元数据。需要 `exif` 扩展。 |
+| `--no-exif-backup` | 跳过 `.flashgaze_backup` 原图备份。无备份写入 EXIF 时必须加 `--force`。 |
+| `--force` | 确认无备份写回。使用 `--exif --no-exif-backup` 时必填。 |
+| `--xlsx` | 生成 Excel 评分表。需要 `xlsx` 扩展。 |
+| `--xlsx-output PATH` | 指定扫描目录内的 XLSX 路径，默认 `flashgaze_result.xlsx`，需要 `--xlsx`。 |
+| `--enable-plugins` | 启用内置评分插件。用户目录扫描默认关闭，设置 `FLASHGAZE_USER_PLUGINS=1` 可开启。 |
+| `--plugin-dir PATH` | 配合 `--enable-plugins` 指定额外的可信目录。加载插件会执行其中的代码。 |
+| `--verbose` | 详细日志（stderr。逐行输出 `进度 k/N`，替代终端进度条） |
 | `--version` | 显示版本号并退出 |
+<!-- END score-zh -->
 
 > **超大图**（默认超过 **6400 万像素**）在**解码前**即被拒：报告中该图 `error` 非空（`图片尺寸超限：…`）、分数 0，且不参与 VLM 评分；同批其余图照常评分，退出码不变。这是解压炸弹防护——一个几百字节的文件可以声明上亿像素，令解码器分配数 GB 内存。用 `FLASHGAZE_MAX_IMAGE_PIXELS` 调高上限（如 100MP+ 中画幅设 `200000000`），或置 `0` 恢复此前的无上限行为。
 
@@ -1093,23 +1134,30 @@ Windows 下通过管道读取 JSON 时，可给子进程设置 `PYTHONUTF8=1`，
 
 上表是 `score` 的参数面。`flashgaze cleanup` 复用评分旋钮（`--top`、`--threshold`、`--no-vlm`、`--workers`、`--scene`、`--json`、`--output` 等），并追加自己的一组：
 
-| 选项 | 说明 |
+<!-- BEGIN cleanup-zh -->
+| 参数 | 说明 |
 |---|---|
 | `--dry-run` | 只报告、不删除——**默认行为**（与 `--apply` 互斥） |
-| `--apply` | 实际移除低分图。不 unlink 任何文件：每张同卷改名进 `<工作空间>/.flashgaze_deleted/deleted_<UTC>_<pid>/`，并向 `<工作空间>/.flashgaze_deleted_<UTC>_<pid>.jsonl` 追加一条审计记录（原路径 / 回收站路径 / SHA256 / 大小 / 评分） |
-| `--force` | 越过 95% 批量删除护栏。**必须**与 `--confirm-fingerprint` 同行；单独使用会在**评分开始前**就以退出码 1 被拒（不在必然被拦的输入上白烧 VLM 算力） |
+| `--apply` | 实际移除低分图片。默认在同一卷内移入 `.flashgaze_deleted/`。工作区的 `.flashgaze_deleted_<UTC>_<pid>.jsonl` 会记录原路径、回收路径、SHA256、大小和评分。 |
+| `--force` | 允许越过 95% 删除比例上限。即使预览也需要同时提供 `--confirm-fingerprint`，否则在评分前返回 1。 |
 | `--confirm-fingerprint FP` | 与 `--force` 一起使用，取自已核对的 `--dry-run --json` 报告的 `summary.fingerprint`。强制删除时缺失或过期会整批拦截，退出码 1（MCP 侧 `status="blocked"`） |
-| `--no-recycle` | 直接删除而不进回收站（无回滚点），因此必须配 `--force` |
-| `--guard-min-sample N` | 护栏启用所需的最少评分图数（默认 6 = `CLEANUP_GUARD_MIN_SAMPLE`，下限钳到 1）。声明在共用的评分参数组里，故 `score` 也接受该旗，但它只约束删除护栏。护栏不可经配置关闭。使用 `--force` 时必须提供匹配的指纹 |
+| `--no-recycle` | 实际清理时直接删除，不可恢复。必须同时提供 `--force` 和 `--confirm-fingerprint`。 |
+| `--json` | 将报告写到 stdout。指定 `--output` 后仅在文件写入失败时回退到 stdout。 |
+| `--output PATH` | 将清理报告写入工作区内的文件，需搭配 `--json`。 |
+<!-- END cleanup-zh -->
 
 `flashgaze restore` 按审计清单整批回滚一次清理：
 
+<!-- BEGIN restore-zh -->
 | 参数 | 说明 |
 |---|---|
-| `MANIFEST`（位置参数） | `cleanup --apply` 写出的 `.flashgaze_deleted_<UTC>_<pid>.jsonl` |
-| `--dry-run` | 只报告将恢复哪些文件，不实际移动 |
-| `--json` | 输出含 `summary`、`restored`、`failed` 的 JSON。清单不存在时返回六字段错误，码为 1。CLI 未加 `--dry-run` 时实际恢复 |
-| `--verbose`、`--version` | 与 `score` 一致 |
+| `-h` / `--help` | 显示当前命令帮助。 |
+| `MANIFEST` | `cleanup --apply` 生成的 JSONL 审计清单路径。建议先加 `--dry-run` 预览。 |
+| `--dry-run` | 预览可恢复的文件。CLI 省略该开关会实际恢复文件。 |
+| `--json` | 输出含 `summary`、`restored` 和 `failed` 的 JSON。清单不存在时返回 1。 |
+| `--verbose` | 详细日志（stderr。逐行输出 `进度 k/N`，替代终端进度条） |
+| `--version` | 显示版本号并退出 |
+<!-- END restore-zh -->
 
 回收站目录与审计清单都以 `.` 开头，`iter_images` 会整体跳过：已删批次不会被后续 `score` / `export` / `cleanup` 二次拾取。
 
@@ -1218,25 +1266,42 @@ flashgaze ./landscapes --scene landscape --top 30 --json
 
 按需安装扩展。缺少 CV 增强依赖时部分指标会降级，要求输出 EXIF 或 XLSX 却缺少相应依赖时返回码为 6。
 
-| Extra | 安装 | 启用 | 新增能力 | 详见 |
-|---|---|---|---|---|
-| `mcp` | `pip install -e ".[mcp]"` | 安装后即内置 | 面向 AI 工具的 MCP Server | [MCP Server](#mcp-server) |
-| `cv-enhanced` | `pip install -e ".[cv-enhanced]"` | `--enable-noise` | BRISQUE 噪点评分 | [可选 CV 增强维度](#可选-cv-增强维度) |
-| `portrait` | `pip install -e ".[portrait]"` | `--enable-portrait` | 人脸人像加分 | 同上 |
-| `dedup` | `pip install -e ".[dedup]"` | `--enable-dedup` | PHash 去重 | 同上 |
-| `vlm-multi` | `pip install -e ".[vlm-multi]"` | 可选 LiteLLM 后端（`use_litellm=True`） | GPT-4o / Claude 3 / Ollama | [VLM 提供商](#vlm-提供商) |
-| `gui` | `pip install -e ".[gui]"` | `flashgaze-webui` | 浏览器 GUI | [Web GUI](#web-gui) |
-| `heic` | `pip install -e ".[heic]"` | 解码 HEIC/HEIF 时自动启用 | HEIC/HEIF 格式支持（pillow-heif） | [安装](#安装) |
-| `exif` | `pip install -e ".[exif]"` | `--exif`（`--no-exif-backup`） | 评分写回图片 EXIF（JPEG/WebP） | [CLI 选项](#cli-选项) |
-| `xlsx` | `pip install -e ".[xlsx]"` | `--xlsx`（`--xlsx-output`） | 生成 `.xlsx` 评分表 | [CLI 选项](#cli-选项) |
-| _插件_ | 内置，无 extra | `--enable-plugins`（`--plugin-dir`） | 可发现式插件评分阶段 | [CLI 选项](#cli-选项) |
-| `all` | `pip install -e ".[all]"` | 以上全部 | 一次安装除 `portrait` 与 `mcp` 外的全部（刻意为之，与迁移前 setup.py 一致） | — |
+<!-- BEGIN extras-zh -->
+| 扩展 | 安装 | 启用 | 功能 |
+|---|---|---|---|
+| `mcp` | `python -m pip install -e ".[mcp]"` | `python -m flashgaze.mcp_server` | 面向 AI 工具的 MCP Server |
+| `cv-enhanced` | `python -m pip install -e ".[cv-enhanced]"` | `--enable-noise` | BRISQUE 噪点评分 |
+| `portrait` | `python -m pip install -e ".[portrait]"` | `--enable-portrait` | 人脸人像加分 |
+| `dedup` | `python -m pip install -e ".[dedup]"` | `--enable-dedup` | PHash 去重 |
+| `vlm-multi` | `python -m pip install -e ".[vlm-multi]"` | `VLMClient(use_litellm=True)` | 适用于特殊端点的可选 LiteLLM 后端 |
+| `gui` | `python -m pip install -e ".[gui]"` | `flashgaze-webui` | 浏览器 GUI |
+| `heic` | `python -m pip install -e ".[heic]"` | 按需启用 | HEIC/HEIF 格式支持（pillow-heif） |
+| `exif` | `python -m pip install -e ".[exif]"` | `--exif` | 评分写回图片 EXIF（JPEG/WebP） |
+| `xlsx` | `python -m pip install -e ".[xlsx]"` | `--xlsx` | 生成 `.xlsx` 评分表 |
+| `all` | `python -m pip install -e ".[all]"` | 按需启用 | 安装除 `portrait` 和 `mcp` 之外的扩展 |
+<!-- END extras-zh -->
 
 **EXIF 写回**（`pip install -e ".[exif]"`）：`--exif` 将最终 0–100 分（及入选标记）写入图片 EXIF 的 `UserComment` 字段，另写 `ImageDescription`（ASCII 理由）与 `Software`（`FlashGaze/<provider>`）。仅 JPEG/WebP；加 `--no-exif-backup` 可跳过 `.flashgaze_backup` 原文件备份。
 
 **Excel 导出**（`pip install -e ".[xlsx]"`）：`--xlsx` 生成 `flashgaze_result.xlsx`（用 `--xlsx-output` 改路径），列与 CSV 报告一致。
 
-**插件系统**（内置）：`--enable-plugins` 启用插件评分阶段，自动发现 `flashgaze/plugins/builtin/` 与 `~/.flashgaze/plugins/`；`--plugin-dir` 追加额外目录。无需 `pip` extra。
+### 插件目录
+
+`--enable-plugins` 开启插件评分。内置插件随 FlashGaze 提供，无需额外安装。
+
+- 用户目录 `~/.flashgaze/plugins/` 的扫描默认关闭。设置 `FLASHGAZE_USER_PLUGINS=1` 可开启扫描。
+- `--plugin-dir PATH` 可添加一个可信目录，不依赖上述环境变量。两项设置可以同时使用。
+
+外部插件须声明 `__flashgaze_plugin__ = True`。加载插件会执行其中的 Python 代码，请只使用可信目录。
+
+```bash
+# 默认设置下只运行内置插件
+flashgaze score ./photos --no-vlm --enable-plugins
+# 仅本次运行同时扫描用户目录
+FLASHGAZE_USER_PLUGINS=1 flashgaze score ./photos --no-vlm --enable-plugins
+# 添加指定目录，保持用户目录扫描默认关闭
+flashgaze score ./photos --no-vlm --enable-plugins --plugin-dir ./trusted-plugins
+```
 
 ## MCP Server
 
@@ -1309,16 +1374,18 @@ FlashGaze 内置 MCP Server。安装 `pip install -e ".[mcp]"` 后，在 AI 工�
 
 ## Web GUI
 
-FlashGaze 提供基于 Gradio 的可选 Web GUI，把 CLI 的全部参数映射到界面控件，评分调用复用同一套 `HybridScorer`，不引入任何新的评分代码路径。配置文件在此同样生效：在服务进程环境中设置 `FLASHGAZE_CONFIG_FILE`，其值会作为配置文件层应用于每次评分（表单输入仍优先于它，遵循 CLI 参数 > 环境变量 > 配置文件 > 默认值）。
+FlashGaze 提供基于 Gradio 的可选 Web GUI，界面提供目录评分和导出，复用 `HybridScorer` 评分流程。插件、清理和恢复请使用 CLI。配置文件在此同样生效：在服务进程环境中设置 `FLASHGAZE_CONFIG_FILE`，其值会作为配置文件层应用于每次评分（表单输入仍优先于它，遵循 CLI 参数 > 环境变量 > 配置文件 > 默认值）。
 
 **安装与启动：**
 
+<!-- BEGIN launch-zh -->
 ```bash
-pip install -e ".[gui]"
+python -m pip install -e ".[gui]"
 flashgaze-webui
 ```
+<!-- END launch-zh -->
 
-> 已验证 gradio 6.24.0。
+> Gradio 6.24.0 已通过冒烟测试，6.33.0 已通过 Chromium 和 Firefox 浏览器测试。
 
 浏览器访问 `http://127.0.0.1:7860`。默认仅本机可访问，局域网访问需显式传 `--host 0.0.0.0`。
 
@@ -1398,30 +1465,32 @@ if result.returncode == 0:
 <details>
 <summary><b>环境变量</b></summary>
 
+<!-- BEGIN environment-zh -->
 | 变量 | 说明 | 默认值 |
 |---|---|---|
-| `FLASHGAZE_CONFIG_FILE` | **三入口共用的配置文件**：指向 JSON 配置文件的路径，在 `build_config` 内部作为 file 层加载——CLI、MCP Server、Web GUI 行为完全一致。与 CLI `--config-file` 同层（逐键合并，同时设置时 `--config-file` 的键优先）；仍低于其它环境变量。无默认路径探测：未设置即不加载。文件缺失/损坏记 WARNING 并回退默认值。 | 未设置 |
+| `FLASHGAZE_CONFIG_FILE` | CLI、MCP 和 Web GUI 共用的 JSON 配置文件路径。CLI 按键合并 `--config-file`，同名键以后者为准。其他环境变量优先于两份文件。默认不搜索配置文件，缺失或损坏时记录警告并跳过。 | — |
 | `FLASHGAZE_API_KEY` | VLM API Key（`--no-vlm` 模式不需要） | — |
 | `FLASHGAZE_API_BASE` | API 端点 | `https://dashscope.aliyuncs.com/compatible-mode/v1` |
 | `FLASHGAZE_MODEL` | 模型名称 | `qwen-vl-max` |
 | `FLASHGAZE_VLM_PROVIDER` | VLM 提供商：`qwen`/`openai`/`anthropic`/`ollama` | `qwen` |
 | `FLASHGAZE_SCENE` | 场景模式：`auto`/`portrait`/`landscape`/`still_life` | `auto` |
-| `FLASHGAZE_WEIGHTS` | 评分权重 JSON，如 `{"sharpness":0.5,"exposure":0.5}`——`sharpness`/`exposure` 必填，`composition`/`noise`/`color` 可选，自动归一化到总和 1 | 内置 `清晰度 0.5 / 曝光度 0.5` |
+| `FLASHGAZE_WEIGHTS` | 评分权重 JSON，如 `{"sharpness":0.5,"exposure":0.5}`——`sharpness`/`exposure` 必填，`composition`/`noise`/`color` 可选，自动归一化到总和 1 | `{"sharpness": 0.5, "exposure": 0.5}` |
 | `FLASHGAZE_DEDUP_THRESHOLD` | 去重（`--enable-dedup`）PHash 汉明距离阈值，越小越严格 | `8` |
-| `FLASHGAZE_ALLOW_PRIVATE_TARGETS` | **SSRF 逃生通道**：设为 `true` 可放行 VLM 端点解析到私网/链路本地/保留/组播地址（如自托管的 qwen/openai 兼容端点）。默认 `false`，对公网云 provider 维持防护。`ollama` 已默认放行私网目标，故此变量仅用于非 ollama 的自托管场景。 | `false` |
-| `FLASHGAZE_API_BASE_ALLOWLIST` | **端点白名单**：逗号分隔的主机后缀。**一旦提供即整体替换内置官方域名清单，不是追加**（默认清单：`dashscope.aliyuncs.com`、`dashscope-intl.aliyuncs.com`、`api.openai.com`、`api.anthropic.com`、`localhost`、`host.docker.internal`；值为空或非法时回落这六项）。只想加一个自托管域名而不再列出官方域名，六项官方端点就会开始告警——需一并列出才两者兼得。匹配口径为「主机相等或以 `.条目` 结尾」，故 `dashscope.aliyuncs.com.evil.com` **不会**误命中。 | 内置官方域名 |
-| `FLASHGAZE_MCP_ALLOWED_ROOTS` | `score_images`、`export_selected_images`、`score_uploaded_images`、`score_single_image` 和 `restore_workspace_images` 的允许根目录，多个目录用逗号分隔。 | MCP 服务器工作目录 |
-| `FLASHGAZE_ALLOW_UNTRUSTED_API_BASE` | 设为 `1`/`true`/`yes`/`on` 表示已确认当前 `api_base` 可信，非白名单端点不再告警（自托管 / 自建网关场景）。 | 未设置 |
+| `FLASHGAZE_ALLOW_PRIVATE_TARGETS` | 只对可信的自托管端点设为 `true`，允许解析到私网、链路本地、保留或组播地址。`ollama` 默认已允许私网目标。 | `false` |
+| `FLASHGAZE_API_BASE_ALLOWLIST` | 以逗号分隔的主机后缀会整体替换内置清单。请保留仍需信任的官方域名。空值或非法输入回落到默认清单，匹配限主机本身或其子域名。 | `dashscope.aliyuncs.com`, `dashscope-intl.aliyuncs.com`, `api.openai.com`, `api.anthropic.com`, `localhost`, `host.docker.internal` |
+| `FLASHGAZE_MCP_ALLOWED_ROOTS` | `score_images`、`export_selected_images`、`score_uploaded_images`、`score_single_image` 和 `restore_workspace_images` 的允许根目录，多个目录用逗号分隔。 | `cwd` |
+| `FLASHGAZE_ALLOW_UNTRUSTED_API_BASE` | 设为 `1`/`true`/`yes`/`on` 表示已确认当前 `api_base` 可信，非白名单端点不再告警（自托管 / 自建网关场景）。 | `false` |
 | `FLASHGAZE_TIMEOUT` | 请求超时（秒） | `30` |
 | `FLASHGAZE_WORKERS` | 并发工作进程数（CV 评分走进程池，VLM 调用走线程池） | `4` |
 | `FLASHGAZE_MAX_RETRIES` | VLM 重试次数（仅超时/连接错误） | `3` |
 | `FLASHGAZE_VLM_MAX_ADJUSTMENT` | VLM 补偿上限 | `10.0` |
 | `FLASHGAZE_VLM_BREAKER_THRESHOLD` | 批量熔断：连续 N 张 VLM 调用失败（或样本 ≥20 张且失败率 ≥80%）即熔断，剩余图跳过 VLM、以纯 CV 口径出分并在 cleanup 报告中标记。`0` = 关闭熔断。 | `5` |
-| `FLASHGAZE_VLM_TEMPERATURE` | VLM 采样温度，钳制到 `[0, 2]`（provider 层再钳制——Anthropic 上限 `1.0`）。默认固定为 0 以收敛采样随机性；配置文件置 `null` 表示完全不发送该参数（沿用服务端默认）。 | `0.0` |
-| `FLASHGAZE_VLM_SEED` | VLM 固定随机种子，仅对协议支持的 provider 注入（`qwen`/`openai`；Anthropic 协议无 `seed` 字段，Ollama 的 OpenAI 兼容层未承诺支持）。必须为非负整数；配置文件置 `null` 表示不发送。实际生效参数回显在 JSON 报告 `summary.vlm_sampling`。 | `42` |
-| `FLASHGAZE_MAX_IMAGE_PIXELS` | **解码像素预算**：头部声明的像素数超过此值的图片在**分配像素缓冲之前**即被拒（解压炸弹防护），降级为 `error` 占位而非 OOM。100MP+ 中画幅可调高；置 `0` 关闭本项目上限、沿用 Pillow 自带阈值（约 89M 告警 / 178M 抛错）。 | `64000000` |
-| `FLASHGAZE_USER_PLUGINS` | 设为 `1` 启用扫描用户插件目录 `~/.flashgaze/plugins`（默认关闭，防 RCE；显式 `--plugin-dir` 始终可用） | 未设置 |
-| `FLASHGAZE_BRISQUE_ALLOW_DOWNLOAD` | 设为 `1` 允许联网下载缺失的 BRISQUE 模型文件（限长并经 SHA256 校验；默认关闭——缺文件时优雅降级而非隐式联网） | 未设置 |
+| `FLASHGAZE_VLM_TEMPERATURE` | VLM 采样温度，钳制到 `[0, 2]`（provider 层再钳制——Anthropic 上限 `1.0`）。默认固定为 0 以收敛采样随机性。配置文件置 `null` 表示完全不发送该参数（沿用服务端默认）。 | `0.0` |
+| `FLASHGAZE_VLM_SEED` | 用于 `qwen` 和 `openai` 的非负整数随机种子。配置文件置 `null` 可省略。实际参数见 `summary.vlm_sampling`。 | `42` |
+| `FLASHGAZE_MAX_IMAGE_PIXELS` | **解码像素预算**：头部声明的像素数超过此值的图片在**分配像素缓冲之前**即被拒（解压炸弹防护），降级为 `error` 占位而非 OOM。100MP+ 中画幅可调高。置 `0` 关闭本项目上限、沿用 Pillow 自带阈值（约 89M 告警 / 178M 抛错）。 | `64000000` |
+| `FLASHGAZE_USER_PLUGINS` | 启用插件时设为 `1` 可扫描 `~/.flashgaze/plugins`，默认关闭。显式指定的 `--plugin-dir` 不受此变量影响。 | `false` |
+| `FLASHGAZE_BRISQUE_ALLOW_DOWNLOAD` | 设为 `1` 允许联网下载缺失的 BRISQUE 模型文件（限长并经 SHA256 校验。默认关闭——缺文件时优雅降级而非隐式联网） | `false` |
+<!-- END environment-zh -->
 
 文件配置格式见 `config.example.json`。`weights` 字段有三种设置途径：CLI `--weights`（JSON 字符串）、环境变量 `FLASHGAZE_WEIGHTS`、配置文件。配置文件对**三个入口**一致生效：CLI 用 `--config-file`，CLI / MCP / Web GUI 均可设 `FLASHGAZE_CONFIG_FILE`（同层逐键合并，同时设置时 `--config-file` 的键优先）。不会从工作目录自动探测任何默认配置文件名。
 
@@ -1429,17 +1498,19 @@ if result.returncode == 0:
 
 ## 返回码
 
+<!-- BEGIN exit-codes-zh -->
 | 码 | 含义 |
 |---|---|
 | `0` | 成功 |
-| `1` | 参数错误 |
+| `1` | 参数错误或安全护栏拦截。包括无备份写回缺确认、批量删除护栏、缺少或不匹配的指纹。清理被整体拦截时不会删除图片。 |
 | `2` | API 调用失败 *（保留码 — VLM 失败已降级为纯 CV）* |
 | `3` | 目录无效或无图片 |
-| `4` | 图片处理错误——评分阶段失败；单图失败降级为 `error` 字段，BRISQUE 模型完整性校验失败终止整批时也返回本码（见下方说明） |
+| `4` | 评分阶段失败，或 BRISQUE 模型完整性校验失败导致整批中止。单图失败通常记录在 `error` 字段。 |
 | `5` | 导出、输出、任务读写、删除或恢复失败，含部分失败。部分导出失败时查 `summary.export_failed` 和 `summary.export.failures`，CLI 恢复报告查 `summary.failed` 和 `failed`。导出失败与码 `7` 同时成立时本码优先 |
 | `6` | 配置错误（缺 API Key 等） |
-| `7` | EXIF 写入失败——至少一张图未成功写入；导出/清单照常产出，JSON 报告暴露 `summary.exif_failed` 与逐项 `summary.exif.failures` |
-| `8` | 未预期的内部错误——子命令抛出了未被自身收敛的异常。错误类型与信息以单行日志写入 stderr（`未预期的内部错误（<类型>）: <msg>`），进程绝不打印 traceback（堆栈仅在 DEBUG 级别输出，即需 `--verbose`） |
+| `7` | EXIF 写入失败——至少一张图未成功写入。导出/清单照常产出，JSON 报告暴露 `summary.exif_failed` 与逐项 `summary.exif.failures` |
+| `8` | 未预期的内部错误。CLI 在 stderr 单行记录类型和消息，使用 `--verbose` 可查看调试堆栈。 |
+<!-- END exit-codes-zh -->
 
 > 码 2 为保留码：VLM 调用失败降级为纯 CV（补偿 0）。单图损坏同样降级为该图 `error` 字段且 `score=0`，不中断流程；码 `4` 本身仅在整批评分失败（如 BRISQUE 模型完整性校验失败）时产生（见下方说明）。
 >
@@ -1457,20 +1528,23 @@ if result.returncode == 0:
 
 在仓库根目录安装一次开发依赖，之后运行第二条命令即可复现本地门禁。
 
+<!-- BEGIN verify-zh -->
 ```bash
 python -m pip install -e ".[mcp,gui,exif,heic,xlsx]" -r requirements-dev.txt
 python -m tools.verify
 ```
+<!-- END verify-zh -->
 
-`make verify` 调用同一入口。它依次执行 Ruff 检查与格式校验、本机和 Linux 视角的 mypy、文档守卫、带覆盖率的非 `e2e` 全量测试，再用独立的 pytest 进程复验六份快照。每轮 JUnit 必须记录每项快照恰好一次且通过。对照日志中的样本 SHA-256 可以核对多次执行是否使用同一组图片。只复验一轮快照可运行 `python -m tools.verify --golden`。
+`make verify` 调用同一入口。它依次执行 Ruff 检查与格式校验、本机、Linux 和 Windows 视角的 mypy、文档守卫、带覆盖率的非 `e2e` 全量测试，再用独立的 pytest 进程复验八份快照。每轮 JUnit 必须记录每项快照恰好一次且通过。对照日志中的样本 SHA-256 可以核对多次执行是否使用同一组图片。只复验一轮快照可运行 `python -m tools.verify --golden`。
 
 裸跑 `pytest` 使用 `pyproject.toml` 的 `testpaths = ["tests"]` 与 `-m "not e2e"`。显式 `-m` 会覆盖默认过滤。浏览器和性能基准单独运行，命令见下文。
 
 **CI 覆盖率与快照**
 
-- 12 个操作系统与 Python 版本组合均运行比对器、依赖方向、锚点计数测试和 MCP 签名快照。Ubuntu、Windows、macOS 的 Python 3.12 任务另装 `xlsx`，运行五项含实图评分的快照（`golden_cv`）。这三个任务还会复验全部六项，`junit-*` 产物中分别保存 `junit.xml` 与 `junit-golden.xml`。
+- 12 个操作系统与 Python 版本组合均运行比对器、依赖方向、锚点计数测试和 MCP 签名快照。Ubuntu、Windows、macOS 的 Python 3.12 任务另装 `xlsx`，运行七项使用图片夹具的快照（`golden_cv`）。这三个任务还会复验全部八项，`junit-*` 产物中分别保存 `junit.xml` 与 `junit-golden.xml`。
 - 主矩阵安装 `mcp,gui,exif,heic`。`.coveragerc` 的 80% 总门槛涵盖 `mcp_server`、`webui/app` 和 `exif_writer`。各 `coverage-*` 产物只含 `coverage.xml`。
-- push 和 PR 的 `extras` 在 pytest 失败或[覆盖率不达标](docs/extras-governance.md)时阻断，夜间 `extras-health` 在用例失败后继续采集。两者均排除 `golden_cv`，共用 [CI 依赖清单](.github/requirements-extras.txt) 并验证 `face_recognition_models` 能实际导入。非 CI 环境缺少 `pkg_resources` 时仍可能[阻塞 MCP 评分](docs/agent-context/pitfalls.md)。
+- 独立的 Codecov 任务通过 GitHub OIDC 上传 12 份主矩阵报告和 2 份 extras 报告。外部 fork PR 和 Dependabot PR 保留 CI 产物并跳过上传。上传失败不阻塞 CI，接收情况需按[提交和报告名](docs/extras-governance.md#3-趋势监控与可视化不阻塞合并)核对。
+- push 和 PR 的 `extras` 在 pytest 失败或[覆盖率不达标](docs/extras-governance.md)时阻断，夜间 `extras-health` 在用例失败后继续采集。两者均排除 `golden_cv`，共用 [CI 依赖清单](.github/requirements-extras.txt) 并验证 `face_recognition_models` 能实际导入。非 CI 环境缺少 `pkg_resources` 会使[人像评分不可用](docs/agent-context/pitfalls.md)，导入守卫会保留 MCP 输入流。
 - `requirements-dev.txt` 固定覆盖率和静态检查工具版本。Linux 能检查 Windows 上不可见的可执行位及部分平台类型差异，详见[平台陷阱](docs/agent-context/pitfalls.md) §3.7–§3.8、§3.16。
 
 ### Web GUI 测试分层
@@ -1481,10 +1555,16 @@ Gradio Web GUI 在纯逻辑测试（`tests/test_webui.py`）之上分三层覆�
 - **组件级**（`tests/test_webui_components.py`）：组件树与默认值、经 `demo.fns` 校验事件绑定（每个 `click`/`change` 的输入/输出顺序）、直接调用按钮背后的闭包处理器——表单装配、错误状态、筛选、导出与下载。随 CI `extras` job 运行。
 - **E2E**（`tests/e2e/`，marker `e2e`）：在临时端口启动真实 Gradio 服务，用 Playwright 驱动浏览器——表单交互（VLM 开关、`top` 输入）、错误提示、结果渲染（状态/JSON 摘要/表格/画廊）、筛选、导出与 JSON 下载。由阻塞的 CI `e2e` job 运行，覆盖 **Chromium 与 Firefox**（均为必选门禁）；WebKit 为可选。
 
+<!-- BEGIN browsers-zh -->
 ```bash
-pip install -e ".[gui,xlsx]" -r requirements-dev.txt -r requirements-e2e.txt
-# 安装所需浏览器二进制（Windows/macOS 去掉 --with-deps）
-python -m playwright install chromium firefox          # 必选门禁
+python -m pip install -e ".[gui,xlsx]" -r requirements-dev.txt -r requirements-e2e.txt
+python -m playwright install chromium firefox
+```
+<!-- END browsers-zh -->
+
+如需运行可选的 WebKit 测试，请再安装对应浏览器。Linux 环境缺少系统依赖时，可在安装命令中加 `--with-deps`。
+
+```bash
 python -m playwright install webkit                   # 可选，如需 WebKit
 pytest tests/test_webui_components.py -v     # 组件级（无需浏览器）
 pytest tests/e2e -m "e2e" -v --browser chromium       # E2E，Chromium（默认）
@@ -1495,26 +1575,34 @@ pytest tests/ -m "not e2e"                   # 与默认范围一致，排除全
 
 ## 性能基准
 
+<!-- BEGIN bench-zh -->
 ```bash
-pip install -r requirements-dev.txt        # 已含 pytest-benchmark
-pytest benchmarks/ -m "not bench_full" --benchmark-autosave
+python -m pip install -e . -r requirements-dev.txt
+python -m pytest benchmarks/ -m "not bench_full" --benchmark-disable-gc --benchmark-autosave
 ```
+<!-- END bench-zh -->
 
-性能基准位于顶层 `benchmarks/` 目录（pytest-benchmark；`pytest tests/` 不会收集它们）。`benchmark.yml` 工作流对每个 PR 做门禁：merge-base 基线与 PR head **在同一个 runner 上**先后运行，`mean` 回归超过 **15%** 即 CI 失败，并在 Job Summary 输出对比表。main 分支推送与 nightly 定时任务会把结果累积到 `gh-pages` 分支，在 `https://<org>.github.io/FlashGaze/dev/bench/` 渲染趋势图。基准清单、阈值调整与本地用法见 [docs/bench/README.md](docs/bench/README.md)。
+`pytest tests/` 不收集独立的 `benchmarks/` 套件。PR 在同一 runner 上按 **AB、BA、AB** 运行三组 quick 基准。A 为 merge-base，B 为当前检出版本。当两端 `flashgaze/` 的 Git 目录树不同，且同一用例至少两组的 B 平均耗时比 A **增加超过 15%**，即判回归并阻断 PR。目录树相同只记录波动。测试失败或对比无效仍会阻断。
+
+结果见 Job Summary，PR 产物保留 14 天。机器人只在有写权限的同仓 PR 维护一条报告评论。推送到 `main` 或 `master` 以及 nightly 运行继续更新 `gh-pages` 分支的 `dev/bench/`。115% 阈值仅供趋势观察，已关闭趋势评论。旧版 **Performance Alert** 邮件复盘和本地复测方法见[基准指南](docs/bench/README.md)。
 
 ## 类型检查
 
+<!-- BEGIN typecheck-zh -->
 ```bash
-pip install -r requirements-dev.txt
+python -m pip install -e . -r requirements-dev.txt
 python -m mypy
+python -m mypy --platform win32
 ```
+<!-- END typecheck-zh -->
 
 静态类型检查使用 mypy，CI 中由 `typecheck` job 执行（阻塞主流程）。配置位于 `pyproject.toml` 的 `[tool.mypy]`：已全面启用 **strict 严格模式**（`strict = true`），检查范围覆盖 `flashgaze` 包、`tests/` 与基准辅助脚本 `tools/bench/`——既定的逐阶段收紧路线图（按模块打开 `disallow_untyped_defs` → 全局加严 → 最终 `strict = true`）已全部完成。可选依赖（gradio / mcp / piexif 等）经 `ignore_missing_imports` overrides 处理，只装基础依赖即可得到与 CI 完全一致的结果。同样的检查在提交前也会由 pre-commit 钩子与 Makefile 在本地运行——见下方「本地代码质量守护」。
 
 ## 代码规范
 
+先安装[开发依赖](#测试)。
+
 ```bash
-pip install -r requirements-dev.txt
 python -m ruff format .        # 提交前先格式化
 python -m ruff check .
 ```
@@ -1525,8 +1613,9 @@ python -m ruff check .
 
 依赖安全扫描由独立的 `security.yml` 工作流执行，触发方式：**每个 pull request**（发现漏洞时该检查失败）、**每日定时**与**手动触发**（`workflow_dispatch`）。
 
-- **工具**：[pip-audit](https://github.com/pypa/pip-audit) 审计**已安装环境**——即 `pyproject.toml`（单一配置源）经 pip 解析后的真实传递依赖树——漏洞数据来自 OSV 与 PyPI advisory 数据库。
-- **失败策略**：核心（随产品分发）依赖发现已知 CVE 即该检查失败；失败是否真正阻塞合并取决于仓库分支保护配置——如需强制阻塞，可在 *Settings → Branches* 中将本检查（`Security`）设为 required status check。`requirements-dev.txt` 单独以**仅观察**模式扫描（`continue-on-error`）——dev 工具链不随产品分发。
+- [pip-audit](https://github.com/pypa/pip-audit) 检查已安装环境。独立文本审计发现已知漏洞或执行出错时，任务失败。
+- `pip-audit-report` 归档 JSON、文本、诊断日志及成功生成的 SARIF 2.1.0 报告。Code Scanning 上传失败不阻塞审计，外部 fork PR 跳过上传。可在任务摘要中分别核对生成和上传结果。
+- `requirements-dev.txt` 单独扫描，仅供观察。审计失败是否阻塞合并取决于仓库的分支保护配置。
 - **豁免机制**：确需临时豁免的漏洞在 `security.yml` 的 `PIP_AUDIT_IGNORE` 变量中集中声明并映射为 `--ignore-vuln`；每条豁免必须注明漏洞 ID、原因（如"版本上限为兼容刻意 pin，暂无修复版本"）与复审日期。
 - **与 Dependabot 的分工**：pip-audit 负责**发现**已知漏洞，`dependabot.yml` 负责**修复**（提出版本升级 PR）。
 
@@ -1534,21 +1623,21 @@ python -m ruff check .
 
 CI 的 `lint` / `typecheck` job 是真正能阻塞合并的闸门；仓库另外内置两套互补的本地守护，复用**完全相同**的命令（版本与规则统一来自 `pyproject.toml`，单一配置源、零漂移），使不合规提交在本地就被拦下：
 
-- **pre-commit 钩子**（`.pre-commit-config.yaml`）：每次 `git commit` 自动运行 `ruff check`、`ruff format --check`、`mypy` 与 `python -m tools.check_agents_md`（AGENTS.md 章节完整性 + 作用域文档存在性）。只需安装一次：
+- **pre-commit 钩子**（`.pre-commit-config.yaml`）：每次 `git commit` 自动运行 `ruff check`、`ruff format --check`、`mypy` 与 `python -m tools.check_agents_md`（AGENTS.md 章节完整性 + 作用域文档存在性）。安装[开发依赖](#测试)后，执行一次以下命令即可。
   ```bash
-  pip install -r requirements-dev.txt
   pre-commit install
   ```
   之后每个提交都会被拦截，直到四项检查全部通过。四个钩子均声明 `always_run: true`，因此**每次提交都会执行**，与改动的是哪些文件无关——覆盖面与 CI 一致。对所有文件手动运行：`pre-commit run --all-files`。
 
 - **Makefile**（一键手动检查，也便于本地复刻 CI）：
   ```bash
-  make check        # lint + format-check + typecheck + typecheck-posix
+  make check        # lint + format-check + typecheck + typecheck-posix + typecheck-windows
   make verify       # python -m tools.verify
   make lint         # python -m ruff check .
   make format       # python -m ruff format .
   make format-check # python -m ruff format --check .
   make typecheck    # python -m mypy
+  make typecheck-windows # python -m mypy --platform win32
   make typecheck-posix # python -m mypy --platform linux（复现 CI typecheck job 的 Linux 视角：
                       # mypy 按运行所在机器解析 typeshed 的 sys.platform 分支，换平台才看得见另一面）
   make test         # python -m pytest tests/ -q（内置默认口径，自动排除 e2e）
@@ -1589,7 +1678,7 @@ CI 的 `lint` / `typecheck` job 是真正能阻塞合并的闸门；仓库另外
    git push origin vx.y.z
    ```
 
-也可以在 **Actions** 页手动触发（`Run workflow`），但手动触发**恒为演练**——只构建与验证，不发布任何内容；真实发布必须打标签推送（手动触发时工作流运行在分支引用上，发布路径被刻意排除）。
+在 **Actions** 页选择 `Run workflow` 可演练构建、测试和[签名证明与 SBOM 生成](docs/agent-context/release.md)。手动运行始终跳过 PyPI 发布和 GitHub Release 创建。正式发布仅由版本标签推送触发。
 
 **认证方式（PyPI Trusted Publishing / OIDC）**：无需任何仓库 Secret。首次发布前，须在本项目的 PyPI 页面（*Publishing* 区块）注册一个 *Trusted Publisher*（受信任发布者），填写：
 

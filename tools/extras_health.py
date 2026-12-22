@@ -5,7 +5,7 @@
   - junit.xml     (pytest --junitxml 输出，可选；缺失时无法证明测试通过)
   - history.json  (gh-pages 上的历史快照，可选；首次显式传 []，损坏时拒绝覆盖)
   - --run-id / --pytest-outcome (夜间运行编号和 pytest 步骤真实 outcome)
-  - --config      (阈值参数 JSON，可选，覆盖内置默认值)
+  - --config      (可选 JSON，覆盖默认阈值和模块负责人)
 
 输出（写入 --out-dir 目录，供 workflow 消费）：
   - snapshot.json   本次快照（时间戳 + 各模块覆盖率）
@@ -20,7 +20,7 @@
   R4 临界 critical：判定集内任一模块 < CRIT_LINE(50%)，或 R2/R3 触发后未修复再持续 M_UNFIXED(2) 快照
   R5 恢复 recovered：含本次的连续 2 次有效采样中，判定集全 >= 70%，有实际执行、pytest 通过且无告警
 
-  R1/R2/R4/R5 的「模块」指 JUDGED_MODULES（= ci.yml 里带逐模块 --fail-under 的那 3 个）；
+  R1/R2/R4/R5 的「模块」指 JUDGED_MODULES（= coverage_policy 中设逐模块下限的 3 个）；
   其余 2 个可选模块仍进 snapshot / benchmark.json / Issue 表格，但只观测不判死。R3 不设模块范围。
 
 退出码：critical 返回 **2**（供调用方区分级别）。调用方若把「非零」一律当崩溃，
@@ -46,60 +46,21 @@ from itertools import pairwise
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
-# ── 治理对象：5 个可选模块（与 .coveragerc-extras 的 source 一致）──────────
-MODULES = [
-    "flashgaze.mcp_server",
-    "flashgaze.webui.app",
-    "flashgaze.core.xlsx_exporter",
-    "flashgaze.core.deduplicator",
-    "flashgaze.core.portrait_engine",
-]
+# 同时支持 python tools/extras_health.py 和 history reader 的包导入。
+if __package__:
+    from . import coverage_policy as policy
+else:
+    import coverage_policy as policy
 
-# ── 判定集：R1/R2/R4/R5 只对这些模块生效 ─────────────────────────────────
-# 逐字等于 ci.yml 里带 `--fail-under=` 的模块集合（由
-# tests/test_coverage_gate_contract.py 钉住，补/删逐模块 floor 时不同步就判红）。
-# deduplicator / portrait_engine 刻意留在 MODULES 里进快照与趋势图，但**只观测不判死**：
-# 它们的实测值来自「本地/CI 装不上 imagededup、face_recognition」的降级口径（见
-# docs/extras-governance.md §2.1），而 R1/R4 按「任一模块」的绝对线判定 —— 二者叠加会让
-# 一个测量口径问题伪装成质量临界（CI run 40134963461 的 R4 即 portrait 47.62% 触发）。
-# 代价须知情：这两个模块真实跌破 60% 甚至 50% 都不再自动告警/加锁，靠人看趋势图。
-JUDGED_MODULES = (
-    "flashgaze.mcp_server",
-    "flashgaze.webui.app",
-    "flashgaze.core.xlsx_exporter",
-)
-
-# 模块 owner（用于自动指派清理 Issue）。占位为 GitHub 用户名或团队 slug；
-# 落地时替换为实际负责人，留空字符串表示暂不指派。
-MODULE_OWNERS = {
-    "flashgaze.mcp_server": "",
-    "flashgaze.webui.app": "",
-    "flashgaze.core.xlsx_exporter": "",
-    "flashgaze.core.deduplicator": "",
-    "flashgaze.core.portrait_engine": "",
-}
-
-DEFAULT_CONFIG = {
-    "abs_warn": 60.0,  # R1 绝对下限（%）
-    "drop_pp": 5.0,  # R2 相邻夜间采样的劣化幅度（百分点）
-    "n_drop": 3,  # R2 连续劣化快照数
-    "k_fail": 3,  # R3 同一用例持续失败运行数
-    "crit_line": 50.0,  # R4 临界绝对下限（%）
-    "m_unfixed": 2,  # R4 触发后未修复的持续快照数
-    "recover_line": 70.0,  # R5 恢复绝对下限（%）
-    "recover_clean": 2,  # R5 连续无失败快照数
-}
-
-
-# 每个可选模块在 coverage.xml 中的「源码根下相对路径前缀」（与 .coveragerc-extras
-# 的 source=flashgaze 一致；filename 相对该根，如 mcp_server/__init__.py）。
-# 用路径前缀匹配而非完整文件名，兼容包内多文件（如 mcp_server/*.py）。
+MODULES = list(policy.MODULE_PATHS)
+JUDGED_MODULES = policy.JUDGED_MODULES
+DEFAULT_CONFIG = policy.HEALTH_RULES
+DEFAULT_OWNER = "QianQianLuLu1"
+# 用模块点号名覆盖默认负责人，例如 {"flashgaze.webui.app": "username"}。
+MODULE_OWNERS: dict[str, str] = {}
 MODULE_PATH_PREFIX = {
-    "flashgaze.mcp_server": "mcp_server",
-    "flashgaze.webui.app": "webui/app",
-    "flashgaze.core.xlsx_exporter": "core/xlsx_exporter",
-    "flashgaze.core.deduplicator": "core/deduplicator",
-    "flashgaze.core.portrait_engine": "core/portrait_engine",
+    name: path.removeprefix("flashgaze/").removesuffix(".py")
+    for name, path in policy.MODULE_PATHS.items()
 }
 
 _BRANCH_RE = re.compile(r"\((\d+)/(\d+)\)")  # 解析 condition-coverage="50% (1/2)"
@@ -147,7 +108,7 @@ def _collect_coverage(root: ET.Element, result: dict[str, dict]) -> None:
     if root.tag != "coverage":
         raise ValueError("缺少 coverage 根元素")
     for cls in root.iter("class"):
-        filename = (cls.get("filename") or "").replace("\\", "/")
+        filename = (cls.get("filename") or "").replace("\\", "/").removeprefix("flashgaze/")
         if not filename:
             continue
         match = next(
@@ -339,8 +300,34 @@ class Decision:
     )  # {create_issue, write_lock, clear_lock, close_issue}
     warnings: list[dict] = field(default_factory=list)  # 触发的规则明细
     criticals: list[dict] = field(default_factory=list)
+    assignees: list[str] = field(default_factory=list)
     issue_text: str = ""
     snapshot: dict = field(default_factory=dict)
+
+
+def _assignees(alerts: list[dict], overrides: object) -> list[str]:
+    """仅从受信任的模块配置取 GitHub 用户名。R3 的测试名不能成为用户名。"""
+    owners = dict(MODULE_OWNERS)
+    if isinstance(overrides, dict):
+        owners.update(overrides)
+    else:
+        print("[extras_health] module_owners 必须为对象，使用默认配置", file=sys.stderr)
+    logins: dict[str, str] = {}
+    for alert in alerts:
+        module = alert["module"]
+        owner = owners.get(module, DEFAULT_OWNER) if module in MODULES else DEFAULT_OWNER
+        if (
+            not isinstance(owner, str)
+            or not re.fullmatch(r"[a-zA-Z0-9](?:-?[a-zA-Z0-9]){0,38}", owner)
+            or len(owner) > 39
+        ):
+            print(
+                f"[extras_health] module_owners 中 {module} 的用户名无效，使用默认负责人",
+                file=sys.stderr,
+            )
+            owner = DEFAULT_OWNER
+        logins.setdefault(owner.casefold(), owner)
+    return list(logins.values())
 
 
 def evaluate(
@@ -494,6 +481,7 @@ def evaluate(
         actions=actions,
         warnings=warnings,
         criticals=criticals,
+        assignees=_assignees(warnings + criticals, cfg.get("module_owners", {})),
         issue_text=issue_text,
         snapshot=snapshot,
     )
@@ -576,6 +564,7 @@ def write_outputs(out_dir: Path, decision: Decision, history: list[dict]) -> Non
                 "actions": decision.actions,
                 "warnings": decision.warnings,
                 "criticals": decision.criticals,
+                "assignees": decision.assignees,
                 "issue_text": decision.issue_text,
             },
             ensure_ascii=False,
@@ -592,6 +581,27 @@ def write_outputs(out_dir: Path, decision: Decision, history: list[dict]) -> Non
 
 
 # ── 入口 ──────────────────────────────────────────────────────────────────
+def _health_config(path: Path | None) -> dict:
+    """只使用可计算的规则。损坏或类型错误的配置不能阻断告警。"""
+    if path is None:
+        return dict(DEFAULT_CONFIG)
+    try:
+        settings = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(settings, dict):
+            raise TypeError("配置必须为 JSON 对象")
+        cfg = {**DEFAULT_CONFIG, **settings}
+        for key, minimum in (("n_drop", 2), ("k_fail", 1), ("m_unfixed", 0), ("recover_clean", 1)):
+            if type(cfg[key]) is not int or cfg[key] < minimum:
+                raise ValueError(f"{key} 须为不小于 {minimum} 的整数")
+        for key in ("abs_warn", "crit_line", "recover_line", "drop_pp"):
+            if type(cfg[key]) not in (int, float) or not 0 <= cfg[key] <= 100:
+                raise ValueError(f"{key} 须在 0 到 100 之间")
+        return cfg
+    except (TypeError, ValueError, OSError) as exc:
+        print(f"[extras_health] --config 无效，使用内置默认值: {exc}", file=sys.stderr)
+        return dict(DEFAULT_CONFIG)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="FlashGaze extras health evaluator")
     parser.add_argument("--coverage", required=True, type=Path, help="coverage.xml 路径")
@@ -605,7 +615,7 @@ def main(argv: list[str] | None = None) -> int:
         "--pytest-outcome", choices=("success", "failure"), help="pytest 步骤的 outcome"
     )
     parser.add_argument(
-        "--config", required=False, type=Path, help="阈值配置 JSON（可选，覆盖默认）"
+        "--config", required=False, type=Path, help="阈值与模块负责人 JSON（可选，覆盖默认）"
     )
     try:
         args = parser.parse_args(argv)
@@ -621,15 +631,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[extras_health] history.json 校验失败，未追加本次快照: {exc}", file=sys.stderr)
         return 1
 
-    cfg = dict(DEFAULT_CONFIG)
-    if args.config and args.config.exists():
-        try:
-            cfg.update(json.loads(args.config.read_text(encoding="utf-8")))
-        except (json.JSONDecodeError, UnicodeDecodeError, OSError) as e:
-            # LOW-6: 阈值配置损坏/不可读时按内置默认值继续判定（stderr 告警），
-            # 不让脚本在产出判定前裸崩；上游需留意告警修正配置。
-            print(f"[extras_health] --config 解析失败，使用内置默认阈值: {e}", file=sys.stderr)
-
+    cfg = _health_config(args.config)
     modules = parse_coverage(args.coverage)
     failures, junit_valid = parse_junit(args.junit) if args.junit else ([], False)
     decision = evaluate(

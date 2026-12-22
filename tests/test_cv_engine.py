@@ -41,6 +41,21 @@ from flashgaze.defaults import (
     EXPOSURE_DARK_THRESHOLD,
 )
 from flashgaze.utils.image_io import downscale_if_needed
+from tests.image_fixtures import write_image
+
+
+def test_generated_image_preserves_unicode_path_and_encoding(tmp_path: Path) -> None:
+    """保留 OpenCV 的 JPEG 参数与编码结果，路径交给 Python 打开。"""
+    path = tmp_path / "测试图片.jpg"
+    data = np.random.default_rng(1).integers(0, 256, (32, 24, 3), dtype=np.uint8)
+    params = [cv2.IMWRITE_JPEG_QUALITY, 85]
+    write_image(path, data, params)
+    ok, expected = cv2.imencode(".jpg", data, params)
+    assert ok
+    assert path.read_bytes() == expected.tobytes()
+    with pytest.raises(FileNotFoundError):
+        write_image(tmp_path / "缺失目录" / "图.png", data)
+
 
 # ---------- 清晰度 ----------
 
@@ -102,7 +117,7 @@ def test_exposure_boundary_excludes_threshold(tmp_path: Path) -> None:
     boundary = EXPOSURE_BRIGHT_THRESHOLD  # 225
     img = np.full((64, 64), boundary, dtype=np.uint8)
     p = str(tmp_path / "boundary.png")
-    cv2.imwrite(p, img)
+    write_image(p, img)
     score = CVEngine().compute_exposure(p)
     # 225 属于中间灰度，曝光分应较高（不被判为过曝）
     assert score > 60.0, f"边界值 {boundary} 应属中间灰度，曝光分应高，实际: {score}"
@@ -113,12 +128,12 @@ def test_exposure_boundary_dark_threshold(tmp_path: Path) -> None:
     boundary = EXPOSURE_DARK_THRESHOLD  # 30
     img = np.full((64, 64), boundary, dtype=np.uint8)
     p = str(tmp_path / "dark_boundary.png")
-    cv2.imwrite(p, img)
+    write_image(p, img)
     score = CVEngine().compute_exposure(p)
     # 30 属于中间灰度（[:DARK] 不含 30），曝光分应高于全黑图
     black = np.zeros((64, 64), dtype=np.uint8)
     p_black = str(tmp_path / "black.png")
-    cv2.imwrite(p_black, black)
+    write_image(p_black, black)
     black_score = CVEngine().compute_exposure(p_black)
     assert score > black_score, f"值 {boundary} 不应被算作过暗"
 
@@ -178,7 +193,7 @@ def _make_large_noise_img(path: str, size: tuple[int, int], seed: int) -> None:
     """生成大尺寸高频噪声图（高拉普拉斯方差，清晰度高）。"""
     rng = np.random.default_rng(seed)
     noise = rng.integers(0, 256, size=size, dtype=np.uint8)
-    cv2.imwrite(path, noise)
+    write_image(path, noise)
 
 
 def _make_large_blurry_img(path: str, size: tuple[int, int], seed: int) -> None:
@@ -186,17 +201,17 @@ def _make_large_blurry_img(path: str, size: tuple[int, int], seed: int) -> None:
     rng = np.random.default_rng(seed)
     noise = rng.integers(0, 256, size=size, dtype=np.uint8)
     blurred = cv2.GaussianBlur(noise, (51, 51), 0)
-    cv2.imwrite(path, blurred)
+    write_image(path, blurred)
 
 
 def _make_large_dark_img(path: str, size: tuple[int, int]) -> None:
     """生成大尺寸全黑图（曝光度极低）。"""
-    cv2.imwrite(path, np.zeros(size, dtype=np.uint8))
+    write_image(path, np.zeros(size, dtype=np.uint8))
 
 
 def _make_large_midgray_img(path: str, size: tuple[int, int]) -> None:
     """生成大尺寸中间灰度图（曝光度良好）。"""
-    cv2.imwrite(path, np.full(size, 128, dtype=np.uint8))
+    write_image(path, np.full(size, 128, dtype=np.uint8))
 
 
 def _file_hash(path: str) -> str:
@@ -665,9 +680,7 @@ def test_load_brisque_no_model_returns_none(
     assert cvm._load_brisque() is None
 
 
-def test_load_brisque_create_factory(
-    brisque_state: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_load_brisque_create_factory(brisque_state: None, monkeypatch: pytest.MonkeyPatch) -> None:
     """优先走 create() 工厂（OpenCV 5.0 直接构造 compute 会炸，见源码注释）。"""
     created: dict[str, tuple[str, str]] = {}
 
@@ -677,7 +690,9 @@ def test_load_brisque_create_factory(
             created["args"] = (model, rng)
             return object()
 
-    pair = tuple(tmp_path / name for name in cvm._BRISQUE_FILENAMES)
+    # 这里验证字符串路径重载，避免 Windows 用户的临时目录触发内存重载。
+    # 两个重载的真实评分等价性由 test_noise.py 在中文目录中验证。
+    pair = tuple(Path("model-fixture") / name for name in cvm._BRISQUE_FILENAMES)
     monkeypatch.setattr(cvm, "_BRISQUE_API", _Api)
     monkeypatch.setattr(cvm, "_resolve_model_pair", lambda: pair)
 

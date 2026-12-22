@@ -777,6 +777,16 @@ def build_config(
     file_cfg（CLI --config-file）与之同层逐键合并、显式键优先。未设置该环境
     变量时不做任何默认路径探测。
     """
+    config, _ = build_config_with_sources(directory, file_cfg, **overrides)
+    return config
+
+
+def build_config_with_sources(
+    directory: str,
+    file_cfg: dict[str, Any] | None = None,
+    **overrides: Any,
+) -> tuple[Config, frozenset[str]]:
+    """一次装配，同时返回显式提供过的字段名。来源信息不进入 Config 或任务指纹。"""
     defaults = default_config_dict()
     env = merge_env()
     logger = get_logger()
@@ -916,4 +926,5 @@ def build_config(
 
     # FIX(#C-15): 收尾硬校验权重总和 > 0，零和权重会让全部评分无意义，响亮失败。
     _validate_weights(config)
-    return config
+    explicit = file_cfg.keys() | env.keys() | {k for k, v in overrides.items() if v is not None}
+    return config, frozenset(explicit & valid)

@@ -12,6 +12,7 @@ job 与本地默认命令）完全不会收集到本目录；运行方式见 doc
 
 from __future__ import annotations
 
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -31,6 +32,34 @@ SMALL_COUNT = 8
 # quick 批量：20 张小图，单轮秒级；full 批量：100 张大图，对齐 docs/bench 历史口径
 BATCH_SMALL_COUNT = 20
 BATCH_FULL_COUNT = 100
+_SELECTED = pytest.StashKey[list[str]]()
+
+
+def pytest_sessionstart() -> None:
+    """在执行基准的解释器中核对实际导入路径，避免基线也测到当前 checkout。"""
+    root = os.environ.get("FLASHGAZE_BENCH_EXPECTED_ROOT")
+    if root is None:
+        return
+
+    import flashgaze
+
+    expected = (Path(root) / "flashgaze" / "__init__.py").resolve()
+    actual = Path(flashgaze.__file__).resolve()
+    if actual != expected:
+        raise pytest.UsageError(f"基准导入路径不符，预期 {expected}，实际 {actual}")
+    print(f"flashgaze.__file__ = {actual}")
+
+
+def pytest_collection_finish(session: pytest.Session) -> None:
+    """保留 marker 筛选后的用例，防止同一项在所有轮次都被跳过。"""
+    if "FLASHGAZE_BENCH_EXPECTED_ROOT" in os.environ:
+        session.config.stash[_SELECTED] = [item.nodeid for item in session.items]
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_benchmark_update_json(config: pytest.Config, output_json: dict[str, object]) -> None:
+    if _SELECTED in config.stash:
+        output_json["selected_cases"] = config.stash[_SELECTED]
 
 
 def _make_image(path: Path, width: int, height: int, rng: np.random.Generator, tint: int) -> None:
@@ -119,7 +148,7 @@ def batch_small_dir(bench_root: Path) -> str:
 
 @pytest.fixture(scope="session")
 def batch_full_dir(bench_root: Path) -> str:
-    """100 张 2000x1500 大图的批量评分目录（bench_full，仅 nightly 生成）。
+    """100 张 2000x1500 大图的批量评分目录（bench_full，nightly 或手动全量运行）。
 
     优先复用 tools/bench/images/（由 tools/bench/make_images.py 产出，CI 中经
     actions/cache 缓存）；该目录不存在（本地首次运行或缓存未命中）时，调用

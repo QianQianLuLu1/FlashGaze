@@ -11,7 +11,9 @@ import json
 from pathlib import Path
 from typing import Any
 
-GOLDEN_DIR = Path(__file__).resolve().parent / "golden"
+from tests import REPO_ROOT
+
+GOLDEN_DIR = REPO_ROOT / "tests" / "golden"
 FIXTURES_DIR = GOLDEN_DIR.parent / "fixtures"
 
 
@@ -84,8 +86,48 @@ def _csv(text: str, root: str, newline: str) -> str:
     return _render_csv(rows, "\n")
 
 
+def _normalize_tool_states(data: dict[str, Any], root: str) -> None:
+    for state in ("success", "partial"):
+        export = data[f"export_selected_images.{state}"]["details"]
+        export["dest_dir"] = _path(export["dest_dir"], root)
+        for item in export.get("failures", []):
+            item["path"] = _path(item["path"], root)
+        restore = data[f"restore_workspace_images.{state}"]
+        summary = restore["summary"]
+        summary["manifest"] = _path(summary["manifest"], root)
+        for item in restore["details"]["restored"]:
+            for key in ("original_path", "trash_path"):
+                item[key] = _path(item[key], root)
+
+    for state in ("success", "blocked", "partial"):
+        cleanup = data[f"cleanup_workspace_images.{state}"]
+        assert cleanup["summary"]["workspace"] == root
+        cleanup["summary"]["workspace"] = "<WS>"
+        details = cleanup["details"]
+        for item in details.get("delete_failures", []):
+            item["path"] = _path(item["path"], root)
+        for index, line in enumerate(details["blocked_files"]):
+            # 仅替换已知的单个临时文件路径，保留其后的错误文案。
+            prefix = next(
+                (
+                    root + sep + "gray.jpg"
+                    for sep in ("/", "\\")
+                    if line.startswith(root + sep + "gray.jpg (")
+                ),
+                None,
+            )
+            assert prefix, f"被拦截的路径错误: {line}"
+            details["blocked_files"][index] = _path(prefix, root) + line[len(prefix) :]
+
+
 def _normalize_report(name: str, data: dict[str, Any], root: str) -> None:
-    if name == "score_json.txt":
+    if name == "mcp_tool_states.json":
+        _normalize_tool_states(data, root)
+        groups = [
+            data[f"{tool}.success"]["images"]
+            for tool in ("score_images", "score_single_image", "score_uploaded_images")
+        ]
+    elif name in {"score_json.txt", "webui_report.json"}:
         groups = [data["images"]]
     elif name == "cleanup_dry_run.json":
         assert data["summary"]["workspace"] == root
@@ -113,11 +155,32 @@ def _normalize_report(name: str, data: dict[str, Any], root: str) -> None:
                 image["resolved_path"] = _path(image["resolved_path"], root)
 
 
+def _check_elapsed(summary: dict[str, Any]) -> None:
+    elapsed = summary.pop("elapsed_ms")
+    assert type(elapsed) is int and elapsed >= 0, f"无效的 summary.elapsed_ms: {elapsed!r}"
+
+
 def _check_runtime(name: str, data: dict[str, Any]) -> None:
     """真实计时只能为非负整数。清理指纹先用未归一的原路径重算再移出快照。"""
     from flashgaze.core.cleanup import pending_fingerprint
 
     if name == "mcp_schema.json":
+        return
+    if name == "mcp_tool_states.json":
+        for tool in ("score_images", "score_uploaded_images"):
+            _check_elapsed(data[f"{tool}.success"]["summary"])
+        # 此工作区只有 gray.jpg，分数低于 100。三条路径必须绑定同一非空候选集。
+        for state in ("success", "blocked", "partial"):
+            cleanup = data[f"cleanup_workspace_images.{state}"]
+            summary = cleanup["summary"]
+            expected = pending_fingerprint([Path(summary["workspace"]) / "gray.jpg"])
+            assert summary.pop("fingerprint") == expected, "清理指纹不符"
+            if state == "blocked":
+                blocked = cleanup["details"]["blocked_files"]
+                assert f"confirm_fingerprint={expected}" in cleanup["message"], "消息指纹不符"
+                assert len(blocked) == 1 and f"--confirm-fingerprint {expected}" in blocked[0]
+                cleanup["message"] = cleanup["message"].replace(expected, "<FP>")
+                blocked[0] = blocked[0].replace(expected, "<FP>")
         return
     if name == "mcp_responses.json":
         summary = data["score_images_success"]["summary"]
@@ -133,8 +196,7 @@ def _check_runtime(name: str, data: dict[str, Any]) -> None:
             assert summary["mode"] == "dry_run"
             paths = [item["path"] for item in data["pending_delete"]]
             assert summary.pop("fingerprint") == pending_fingerprint(paths), "待删清单指纹不符"
-    elapsed = summary.pop("elapsed_ms")
-    assert type(elapsed) is int and elapsed >= 0, f"无效的 summary.elapsed_ms: {elapsed!r}"
+    _check_elapsed(summary)
     if name == "mcp_responses.json":
         # 原快照中成功评分的耗时以 0 占位，cleanup_blocked 的固定 0 则必须原样比对。
         summary["elapsed_ms"] = 0

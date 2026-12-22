@@ -56,8 +56,7 @@ def is_within(path: str | Path, root: str | Path) -> bool:
     （越界）即 False；``OSError`` 不捕获向上传播（与既有实现一致）。
     """
     try:
-        Path(path).resolve().relative_to(Path(root).resolve())
-        return True
+        return is_within_resolved(Path(path).resolve(), Path(root).resolve())
     except ValueError:
         return False
 
@@ -67,8 +66,8 @@ def is_within_any(path: str | Path, roots: Iterable[str | Path]) -> bool:
     target = Path(path).resolve()
     for root in roots:
         try:
-            target.relative_to(Path(root).resolve())
-            return True
+            if is_within_resolved(target, Path(root).resolve()):
+                return True
         except ValueError:
             continue
     return False

@@ -6,6 +6,7 @@ from importlib import util
 from pathlib import Path
 from typing import Any
 
+from flashgaze.core.response import response
 from flashgaze.defaults import ENV_API_KEY
 from flashgaze.models.schemas import Config, ExitCode
 from flashgaze.utils.net_guard import check_api_base
@@ -42,14 +43,7 @@ def advice(kind: str) -> dict[str, Any]:
 
 
 def failure(code: ExitCode, message: str, kind: str = "invalid_arguments") -> dict[str, Any]:
-    return {
-        "status": "error",
-        "code": int(code),
-        "message": message,
-        "summary": {},
-        "images": None,
-        "details": advice(kind),
-    }
+    return response(status="error", code=code, message=message, details=advice(kind))
 
 
 def _capabilities() -> dict[str, bool]:
@@ -82,14 +76,7 @@ def check_environment(
     pending = list(deferred or ())
     alerts = list(warnings or ())
     details: dict[str, Any] = {"checks": checks, "warnings": alerts, "deferred": pending}
-    report: dict[str, Any] = {
-        "status": "success",
-        "code": int(ExitCode.SUCCESS),
-        "message": None,
-        "summary": {"total": len(images)} if images is not None else {},
-        "images": None,
-        "details": details,
-    }
+    report = response(summary={"total": len(images)} if images is not None else {}, details=details)
 
     def reject(code: ExitCode, message: str, kind: str) -> dict[str, Any]:
         result = failure(code, message, kind)

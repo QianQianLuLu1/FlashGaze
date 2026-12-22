@@ -18,13 +18,13 @@
   ``BrisqueIntegrityError``、构造期 ValueError）向上抛出**不包装**，
   「异常 → 码」分支按错误语义留入口层（CLI 的构造期/评分期二分映射、
   MCP 的六字段收敛、WebUI 的元组文案均保留在各自入口）；
-- **不在 spawn worker 导入链上**——本模块仅被入口层（mcp_server / cli /
-  webui）导入，worker 按 ``module+qualname`` 重导入的 ``hybrid_scorer``
+- **不在 spawn worker 导入链上**——本模块由清理、任务和入口层导入，
+  worker 按 ``module+qualname`` 重导入的 ``hybrid_scorer``
   不触及本模块（§3.13 导入预算红线）；
 - ``build_config`` 装配链零触碰（CR-9：ScoringOptions → to_config_kwargs
   三条硬约束不经过本模块）。
 
-依赖方向：core 内下层（cleanup.exclusion_dirs / factory.make_scorer /
+依赖方向：core 内下层（factory.make_scorer /
 utils.image_io / models / core.vlm_client 的纯函数）。
 """
 
@@ -36,7 +36,6 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from flashgaze.core.cleanup import exclusion_dirs
 from flashgaze.core.factory import make_scorer
 from flashgaze.core.hybrid_scorer import HybridScorer
 from flashgaze.core.selection import mark_selected
@@ -62,6 +61,27 @@ class PreparedBatch:
     workspace: Path
     config: Config = field(repr=False)
     images: list[str] = field(default_factory=list)
+
+
+def exclusion_dirs(config: Config, ws: Path) -> set[Path]:
+    """返回目录扫描时应排除的目录集合（导出副本目录 + EXIF 备份目录）。
+
+    与 `run_cleanup` / `cleanup_workspace_images` 的排除约定保持单一真源，供
+    score / export / cleanup 三入口统一调用，避免把 `./精选` 副本或 `.flashgaze_backup`
+    备份图重新扫描、评分并污染统计或生成重复导出文件（C-01）。
+
+    ws 须为已 resolve 的 workspace 路径。相对 `export_dir` 解析到 ws 自身
+    （导出目录本就位于 workspace 内，不受调用时的 CWD 影响）；绝对路径则按
+    原值 resolve。backup 为 ws/".flashgaze_backup"（os.walk 内隐藏目录跳过已
+    覆盖，但显式传入解析后的绝对路径可让 `iter_images` 的 relative_to 比对更健壮）。
+    排除基于解析后的绝对路径比较，由 `iter_images` 内部 `relative_to` 完成。
+    """
+    export_dir = Path(config.export_dir)
+    export_dir = (
+        (ws / export_dir).resolve() if not export_dir.is_absolute() else export_dir.resolve()
+    )
+    backup_dir = (ws / ".flashgaze_backup").resolve()
+    return {export_dir, backup_dir}
 
 
 def prepare(directory: str, config: Config, *, extra_exclude: Path | None = None) -> PreparedBatch:
@@ -91,6 +111,7 @@ def score_prepared(
     *,
     progress_callback: ProgressCallback | None = None,
     scorer: HybridScorer | None = None,
+    scorer_factory: Callable[[Config], HybridScorer] | None = None,
 ) -> tuple[list[ImageScore], int, dict[str, int]]:
     """对已扫描批次执行评分，返回 (scored, elapsed_ms, phase1_stats)。
 
@@ -103,15 +124,16 @@ def score_prepared(
         batch: ``prepare`` 的产物。
         progress_callback: 透传给 ``score_paths`` 的进度回调（可 None）。
         scorer: 可复用按 batch.config 装配的评分器，共享批级 VLM 客户端。
+        scorer_factory: 未复用时的构造函数，允许入口区分构造与评分错误。
 
     Returns:
         (scored, elapsed_ms, phase1_stats) 三元组。
     """
-    start = time.time()
+    start = time.monotonic()
     if scorer is None:
-        scorer = make_scorer(batch.config)
+        scorer = (scorer_factory or make_scorer)(batch.config)
     scored = scorer.score_paths(batch.images, progress_callback=progress_callback)
-    elapsed_ms = int((time.time() - start) * 1000)
+    elapsed_ms = int((time.monotonic() - start) * 1000)
     return scored, elapsed_ms, dict(scorer.phase1_stats)
 
 

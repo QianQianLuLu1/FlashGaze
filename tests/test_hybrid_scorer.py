@@ -17,7 +17,6 @@ from pathlib import Path
 from typing import Any, cast
 from unittest.mock import MagicMock
 
-import cv2
 import numpy as np
 import pytest
 import requests
@@ -34,7 +33,9 @@ from flashgaze.core.vlm_client import VLMClient
 from flashgaze.models.schemas import Config, CVResult, ImageScore, PortraitResult, VLMResult
 from flashgaze.utils.config import build_config
 from flashgaze.utils.image_io import encode_image_b64
+from flashgaze.utils.results import empty_portrait_result
 from tests.factories import make_config_direct
+from tests.image_fixtures import write_image
 
 # BRISQUE 依赖或模型缺失时，噪点相关用例无意义（noise 恒为 None、构造成本恒为 0），
 # 与 test_noise.py 采用同一判定条件。
@@ -44,6 +45,31 @@ _HAS_BRISQUE = (
     and (_BRISQUE_MODEL_DIR / "brisque_model_live.yml").is_file()
     and (_BRISQUE_MODEL_DIR / "brisque_range_live.yml").is_file()
 )
+
+
+def _worker_result(
+    path: str, sharpness: float, exposure: float
+) -> tuple[str, CVResult, PortraitResult, None]:
+    """成功 worker 的四元组。0 分也应当保持无错误和无 PHash。"""
+    cv = CVResult(sharpness=sharpness, exposure=exposure)
+    return path, cv, empty_portrait_result(), None
+
+
+def _bounded_scores(scorer: HybridScorer, paths: list[str]) -> list[ImageScore]:
+    """真实挂起用例共用 120 秒硬上界，子线程异常在测试线程原样抛出。"""
+    result: Future[list[ImageScore]] = Future()
+
+    def run() -> None:
+        try:
+            result.set_result(scorer.score_paths(paths))
+        except Exception as exc:  # noqa: BLE001 — 跨线程传回任意评分异常
+            result.set_exception(exc)
+
+    runner = threading.Thread(target=run, daemon=True)
+    runner.start()
+    runner.join(timeout=120.0)
+    assert not runner.is_alive() and result.done(), "挂起 worker 未回收，score_paths 未按时结束"
+    return result.result()
 
 
 def _config(**overrides: Any) -> Config:
@@ -675,7 +701,7 @@ def batch100_dir(tmp_path_factory: pytest.TempPathFactory) -> str:
     rng = np.random.default_rng(1234)
     for i in range(100):
         img = rng.integers(0, 256, size=(256, 256, 3), dtype=np.uint8)
-        cv2.imwrite(str(d / f"img_{i:03d}.jpg"), img)
+        write_image(d / f"img_{i:03d}.jpg", img)
     return str(d)
 
 
@@ -753,7 +779,7 @@ def test_worker_portrait_switch_keeps_result_identical(tmp_path: Path) -> None:
     path = tmp_path / "frame.png"
     array = np.zeros((24, 32, 3), dtype=np.uint8)
     array[:, :, 1] = 180
-    assert cv2.imwrite(str(path), array)
+    write_image(path, array)
 
     off = hs._evaluate_cv_and_portrait(str(path), False, False, False, False)
     on = hs._evaluate_cv_and_portrait(str(path), False, False, False, True)
@@ -863,21 +889,15 @@ def test_phase1_serial_timeout_marks_error_and_keeps_batch(
     rng = np.random.default_rng(0)
     hang_path = str(tmp_path / "hang.jpg")
     good_path = str(tmp_path / "good.jpg")
-    cv2.imwrite(hang_path, rng.integers(0, 256, size=(64, 64, 3), dtype=np.uint8))
-    cv2.imwrite(good_path, rng.integers(0, 256, size=(64, 64, 3), dtype=np.uint8))
+    write_image(hang_path, rng.integers(0, 256, size=(64, 64, 3), dtype=np.uint8))
+    write_image(good_path, rng.integers(0, 256, size=(64, 64, 3), dtype=np.uint8))
 
     real = hs._evaluate_cv_and_portrait
 
     def _maybe_hang(path: str, *a: Any, **k: Any) -> tuple[Any, ...]:
         if path == hang_path:
             time.sleep(1.0)  # 模拟死锁
-            return (
-                "x",
-                CVResult(sharpness=0.0, exposure=0.0),
-                PortraitResult(face_count=0),
-                None,
-                None,
-            )
+            return _worker_result(path, 0.0, 0.0)
         return real(path, *a, **k)
 
     monkeypatch.setattr(hs, "_evaluate_cv_and_portrait", _maybe_hang)
@@ -901,7 +921,7 @@ def test_phase1_serial_timeout_resets_cv_engine_cache(
     会在用例前后清缓存，此处预置的单例不泄漏到其它用例。"""
     monkeypatch.setattr(hs, "PER_IMAGE_TIMEOUT_SEC", 0.3)
     hang_path = str(tmp_path / "hang.jpg")
-    cv2.imwrite(
+    write_image(
         hang_path, np.random.default_rng(0).integers(0, 256, size=(64, 64, 3), dtype=np.uint8)
     )
 
@@ -911,7 +931,7 @@ def test_phase1_serial_timeout_resets_cv_engine_cache(
 
     def _hang(path: str, *_a: Any, **_k: Any) -> tuple[Any, ...]:
         time.sleep(1.0)  # 模拟死锁：永不返回
-        return ("x", CVResult(sharpness=0.0, exposure=0.0), PortraitResult(face_count=0), None)
+        return _worker_result("x", 0.0, 0.0)
 
     monkeypatch.setattr(hs, "_evaluate_cv_and_portrait", _hang)
 
@@ -941,7 +961,7 @@ def _subprocess_ok_stub(img_path: str, *_a: Any, **_k: Any) -> tuple[str, Any]:
     _SUBPROCESS_CALLS.append(img_path)
     return (
         "ok",
-        (img_path, CVResult(sharpness=42.0, exposure=24.0), PortraitResult(face_count=0), None),
+        _worker_result(img_path, 42.0, 24.0),
     )
 
 
@@ -965,7 +985,7 @@ def _canned_or_hang_subprocess_worker(
     queue.put(
         (
             "ok",
-            (path, CVResult(sharpness=42.0, exposure=24.0), PortraitResult(face_count=0), None),
+            _worker_result(path, 42.0, 24.0),
         )
     )
 
@@ -977,7 +997,7 @@ def _hang_thread_stub(path: str, *_a: Any, **_k: Any) -> tuple[Any, ...]:
     err_holder 兜底为「评分异常」占位，good 图的 error is None 断言即失败。"""
     if "__hang__" in Path(path).name:
         threading.Event().wait(30)
-        return (path, CVResult(sharpness=0.0, exposure=0.0), PortraitResult(face_count=0), None)
+        return _worker_result(path, 0.0, 0.0)
     raise AssertionError("升级后不应在主进程线程内评分（应由一次性子进程托管）")
 
 
@@ -1055,23 +1075,9 @@ def test_serial_watchdog_reclaims_hung_worker(
     monkeypatch.setattr(hs, "_serial_subprocess_worker", _canned_or_hang_subprocess_worker)
 
     scorer = HybridScorer(CVEngine(), None, _config(directory=str(tmp_path), workers=1, top=10))
-    box: list[list[ImageScore]] = []
-    errors: list[Exception] = []
-
-    def _run() -> None:
-        try:
-            box.append(scorer.score_paths(paths))
-        except Exception as e:  # noqa: BLE001 — 线程内异常带回主线程断言，避免吞掉
-            errors.append(e)
-
     start = time.monotonic()
-    runner = threading.Thread(target=_run, daemon=True)
-    runner.start()
-    runner.join(timeout=120.0)
+    results = _bounded_scores(scorer, paths)
     elapsed = time.monotonic() - start
-    assert not runner.is_alive(), "score_paths 未在有界时间返回：挂起子进程未被 terminate 回收"
-    assert not errors, f"score_paths 抛出异常: {errors!r}"
-    results = box[0]
     assert len(results) == len(paths)
     hangs = [r for r in results if "__hang__" in r.file]
     goods = [r for r in results if r.file in ("good1.jpg", "good2.jpg")]
@@ -1204,7 +1210,7 @@ def test_phase1_pool_fast_workers_not_falsely_timed_out(
     paths = []
     for i in range(4):
         p = str(tmp_path / f"img_{i}.jpg")
-        cv2.imwrite(p, np.random.default_rng(i).integers(0, 256, size=(32, 32, 3), dtype=np.uint8))
+        write_image(p, np.random.default_rng(i).integers(0, 256, size=(32, 32, 3), dtype=np.uint8))
         paths.append(p)
     scorer = HybridScorer(CVEngine(), None, _config(directory=str(tmp_path), workers=2, top=10))
     results = scorer.score_paths(paths)
@@ -1354,14 +1360,7 @@ def _install_fake_pool(monkeypatch: pytest.MonkeyPatch, plans: dict[str, Any]) -
                 if plan.get("hang"):
                     return
                 time.sleep(plan.get("delay", 0.0))
-                fut.set_result(
-                    (
-                        path,
-                        CVResult(sharpness=80.0, exposure=70.0),
-                        PortraitResult(face_count=0),
-                        None,
-                    )
-                )
+                fut.set_result(_worker_result(path, 80.0, 70.0))
 
             t = threading.Thread(target=_drive, daemon=True)
             t.start()
@@ -1374,7 +1373,7 @@ def _install_fake_pool(monkeypatch: pytest.MonkeyPatch, plans: dict[str, Any]) -
 
 def _write_jpg(tmp_path: Path, name: str, seed: int) -> str:
     p = str(tmp_path / name)
-    cv2.imwrite(p, np.random.default_rng(seed).integers(0, 256, size=(32, 32, 3), dtype=np.uint8))
+    write_image(p, np.random.default_rng(seed).integers(0, 256, size=(32, 32, 3), dtype=np.uint8))
     return p
 
 
@@ -1408,7 +1407,7 @@ def _hang_or_score_worker(
     Event.wait 带 120s 上限：修复若回归，孤儿进程至多存活 2 分钟。"""
     if "__hang__" in Path(path).name:
         threading.Event().wait(120)
-    return (path, CVResult(sharpness=80.0, exposure=70.0), PortraitResult(face_count=0), None)
+    return _worker_result(path, 80.0, 70.0)
 
 
 def test_phase1_pool_deadline_starts_in_worker_not_call_queue(
@@ -1790,23 +1789,7 @@ def test_phase1_real_pool_hung_worker_teardown_bounded(
     paths = [_write_jpg(tmp_path, n, i) for i, n in enumerate(names)]
 
     scorer = HybridScorer(CVEngine(), None, _config(directory=str(tmp_path), workers=2, top=10))
-    box: list[list[ImageScore]] = []
-    errors: list[Exception] = []
-
-    def _run() -> None:
-        try:
-            box.append(scorer.score_paths(paths))
-        except Exception as e:  # noqa: BLE001 — 线程内异常带回主线程断言，避免吞掉
-            errors.append(e)
-
-    # 修复后最坏 3 代 × 15s 超时 + 多次 spawn 开销，60s 余量不足；120s 仍远
-    # 小于修复前旧实现的无限阻塞，且只是等待上界而非断言弱化（good1 断言实际加强）。
-    runner = threading.Thread(target=_run, daemon=True)
-    runner.start()
-    runner.join(timeout=120.0)
-    assert not runner.is_alive(), "score_paths 未在有界时间返回：挂起 worker 未被终止，池拆除仍挂死"
-    assert not errors, f"score_paths 抛出异常: {errors!r}"
-    results = box[0]
+    results = _bounded_scores(scorer, paths)
 
     assert len(results) == len(paths)
     hang_r = [r for r in results if "__hang__" in r.file]

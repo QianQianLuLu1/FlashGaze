@@ -22,6 +22,8 @@ SNAPSHOTS = {
     "test_cli_score_xlsx_snapshot",
     "test_cli_cleanup_dry_run_snapshot",
     "test_mcp_responses_snapshot",
+    "test_mcp_tool_states_snapshot",
+    "test_webui_report_snapshot",
 }
 
 
@@ -82,7 +84,7 @@ def _tests(report: Path, *, full: bool, golden_only: bool, ci: bool) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--golden", action="store_true", help="只复验六份快照")
+    mode.add_argument("--golden", action="store_true", help="只复验八份快照")
     mode.add_argument("--ci", choices=("fast", "full"), help="CI 主矩阵测试分组")
     parser.add_argument("--junitxml", type=Path, help="保留 JUnit 报告")
     args = parser.parse_args(argv)
@@ -92,7 +94,10 @@ def main(argv: list[str] | None = None) -> int:
             _run("ruff", "format", "--check", ".")
             _run("mypy")
             _run("mypy", "--platform", "linux")
+            _run("mypy", "--platform", "win32")
             _run("tools.check_agents_md")
+            _run("tools.coverage_policy", "--check")
+            _run("tools.sync_docs", "--check")
         full = args.ci != "fast"
         with TemporaryDirectory() as tmp:
             report = (args.junitxml or Path(tmp) / "junit.xml").resolve()

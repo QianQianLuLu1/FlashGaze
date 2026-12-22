@@ -42,7 +42,7 @@
 - **CLI**（`flashgaze/cli/entry.py`）：三个子命令 `flashgaze score <目录>` / `flashgaze cleanup <目录>` / `flashgaze restore <审计清单>`（`cli/parser.py::_SUBCOMMANDS`；裸 `flashgaze <目录>` 兼容为 `score`）
 - **MCP Server**（`flashgaze/mcp_server.py`）注册 `score_images`、`score_single_image`、`score_uploaded_images`、`export_selected_images`、`cleanup_workspace_images`、`restore_workspace_images`、`check_invocation` 和资源 `flashgaze://contract`。
   目录评分、导出及相应预检共用 `_directory_source`，先解析真实路径并校验 `FLASHGAZE_MCP_ALLOWED_ROOTS`（默认服务工作目录，多根用英文逗号分隔）。越界或解析失败返回 1，根内缺失或无图片返回 3。导出仍要求目标位于源工作空间内，清理的逐文件校验见 §2.4。
-- **Web GUI**（`flashgaze/webui/app.py`）：Gradio 界面（约束 `gradio>=4.21,<7`，完整实测仅 6.24.0 一线）
+- **Web GUI**（`flashgaze/webui/app.py`）：Gradio 界面（约束 `gradio>=4.21,<7`，6.24.0 已通过冒烟测试，6.33.0 已通过 Chromium 和 Firefox 浏览器测试）
 - 三入口经 `build_config` 应用配置优先级。非 `None` 的调用参数优先于各配置值的环境变量，其后是配置文件与默认值。CLI `--config-file` 与 `FLASHGAZE_CONFIG_FILE` 指向的文件逐键合并，显式指定的文件优先。
 - `FLASHGAZE_ALLOW_PRIVATE_TARGETS` 和 `FLASHGAZE_ALLOW_UNTRUSTED_API_BASE` 仅在显式开启时覆盖文件配置，`false` 或 `0` 均不覆盖。
 - **单一载体**：`flashgaze/models/options.py::ScoringOptions` 承载 26 个评分旋钮（全字段默认 `None` = 不覆盖下层配置；计数以 `dataclasses.fields(ScoringOptions)` 为准，新增旋钮须同步本数）
@@ -60,16 +60,17 @@
 
 ## 2.5 治理后的公共底座与依赖分层（dedup_governance P0–P4）
 
-六个新公共模块落位（全部行为零变更抽取，黄金快照逐字节一致）：
+六个治理模块和共享响应构造器的职责如下。八份只读快照覆盖 CLI、MCP 和 Web GUI，原六份保持原有内容。
 
 | 模块 | 职责 | 治理项 |
 |---|---|---|
 | `flashgaze/utils/paths.py` | 路径包含性/越界判定纯函数（`is_within` / `resolve_within` / `is_within_any` / `is_within_resolved`） | A4：7+ 处同义实现收敛 |
 | `flashgaze/utils/results.py` | CV/人像失败占位工厂（`cv_error_placeholder` / `empty_portrait_result` / `worker_error_result`） | A7 |
-| `flashgaze/utils/optional.py` | 可选依赖惰性守卫（`lazy_import` 双兜底）+ 键控告警（`warn_once`） | A10 |
+| `flashgaze/utils/optional.py` | 可选依赖惰性守卫（`guard_import` 隔离标准流，`lazy_import` 处理导入降级）+ 键控告警（`warn_once`） | A10 |
 | `flashgaze/utils/jsonl_log.py` | JSONL 追加写 / UTC 时间戳 / SHA256 / 防覆盖唯一名原语 | A8/A9 |
 | `flashgaze/core/selection.py` | 入选算法唯一实现（`mark_selected`：threshold 优先于 top + deduped 强制不入选） | A1：双实现收敛 |
 | `flashgaze/core/pipeline.py` | 评分编排单一真源（`PreparedBatch` / `prepare` / `score_prepared` / `summary_extras`） | A2/A3：三入口薄壳 |
+| `flashgaze/core/response.py` | 预检与 MCP 共用六字段，保留批量成功的字段顺序 | A5 |
 
 **依赖分层序**（`tests/test_import_direction.py` AST 断言 + DFS 无环自动守护）：
 
@@ -80,6 +81,12 @@ defaults(0) → models(1) → utils(2) → plugins(3) → core(4) → 入口层(
 - `utils` 不得 import `core` 及更高层；`models` 仅依赖 `defaults`；`defaults` 零包内依赖
 - `core/selection` 仅依赖 models/defaults；`core/pipeline` 依赖 core 内下层与 utils，**不在 spawn worker 导入链上**
 - 委托收敛后的旧私有名保留别名 shim（`is_within_directory` / `_reselect` / `_mark_selected` / `_utc_stamp` / `_sha256_file` / `_recycle_target` 等），废弃时间表见 CHANGELOG
+
+普通目录评分、CLI 与 MCP 清理共用 `pipeline.prepare` 排除导出目录和 EXIF 备份。`core.cleanup.exclusion_dirs` 保留原导入路径，直接引用 `pipeline.exclusion_dirs`。清理预评分仍由 `_resolve_scored` 验证，回收和恢复保留独立的文件安全复核。
+
+`score_prepared` 从调用工厂前开始读取单调时钟，`score_paths` 返回后立即结束计时。CLI 通过工厂参数区分构造错误（6）与评分错误（4），BRISQUE 完整性错误优先处理。EXIF、导出和清单写入位于计时范围外。单图和批量串行路径共享守护线程超时机制。超时后隔离旧引擎，完整性异常仍须中止整批。
+
+MCP 的工具形参由 `knobs_for(ENTRY_MCP)` 过滤后统一装配。签名和默认值保留在工具定义中。`core.response` 只组装六字段，成功 JSON 通过 `Exporter.dump_report_text` 排版，错误仍由入口压成单行。`tests/golden/mcp_tool_states.json` 覆盖 7 个工具的 19 个可达状态，`webui_report.json` 同时核对预览和下载。
 
 **复用纪律十条**（抽取公共函数前必读）：见 `AGENTS.md` §6a。
 
@@ -99,3 +106,6 @@ defaults(0) → models(1) → utils(2) → plugins(3) → core(4) → 入口层(
 - CLI `--check` 单用检查依赖，带原始参数时预检具体调用。MCP `check_invocation(tool, arguments)` 使用工具参数。两者共用 `core/preflight.py` 的环境检查与处理建议，输出六字段 JSON。预检只作本地检查，不解码评分、不请求 VLM、不运行插件、不写入任务或图片。动态条件见 `details.deferred`。
 - 启用 VLM 却缺密钥时保持配置错误码 6。预检、MCP 和显式传 `--json` 的常规 CLI 评分或清理通过 `details.kind`、`details.retryable`、`details.next_action` 表达原因、能否原样自动重试和建议动作。CLI 进程退出码与报告内的 `code` 分开判断，部分导出失败或 EXIF 写入失败仍可能有成功的评分报告。
 - MCP 导出和清理接收评分报告的 `images` 作为 `scored`，通过 `core/cleanup.py::_resolve_scored` 处理。默认只复用损坏标记，显式 `trust_scored=True` 才复用有限且在范围内的分数。补评新增图片后按当前参数重算入选，导出复用时和清理报告均以 `summary.scored_source` 标明来源。清理回滚只涉及有审计记录的回收站图片。
+
+- `build_config_with_sources` 返回合并配置和配置文件中显式出现的键。`build_config` 继续只返回 `Config`。CLI 预检和执行都检查显式 `export_dir`，包括与默认值相同的路径。仅有内置默认值时允许关闭导出。
+- [双语参数参考](../../README.md#cli-选项)与独立 `SKILL.md` 的生成入口为 `python -m tools.sync_docs --write`。`docs/reference.json` 提供文字，运行时调用契约给出字段和选项名，安装扩展与 `pyproject.toml` 核对。

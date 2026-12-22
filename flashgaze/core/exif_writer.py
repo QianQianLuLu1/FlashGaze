@@ -51,14 +51,16 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-import piexif  # 可选依赖；缺失时 ImportError 由调用方处理
-import piexif.helper  # UserComment 编解码；需显式导入子模块
-
 from flashgaze.defaults import VLM_REASON_MAX_CHARS
 from flashgaze.models.schemas import ImageScore
 from flashgaze.utils.atomic_write import atomic_write_bytes
 from flashgaze.utils.jsonl_log import append_jsonl
 from flashgaze.utils.logging import get_logger
+from flashgaze.utils.optional import guard_import
+
+with guard_import("piexif"):
+    import piexif
+    import piexif.helper  # UserComment 编解码，需显式导入子模块
 
 logger = get_logger()
 

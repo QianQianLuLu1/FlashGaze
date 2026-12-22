@@ -14,8 +14,10 @@ import pytest
 
 from flashgaze.cli.contract import build_contract
 from flashgaze.cli.entry import main
-from flashgaze.defaults import ENV_API_KEY, ENV_CONFIG_FILE, SCORE_TASK_DIR_NAME
+from flashgaze.defaults import DEFAULT_EXPORT_DIR, ENV_API_KEY, ENV_CONFIG_FILE, SCORE_TASK_DIR_NAME
 from flashgaze.models.schemas import ExitCode
+from tests import REPO_ROOT
+from tests.factories import write_json
 
 
 @pytest.fixture(autouse=True)
@@ -80,6 +82,58 @@ def test_preflight_respects_effective_config(
     _check(capsys, [photo_dir, "--json"])
     _check(capsys, ["cleanup", photo_dir])
     assert not (Path(photo_dir) / "file.json").exists()
+
+
+@pytest.mark.parametrize("use_env", [False, True])
+@pytest.mark.parametrize("directory", ["dest", DEFAULT_EXPORT_DIR])
+@pytest.mark.parametrize("task", [False, True])
+def test_explicit_export_directory_requires_switch_before_scan(
+    photo_dir: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    use_env: bool,
+    directory: str,
+    task: bool,
+) -> None:
+    config = Path(photo_dir) / "settings.json"
+    write_json(config, {"export_dir": directory})
+    args = [photo_dir, "--no-vlm"]
+    if use_env:
+        monkeypatch.setenv(ENV_CONFIG_FILE, str(config))
+    else:
+        args.extend(["--config-file", str(config)])
+    if task:
+        args.extend(["--task", "job"])
+    monkeypatch.setattr("flashgaze.cli.entry.prepare", lambda *_: pytest.fail("不应扫描目录"))
+    result = _check(capsys, args, ExitCode.PARAM_ERROR)
+    if not task:
+        assert "--export-dir" in result["message"]
+    assert main(args) == ExitCode.PARAM_ERROR
+    assert not (Path(photo_dir) / SCORE_TASK_DIR_NAME).exists()
+
+
+def test_export_switch_effective_across_sources(
+    photo_dir: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    workspace = Path(photo_dir)
+    env_config = workspace / "env.json"
+    cli_config = workspace / "cli.json"
+    write_json(env_config, {"export_dir": "env-picks", "no_vlm": True, "workers": 1})
+    write_json(cli_config, {"export": True, "export_dir": "file-picks"})
+    monkeypatch.setenv(ENV_CONFIG_FILE, str(env_config))
+    _check(capsys, ["cleanup", photo_dir])
+    for flags, dest in [
+        (["--export"], "env-picks"),
+        (["--config-file", str(cli_config)], "file-picks"),
+        (["--config-file", str(cli_config), "--export-dir", "cli-picks"], "cli-picks"),
+    ]:
+        args = [photo_dir, "--top", "1", *flags]
+        _check(capsys, args)
+        assert not (workspace / dest).exists()
+        assert main(args) == ExitCode.SUCCESS
+        assert len(list((workspace / dest).iterdir())) == 1
 
 
 def test_preflight_no_work(
@@ -187,7 +241,7 @@ def test_existing_task_preflight_never_opens_database(
     monkeypatch.setattr("flashgaze.cli.entry.prepare", forbidden)
     result = _check(capsys, args)
     assert "task_state" in result["details"]["deferred"]
-    monkeypatch.setattr("flashgaze.cli.parser.build_config", forbidden)
+    monkeypatch.setattr("flashgaze.cli.parser.build_config_with_sources", forbidden)
     for query in ("--task-status", "--task-result"):
         result = _check(capsys, [photo_dir, query, "job"])
         assert "task_state" in result["details"]["deferred"]
@@ -243,7 +297,7 @@ def test_no_site_packages_still_diagnosable() -> None:
     for argv in (["--contract"], ["--check"], ["--check", "score", "."], [".", "--json"]):
         proc = subprocess.run(
             [sys.executable, "-E", "-X", "utf8", "-S", "-m", "flashgaze", *argv],
-            cwd=Path(__file__).resolve().parents[1],
+            cwd=REPO_ROOT,
             capture_output=True,
             encoding="utf-8",
             check=False,

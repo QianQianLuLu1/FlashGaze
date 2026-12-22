@@ -18,7 +18,6 @@ from typing import Any
 
 import pytest
 
-from flashgaze.models.options import ScoringOptions
 from flashgaze.models.schemas import ExitCode
 from flashgaze.webui.app import (
     _compute_launch_auth,
@@ -32,6 +31,7 @@ from flashgaze.webui.runner import (
     export_to_dir,
     run_scoring,
 )
+from tests.factories import OFFLINE_OPTIONS
 from tests.webui_helpers import make_result, make_score
 
 # ── 1. _is_public_binding ──────────────────────────────────────────────
@@ -97,7 +97,7 @@ def test_compute_auth_bad_format_falls_back(
 
 def _result_in(ws: Path) -> ScoringResult:
     """构造位于 ws 的评分结果，并写入真实（假）图片文件供导出复制。"""
-    config = build_run_config(str(ws), ScoringOptions(no_vlm=True))
+    config = build_run_config(str(ws), OFFLINE_OPTIONS)
     scored = [
         make_score("a.jpg", str(ws / "a.jpg"), score=90.0, selected=True),
         make_score("b.jpg", str(ws / "b.jpg"), score=50.0, selected=False),
@@ -175,7 +175,7 @@ def test_export_partial_failure_reported(tmp_path: Path, caplog: pytest.LogCaptu
     ws = tmp_path / "ws"
     ws.mkdir()
     (ws / "a.jpg").write_bytes(b"fake-a")
-    config = build_run_config(str(ws), ScoringOptions(no_vlm=True))
+    config = build_run_config(str(ws), OFFLINE_OPTIONS)
     scored = [
         make_score("a.jpg", str(ws / "a.jpg"), score=90.0, selected=True),
         # 入选但源文件已消失（评分后被外部删除），导出时进入 last_failures
@@ -198,7 +198,7 @@ def test_export_all_failed_reports_every_item(tmp_path: Path) -> None:
     """边界：全部入选图都导出失败（成功数 0）时，失败数与逐项原因仍完整可见。"""
     ws = tmp_path / "ws"
     ws.mkdir()
-    config = build_run_config(str(ws), ScoringOptions(no_vlm=True))
+    config = build_run_config(str(ws), OFFLINE_OPTIONS)
     scored = [
         make_score("c.jpg", str(ws / "c.jpg"), score=90.0, selected=True),
         make_score("d.jpg", str(ws / "d.jpg"), score=85.0, selected=True),
@@ -253,7 +253,7 @@ def test_export_dest_is_file_without_candidate_is_not_failure(tmp_path: Path) ->
     ws.mkdir()
     dest = ws / "精选"
     dest.write_text("i am a file", encoding="utf-8")
-    config = build_run_config(str(ws), ScoringOptions(no_vlm=True))
+    config = build_run_config(str(ws), OFFLINE_OPTIONS)
     # 仅一张未入选图 → last_expected == 0
     scored = [make_score("b.jpg", str(ws / "b.jpg"), score=50.0, selected=False)]
     (ws / "b.jpg").write_bytes(b"fake-b")
@@ -376,7 +376,7 @@ def test_allowed_root_rejects_outside(tmp_path: Path) -> None:
     outside = tmp_path / "outside"
     outside.mkdir()
     code, msg, result = run_scoring(
-        str(outside), options=ScoringOptions(no_vlm=True), allowed_roots=[str(root)]
+        str(outside), options=OFFLINE_OPTIONS, allowed_roots=[str(root)]
     )
     assert code == ExitCode.PARAM_ERROR
     assert result is None
@@ -387,9 +387,7 @@ def test_allowed_root_allows_inside(tmp_path: Path) -> None:
     """目录落在白名单内：通过校验（空目录返回 NO_IMAGES，而非 PARAM_ERROR）。"""
     root = tmp_path / "allowed"
     root.mkdir()
-    code, _, _ = run_scoring(
-        str(root), options=ScoringOptions(no_vlm=True), allowed_roots=[str(root)]
-    )
+    code, _, _ = run_scoring(str(root), options=OFFLINE_OPTIONS, allowed_roots=[str(root)])
     assert code != ExitCode.PARAM_ERROR
     assert code == ExitCode.NO_IMAGES
 
@@ -398,12 +396,8 @@ def test_allowed_root_unset_is_permissive(tmp_path: Path) -> None:
     """未提供白名单（None 与 [] 两种）时本地无限制，外部目录不被拒绝。"""
     outside = tmp_path / "outside"
     outside.mkdir()
-    code_none, _, _ = run_scoring(
-        str(outside), options=ScoringOptions(no_vlm=True), allowed_roots=None
-    )
-    code_empty, _, _ = run_scoring(
-        str(outside), options=ScoringOptions(no_vlm=True), allowed_roots=[]
-    )
+    code_none, _, _ = run_scoring(str(outside), options=OFFLINE_OPTIONS, allowed_roots=None)
+    code_empty, _, _ = run_scoring(str(outside), options=OFFLINE_OPTIONS, allowed_roots=[])
     assert code_none != ExitCode.PARAM_ERROR
     assert code_empty != ExitCode.PARAM_ERROR
 

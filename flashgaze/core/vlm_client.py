@@ -45,6 +45,7 @@ from flashgaze.defaults import (
 from flashgaze.models.schemas import Config, CVResult, VLMResult
 from flashgaze.utils.image_io import encode_image_b64
 from flashgaze.utils.logging import get_logger
+from flashgaze.utils.optional import guard_import
 
 logger = get_logger()
 
@@ -919,12 +920,14 @@ class VLMClient:
         """
         # LiteLLM 的导入期初始化可能访问网络，预检和默认评分路径都不加载它。
         try:
-            import litellm
+            with guard_import("litellm"):
+                import litellm
         except ImportError:
             return None
         transient = _TRANSIENT_EXC
         try:
-            from litellm.exceptions import APIConnectionError, Timeout
+            with guard_import("litellm.exceptions"):
+                from litellm.exceptions import APIConnectionError, Timeout
 
             transient = (*transient, Timeout, APIConnectionError)
         except ImportError:
@@ -999,7 +1002,7 @@ class VLMClient:
                 now = datetime.now(timezone.utc)
                 diff = (dt - now).total_seconds()
                 return max(1.0, min(diff, 60.0))
-            except Exception:  # noqa: BLE001 — 解析失败降级为 1.0（满惩罚）
+            except (TypeError, ValueError, OverflowError, IndexError):  # 日期无效或缺少时区
                 return 1.0
 
     def _parse_response(self, data: dict[str, Any]) -> VLMResult:

@@ -14,12 +14,21 @@ import json
 from pathlib import Path
 from typing import Any
 
+from flashgaze.models.options import ScoringOptions
 from flashgaze.models.schemas import Config, ImageScore
+
+# frozen 且无可变成员，纯离线测试使用同一选项，保留所有未指定字段的 None 语义。
+OFFLINE_OPTIONS = ScoringOptions(no_vlm=True)
 
 
 def write_json(path: Path, data: object) -> None:
     """以标准 JSON 和 UTF-8 准备配置、历史或单行清单。畸形输入测试自行写原文。"""
     path.write_text(json.dumps(data), encoding="utf-8")
+
+
+def vlm_content(adjustment: float, reason: str) -> str:
+    """不同厂商的文本块承载同一个评分对象。"""
+    return json.dumps({"adjustment": adjustment, "reason": reason})
 
 
 def make_score(
@@ -107,3 +116,31 @@ def make_config_direct(**overrides: Any) -> Config:
     }
     base.update(overrides)
     return Config(**base)
+
+
+def scores_for_paths(paths: list[Path], scores: list[float], keep: int = 1) -> list[ImageScore]:
+    """为清理测试按路径准备分数。评分桩须显式设置前 keep 个入选标记。"""
+    return [
+        make_score(
+            file=path.name, path=path, score=score, selected=i < keep, sharpness=1.0, exposure=1.0
+        )
+        for i, (path, score) in enumerate(zip(paths, scores, strict=True))
+    ]
+
+
+def enhanced_score(path: str) -> ImageScore:
+    """CSV 和 Excel 共用的全维度示例，覆盖 VLM、人像和可选图像特征。"""
+    return make_score(
+        file="a.jpg",
+        path=path,
+        score=92.0,
+        exposure=70.0,
+        selected=True,
+        vlm_reason="清晰",
+        vlm_provider="qwen",
+        noise=60.0,
+        color=50.0,
+        face_count=1,
+        face_sharpness=85.0,
+        portrait_bonus=2.0,
+    )

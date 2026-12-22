@@ -38,7 +38,10 @@ import numpy.typing as npt
 import pytest
 from PIL import ExifTags, Image
 
-FIXTURES_DIR = Path(__file__).parent / "fixtures"
+from tests import REPO_ROOT
+from tests.image_fixtures import write_image
+
+FIXTURES_DIR = REPO_ROOT / "tests" / "fixtures"
 RNG_SEED = 42  # 固定种子，保证生成图可复现
 
 # 分辨率矩阵：(文件名, 宽, 高)。覆盖 4K / 手机主摄横竖幅 / 极端长宽比 /
@@ -115,7 +118,7 @@ def _ensure_fixtures() -> None:
         rng = np.random.default_rng(RNG_SEED)
         # 高频噪声：每个像素独立随机，拉普拉斯方差极大
         noise = rng.integers(0, 256, size=(512, 512), dtype=np.uint8)
-        cv2.imwrite(str(sharp), noise)
+        write_image(sharp, noise)
 
     blurry = FIXTURES_DIR / "blurry.jpg"
     if not blurry.exists():
@@ -123,13 +126,13 @@ def _ensure_fixtures() -> None:
         noise = rng.integers(0, 256, size=(512, 512), dtype=np.uint8)
         # 强高斯模糊：方差会大幅下降
         blurred = cv2.GaussianBlur(noise, (51, 51), 0)
-        cv2.imwrite(str(blurry), blurred)
+        write_image(blurry, blurred)
 
     dark = FIXTURES_DIR / "dark.jpg"
     if not dark.exists():
         # 全黑图，D3 曝光度测试用
         black = np.zeros((512, 512), dtype=np.uint8)
-        cv2.imwrite(str(dark), black)
+        write_image(dark, black)
 
     corrupted = FIXTURES_DIR / "corrupted.jpg"
     if not corrupted.exists():
@@ -151,13 +154,13 @@ def _ensure_fixtures() -> None:
         img = np.zeros((512, 512, 3), dtype=np.uint8)
         for color, (x, y) in blocks:
             img[y : y + 256, x : x + 256] = color
-        cv2.imwrite(str(colorful), img)
+        write_image(colorful, img)
 
     gray = FIXTURES_DIR / "gray.jpg"
     if not gray.exists():
         # 纯灰图：饱和度=0，色彩丰富度应为 0
         img = np.full((512, 512, 3), 128, dtype=np.uint8)
-        cv2.imwrite(str(gray), img)
+        write_image(gray, img)
 
     # 完全相同的两张图，用于 PHash 去重测试
     dup_a = FIXTURES_DIR / "duplicate_a.jpg"
@@ -165,15 +168,15 @@ def _ensure_fixtures() -> None:
     if not dup_a.exists() or not dup_b.exists():
         rng = np.random.default_rng(RNG_SEED + 1)
         noise = rng.integers(0, 256, size=(256, 256), dtype=np.uint8)
-        cv2.imwrite(str(dup_a), noise)
-        cv2.imwrite(str(dup_b), noise.copy())  # 完全一致的另一份
+        write_image(dup_a, noise)
+        write_image(dup_b, noise.copy())  # 完全一致的另一份
 
     # ── 分辨率矩阵：结构化场景 JPEG（SUPPORTED_EXTENSIONS 的主格式）──────
     for offset, (name, width, height) in enumerate(RESOLUTION_SPECS.values()):
         path = FIXTURES_DIR / name
         if not path.exists():
             scene = _make_structured_scene(width, height, RNG_SEED + 10 + offset)
-            cv2.imwrite(str(path), scene, [cv2.IMWRITE_JPEG_QUALITY, 85])
+            write_image(path, scene, [cv2.IMWRITE_JPEG_QUALITY, 85])
 
     # ── 格式矩阵：同一份 512 噪声内容存成不同编码格式 ──────────────────
     noise = _sharp_noise_512()
@@ -181,7 +184,7 @@ def _ensure_fixtures() -> None:
     for ext in ("png", "webp", "bmp", "tiff"):
         path = FIXTURES_DIR / f"fmt_sharp.{ext}"
         if not path.exists():
-            cv2.imwrite(str(path), noise)
+            write_image(path, noise)
 
     # HEIC：cv2 无法编码，须 pillow-heif（可选依赖）。缺依赖时不生成，
     # format_img 的 heic 参数据此 pytest.skip。
@@ -388,3 +391,9 @@ def mixed_photo_dir(tmp_path: Path, fixtures_dir: Path) -> str:
         if src.exists():
             shutil.copy2(src, tmp_path / name)
     return str(tmp_path)
+
+
+@pytest.fixture()
+def canonical_tmp(tmp_path: Path) -> Path:
+    """只解析一次临时目录。普通子路径直接比对，可发现被测方未规范化的输出。"""
+    return tmp_path.resolve()

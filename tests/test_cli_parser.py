@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import argparse
 import io
-import json
 import logging
 import os
 from dataclasses import fields as dc_fields
@@ -25,6 +24,7 @@ from flashgaze.cli.parser import CLIParser
 from flashgaze.defaults import DEFAULT_EXPORT_DIR, ENV_WORKERS
 from flashgaze.models.schemas import Config, ExitCode
 from flashgaze.utils.logging import get_logger
+from tests.factories import write_json
 
 
 def _parse(argv: list[str]) -> Config:
@@ -206,7 +206,7 @@ def test_task_rejects_side_effect_flags(flags: list[str]) -> None:
 )
 def test_task_rejects_effective_side_effects(tmp_path: Path, option: dict[str, object]) -> None:
     path = tmp_path / "settings.json"
-    path.write_text(json.dumps(option), encoding="utf-8")
+    write_json(path, option)
     with pytest.raises(SystemExit) as exc:
         _parse(["score", ".", "--task", "a", "--config-file", str(path)])
     assert exc.value.code == 2
@@ -362,9 +362,7 @@ def test_priority_cli_over_env(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_priority_env_over_file(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """环境变量优先于配置文件。"""
     config_file = tmp_path / "cfg.json"
-    config_file.write_text(
-        json.dumps({"api_key": "file-key", "model": "file-model"}), encoding="utf-8"
-    )
+    write_json(config_file, {"api_key": "file-key", "model": "file-model"})
     monkeypatch.setenv("FLASHGAZE_API_KEY", "env-key")
     cfg = _parse(["./photos", "--config-file", str(config_file)])
     assert cfg.api_key == "env-key"
@@ -376,15 +374,13 @@ def test_priority_file_over_default(monkeypatch: pytest.MonkeyPatch, tmp_path: P
     # 同上：钉住核数，否则 workers=12 在少核机器上会被钳制，掩盖真正要验的优先级语义
     monkeypatch.setattr(os, "cpu_count", lambda: 16)
     config_file = tmp_path / "cfg.json"
-    config_file.write_text(
-        json.dumps(
-            {
-                "api_base": "https://custom.api/v1",
-                "model": "custom-model",
-                "workers": 12,
-            }
-        ),
-        encoding="utf-8",
+    write_json(
+        config_file,
+        {
+            "api_base": "https://custom.api/v1",
+            "model": "custom-model",
+            "workers": 12,
+        },
     )
     cfg = _parse(["./photos", "--config-file", str(config_file)])
     assert cfg.api_base == "https://custom.api/v1"
@@ -417,7 +413,7 @@ def test_priority_file_bool_over_default_when_flag_absent(
     （--no-exif-backup 侧则恒以 exif_backup=True 覆盖），配置文件布尔键静默失效。
     """
     config_file = tmp_path / "cfg.json"
-    config_file.write_text(json.dumps({file_key: file_value}), encoding="utf-8")
+    write_json(config_file, {file_key: file_value})
     cfg = _parse(["./photos", "--config-file", str(config_file)])
     assert getattr(cfg, attr) is expected
 
@@ -434,11 +430,9 @@ def test_priority_file_bool_over_default_when_flag_absent(
 def test_priority_cli_bool_flag_over_file(tmp_path: Path, cli_flag: str, attr: str) -> None:
     """显式传旗仍覆盖配置文件（exif_backup 经 --no-exif-backup 反向归一为 False）。"""
     config_file = tmp_path / "cfg.json"
-    config_file.write_text(
-        json.dumps(
-            {"exif": False, "output_xlsx": False, "enable_plugins": False, "exif_backup": True}
-        ),
-        encoding="utf-8",
+    write_json(
+        config_file,
+        {"exif": False, "output_xlsx": False, "enable_plugins": False, "exif_backup": True},
     )
     cfg = _parse(["./photos", "--config-file", str(config_file), cli_flag])
     if attr == "exif_backup":
@@ -518,10 +512,7 @@ def test_config_file_corrupted_uses_defaults(tmp_path: Path) -> None:
 def test_weights_from_config_file(tmp_path: Path) -> None:
     """权重从配置文件加载。"""
     config_file = tmp_path / "cfg.json"
-    config_file.write_text(
-        json.dumps({"weights": {"sharpness": 0.7, "exposure": 0.3}}),
-        encoding="utf-8",
-    )
+    write_json(config_file, {"weights": {"sharpness": 0.7, "exposure": 0.3}})
     cfg = _parse(["./photos", "--config-file", str(config_file)])
     assert cfg.weights == {"sharpness": 0.7, "exposure": 0.3}
 
@@ -590,11 +581,11 @@ def test_cmd_score_assembly_error_maps_config_error(monkeypatch: pytest.MonkeyPa
     assert code == ExitCode.CONFIG_ERROR
 
 
-def test_safe_output_path_resolves_inside_workspace(tmp_path: Path) -> None:
+def test_safe_output_path_resolves_inside_workspace(canonical_tmp: Path) -> None:
     """#12-4 回归：工作区内的输出路径被 resolve 规范化。"""
-    target = tmp_path / "sub" / "out.json"
+    target = canonical_tmp / "sub" / "out.json"
     target.parent.mkdir()
-    assert _safe_output_path(str(target), tmp_path) == target.resolve()
+    assert _safe_output_path(str(target), canonical_tmp) == target
 
 
 def test_safe_output_path_escape_rejected(
@@ -607,12 +598,12 @@ def test_safe_output_path_escape_rejected(
 
 
 def test_safe_output_path_absolute_outside_rejected(
-    tmp_path: Path,
+    canonical_tmp: Path,
 ) -> None:
     """#12-4 回归：workspace 之外的绝对路径同样被拒绝（杜绝越界覆盖）。"""
-    outside = tmp_path.parent / "escape.json"
+    outside = canonical_tmp.parent / "escape.json"
     with pytest.raises(UnsafeOutputPathError):
-        _safe_output_path(str(outside.resolve()), tmp_path)
+        _safe_output_path(str(outside), canonical_tmp)
 
 
 def test_safe_output_path_none_when_empty() -> None:
