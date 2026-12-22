@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797898331324,
+  "lastUpdate": 1797943307153,
   "repoUrl": "https://github.com/QianQianLuLu1/FlashGaze",
   "entries": {
     "Benchmark": [
@@ -7193,6 +7193,86 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.000009443177824162035",
             "extra": "mean: 311.87169999782327 usec\nrounds: 10"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "283140742+QianQianLuLu1@users.noreply.github.com",
+            "name": "QianQianLuLu1",
+            "username": "QianQianLuLu1"
+          },
+          "committer": {
+            "email": "283140742+QianQianLuLu1@users.noreply.github.com",
+            "name": "QianQianLuLu1",
+            "username": "QianQianLuLu1"
+          },
+          "distinct": true,
+          "id": "742140eb96a2dcb2fe4bbfc9d546e77eaba885f6",
+          "message": "refactor: 统一多入口评分流程，完善回归测试与 CI 检查\n\n复用 CLI、MCP 和 WebUI 的目录评分流程以及 MCP 与预检的响应构造，修复导出参数校验和 Windows 可选依赖加载问题。\n\n补充 MCP 和 WebUI 快照，统一覆盖率策略与文档校验，更新 PR 性能基准、依赖审计和发布工作流。",
+          "timestamp": "2026-12-22T20:40:14+08:00",
+          "tree_id": "0ec515b276f7edd33fe17e0a586996cd961a9435",
+          "url": "https://github.com/QianQianLuLu1/FlashGaze/commit/742140eb96a2dcb2fe4bbfc9d546e77eaba885f6"
+        },
+        "date": 1797943306766,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "benchmarks/test_batch_bench.py::test_score_batch_small_20",
+            "value": 14.765595351145919,
+            "unit": "iter/sec",
+            "range": "stddev: 0.001703632501506406",
+            "extra": "mean: 67.7250037142859 msec\nrounds: 7"
+          },
+          {
+            "name": "benchmarks/test_cv_engine_bench.py::test_evaluate_2000x1500",
+            "value": 14.258457157012746,
+            "unit": "iter/sec",
+            "range": "stddev: 0.002148648658703864",
+            "extra": "mean: 70.13381525000196 msec\nrounds: 8"
+          },
+          {
+            "name": "benchmarks/test_cv_engine_bench.py::test_evaluate_512x384",
+            "value": 237.74233224520887,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00007724222211602992",
+            "extra": "mean: 4.2062344999989065 msec\nrounds: 8"
+          },
+          {
+            "name": "benchmarks/test_cv_engine_bench.py::test_compute_sharpness_inmemory",
+            "value": 3038.0516342668134,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00000880145566558167",
+            "extra": "mean: 329.1583292136292 usec\nrounds: 1780"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_decode_bgr_jpeg_2000x1500",
+            "value": 21.468212744088998,
+            "unit": "iter/sec",
+            "range": "stddev: 0.008059101302945758",
+            "extra": "mean: 46.580496099999635 msec\nrounds: 10"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_downscale_inter_area_3840",
+            "value": 49.57470185514094,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0002882068742988381",
+            "extra": "mean: 20.17157869999977 msec\nrounds: 50"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_encode_bgr_b64_2000x1500",
+            "value": 106.14672603559158,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0002461517778909928",
+            "extra": "mean: 9.420921750000037 msec\nrounds: 104"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_iter_images_scan",
+            "value": 2059.2819073930236,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00000763851007757882",
+            "extra": "mean: 485.60617000028117 usec\nrounds: 100"
           }
         ]
       }
