@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798070083934,
+  "lastUpdate": 1798155519441,
   "repoUrl": "https://github.com/QianQianLuLu1/FlashGaze",
   "entries": {
     "FlashGaze Extras Coverage": [
@@ -3713,6 +3713,63 @@ window.BENCHMARK_DATA = {
             "range": "RANGE",
             "unit": "%",
             "extra": "2026-12-23T23:54:26.960686+00:00"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "QianQianLuLu1",
+            "username": "QianQianLuLu1",
+            "email": "283140742+QianQianLuLu1@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "QianQianLuLu1",
+            "username": "QianQianLuLu1",
+            "email": "283140742+QianQianLuLu1@users.noreply.github.com"
+          },
+          "id": "8ecf2d031077198f87e05b7719940a696d507b09",
+          "message": "fix(ci): 修复审计摘要的 UTF-8 解码问题并更新项目文档\n\n为 Bash 变量补齐边界，增加不同区域设置下的审计输出回归测试。同步 CLI、MCP 帮助和使用指南，整理维护文档与后续开发规划。",
+          "timestamp": "2026-12-22T14:34:43Z",
+          "url": "https://github.com/QianQianLuLu1/FlashGaze/commit/8ecf2d031077198f87e05b7719940a696d507b09"
+        },
+        "date": 1798155518649,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "flashgaze.mcp_server",
+            "value": 91,
+            "range": "RANGE",
+            "unit": "%",
+            "extra": "2026-12-24T23:38:22.155566+00:00"
+          },
+          {
+            "name": "flashgaze.webui.app",
+            "value": 87.88,
+            "range": "RANGE",
+            "unit": "%",
+            "extra": "2026-12-24T23:38:22.155566+00:00"
+          },
+          {
+            "name": "flashgaze.core.xlsx_exporter",
+            "value": 100,
+            "range": "RANGE",
+            "unit": "%",
+            "extra": "2026-12-24T23:38:22.155566+00:00"
+          },
+          {
+            "name": "flashgaze.core.deduplicator",
+            "value": 89.02,
+            "range": "RANGE",
+            "unit": "%",
+            "extra": "2026-12-24T23:38:22.155566+00:00"
+          },
+          {
+            "name": "flashgaze.core.portrait_engine",
+            "value": 64.1,
+            "range": "RANGE",
+            "unit": "%",
+            "extra": "2026-12-24T23:38:22.155566+00:00"
           }
         ]
       }
