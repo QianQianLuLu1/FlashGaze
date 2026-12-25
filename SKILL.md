@@ -1,9 +1,20 @@
 ---
 name: flashgaze
-description: >-
+version: "0.1.2"
+display_name: 瞬选灵眸
+display_name_en: FlashGaze
+description: |
   评估和筛选本地图片，按前 N 张或分数阈值选片，导出精选图片和评分报告。
   支持通过 CLI 或 MCP 对目录评分、预览和执行工作空间清理、按清单恢复图片，
   也可用 MCP 对指定的单图或路径列表评分。本地 CV 评分可选用 VLM 场景补偿。
+description_zh: |
+  评估和筛选本地图片，按前 N 张或分数阈值选片，导出精选图片和评分报告。
+  支持通过 CLI 或 MCP 对目录评分、预览和执行工作空间清理、按清单恢复图片，
+  也可用 MCP 对指定的单图或路径列表评分。本地 CV 评分可选用 VLM 场景补偿。
+description_en: |
+  Evaluate and select local images by top N or score threshold, and export selected photos and scoring reports.
+  Supports directory scoring, workspace cleanup preview/execution, and manifest-based restore via CLI or MCP,
+  plus scoring of individual images or path lists via MCP. Local CV scoring can be augmented with optional VLM scene compensation.
 metadata:
   author: FlashGaze Team
   version: "0.1.2"
