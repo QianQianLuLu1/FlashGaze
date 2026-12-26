@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798238147327,
+  "lastUpdate": 1798320705593,
   "repoUrl": "https://github.com/QianQianLuLu1/FlashGaze",
   "entries": {
     "Benchmark": [
@@ -7773,6 +7773,91 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.00000990654184431293",
             "extra": "mean: 485.8736400001362 usec\nrounds: 100"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "QianQianLuLu1",
+            "username": "QianQianLuLu1",
+            "email": "283140742+QianQianLuLu1@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "QianQianLuLu1",
+            "username": "QianQianLuLu1",
+            "email": "283140742+QianQianLuLu1@users.noreply.github.com"
+          },
+          "id": "403fa158af3ec46dc0080e5b03a91b2483837bbf",
+          "message": "docs(skill): 补充中英文展示元数据并移除后续开发规划文档",
+          "timestamp": "2026-12-25T08:19:36Z",
+          "url": "https://github.com/QianQianLuLu1/FlashGaze/commit/403fa158af3ec46dc0080e5b03a91b2483837bbf"
+        },
+        "date": 1798320704661,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "benchmarks/test_batch_bench.py::test_score_batch_small_20",
+            "value": 14.594411251599016,
+            "unit": "iter/sec",
+            "range": "stddev: 0.001973405353901775",
+            "extra": "mean: 68.51937928571365 msec\nrounds: 7"
+          },
+          {
+            "name": "benchmarks/test_batch_bench.py::test_score_batch_full_100_2000x1500",
+            "value": 0.37765060316507676,
+            "unit": "iter/sec",
+            "range": "stddev: 0.04955690379719455",
+            "extra": "mean: 2.6479502259999967 sec\nrounds: 3"
+          },
+          {
+            "name": "benchmarks/test_cv_engine_bench.py::test_evaluate_2000x1500",
+            "value": 15.073243622788773,
+            "unit": "iter/sec",
+            "range": "stddev: 0.002002773441598705",
+            "extra": "mean: 66.34272124999896 msec\nrounds: 8"
+          },
+          {
+            "name": "benchmarks/test_cv_engine_bench.py::test_evaluate_512x384",
+            "value": 250.81062778680266,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00015905172012799175",
+            "extra": "mean: 3.9870718750005807 msec\nrounds: 8"
+          },
+          {
+            "name": "benchmarks/test_cv_engine_bench.py::test_compute_sharpness_inmemory",
+            "value": 3041.5501524323095,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000008875928549495837",
+            "extra": "mean: 328.77971753985577 usec\nrounds: 1756"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_decode_bgr_jpeg_2000x1500",
+            "value": 25.13308723684617,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00657639520166522",
+            "extra": "mean: 39.78818799999857 msec\nrounds: 10"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_downscale_inter_area_3840",
+            "value": 49.70509465219909,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00030117350332385743",
+            "extra": "mean: 20.11866202040835 msec\nrounds: 49"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_encode_bgr_b64_2000x1500",
+            "value": 106.23158028841601,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0001962101331204802",
+            "extra": "mean: 9.413396631067952 msec\nrounds: 103"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_iter_images_scan",
+            "value": 2069.299131070264,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000011741891217415418",
+            "extra": "mean: 483.2554100009645 usec\nrounds: 100"
           }
         ]
       }
