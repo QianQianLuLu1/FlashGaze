@@ -71,7 +71,7 @@ def frame_for(path: str, color: npt.NDArray[np.uint8], mode: str) -> Frame:
         from flashgaze.core.portrait_engine import analyze_portrait
 
         hints = analyze_portrait(color, group_people="people" in features)
-    captured, day = _captured(path) if smart else (None, "")
+    captured, day = _captured(path) if smart or "local" in features else (None, "")
     subject = hints.bounds if hints else None
     defects: tuple[str, ...] = ()
     if "defects" in features or "layout" in features:

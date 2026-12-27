@@ -1,5 +1,14 @@
 # FlashGaze 发布与远端验证
 
+## 本地分发通用 Skill
+
+1. 用 `python -m tools.verify` 检查源代码。独立程序用 `python -m build --wheel` 构建，Twine 只检查 Python 分发包。
+2. 从仓库根目录运行 `python -m tools.package_skill` 或 `make skill`。ZIP 只含 `flashgaze/` 一个顶级目录。解压后从技能目录执行 `python -I scripts/fg.py --check`，按需安装本地图片依赖。不要将独立程序或测试环境附入 Skill。
+3. 在装有图片依赖的环境中运行 `python -I tools/verify_skill.py dist/flashgaze-0.3.0.zip`，版本号随源码调整。这项验收使用合成图片和模拟标签，验证断点、覆盖范围、配额、成品、分类副本、回收和恢复。真实视觉效果需另用宿主看图核对。
+4. 把同一版本的自测报告放入 `dist/` 后再次运行打包命令，核对 `SHA256SUMS-<版本>.txt`。通用 ZIP 与报告应单独交付，避免混入 PyPI 上传目录。以上操作均不执行远程发布。
+
+## 独立程序发布
+
 [发布工作流](../../.github/workflows/release.yml)有两种触发方式。Actions 中选择 **Run workflow** 只演练构建、快速测试和签名，即使取消勾选 `dry_run` 也不会发布。推送匹配的版本标签会启动正式发布。标签去掉 `v` 后应与 [`__version__`](../../flashgaze/__init__.py) 一致，`preflight` 在标签推送时检查这一点。
 
 ## 远端验证

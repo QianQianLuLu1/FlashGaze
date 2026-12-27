@@ -302,7 +302,7 @@ def downscale_if_needed(
     if long_side <= max_long_side:
         return img
     scale = max_long_side / long_side
-    new_size = (int(w * scale), int(h * scale))
+    new_size = (max(1, int(w * scale)), max(1, int(h * scale)))
     # cv2 stubs 把 resize 返回宽化为 integer|floating 泛型；实际保持输入
     # dtype uint8 不变（下采样不引入浮点），用 cast 恢复语义准确的类型。
     return cast(npt.NDArray[np.uint8], cv2.resize(img, new_size, interpolation=cv2.INTER_AREA))

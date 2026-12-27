@@ -350,9 +350,11 @@ def test_review_swap_reload_and_copy(
     second = next(r for r in review.scores if r.file == "duplicate_b.jpg")
     gray = next(r for r in review.scores if r.file == "gray.jpg")
     page.get_by_text("筛选（不影响导出，仅刷新表格与画廊）").click()
-    page.locator("#fg-filter-keyword input, #fg-filter-keyword textarea").first.fill(
-        f"#{second.photo_id}"
-    )
+    # 折叠区刚展开时，WebKit 有时未保留 fill 的值。按用户操作聚焦、输入并核对编号。
+    keyword = page.locator("#fg-filter-keyword input, #fg-filter-keyword textarea").first
+    keyword.click()
+    keyword.press_sequentially(f"#{second.photo_id}")
+    expect(keyword).to_have_value(f"#{second.photo_id}")
     page.locator("#fg-filter-btn").click()
     _wait_status(page, FILTER_STATUS, "筛选后 1 条 / 画廊 1 张", timeout=30000)
     expect(page.locator("#fg-table")).to_contain_text(second.file)

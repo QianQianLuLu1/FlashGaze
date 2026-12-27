@@ -23,16 +23,12 @@ import stat
 import time
 from collections.abc import Iterable
 from contextlib import ExitStack
-from dataclasses import asdict, replace
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from flashgaze.core import pipeline
-from flashgaze.core.cv_engine import BrisqueIntegrityError
-from flashgaze.core.factory import make_scorer
-from flashgaze.core.hybrid_scorer import complete_selection
-from flashgaze.core.review import ReviewError, guard_cleanup, protected_photos
+from flashgaze.core.review import Review, ReviewError, guard_cleanup, protected_photos
 from flashgaze.core.selection import mark_selected
 from flashgaze.defaults import (
     CLEANUP_GUARD_MIN_SAMPLE,
@@ -40,8 +36,9 @@ from flashgaze.defaults import (
     CLEANUP_RECYCLE_BATCH_PREFIX,
     CLEANUP_RECYCLE_DIR_NAME,
     DELETE_MANIFEST_PREFIX,
+    SUPPORTED_EXTENSIONS,
 )
-from flashgaze.models.schemas import Config, ImageScore
+from flashgaze.models.schemas import Config, ImageScore, public_score
 from flashgaze.utils.jsonl_log import append_jsonl, sha256_file, unique_path, utc_stamp
 from flashgaze.utils.logging import get_logger
 from flashgaze.utils.paths import is_within
@@ -53,8 +50,21 @@ class CleanupError(ValueError):
     code = 3
 
 
-# 保留已有的公开导入路径。扫描与排除规则统一由 pipeline 维护。
-exclusion_dirs = pipeline.exclusion_dirs
+# 复选清理和恢复不需要构造独立程序的评分器。
+if TYPE_CHECKING:
+    from flashgaze.core.hybrid_scorer import HybridScorer
+
+
+def make_scorer(config: Config) -> HybridScorer:
+    from flashgaze.core.factory import make_scorer as factory
+
+    return factory(config)
+
+
+def exclusion_dirs(config: Config, ws: Path) -> set[Path]:
+    from flashgaze.core.pipeline import exclusion_dirs as excluded
+
+    return excluded(config, ws)
 
 
 def is_within_directory(file_path: Path, root: Path) -> bool:
@@ -189,6 +199,7 @@ def classify_and_delete(
     audit_manifest: Path | None = None,
     confirm_fingerprint: str | None = None,
     guard_min_sample: int = CLEANUP_GUARD_MIN_SAMPLE,
+    expected_review: Review | None = None,
 ) -> dict[str, Any]:
     """对已评分结果执行分类 + 安全校验 + （可选）删除。
 
@@ -223,7 +234,8 @@ def classify_and_delete(
             <ws>/.flashgaze_deleted_<UTC>_<pid>.jsonl。仅供测试注入与特殊部署。
         confirm_fingerprint: force=True 时必填的清单指纹，须等于本次
             `summary["fingerprint"]`（取自上一次 dry_run）。缺失或不匹配 → 整批
-            拦截、一张不删。非 force 路径不校验。
+            拦截、一张不删。指定复选名单时每次执行均校验。
+        expected_review: 宿主按编号回收时绑定名单版本、选择状态和原图内容。
         guard_min_sample: 比例护栏的最小样本量（默认 CLEANUP_GUARD_MIN_SAMPLE，口径为
             已评分图总数，含损坏图）。<1 时钳到 1——护栏不可经参数关闭，放行须走
             force + 指纹。
@@ -234,7 +246,9 @@ def classify_and_delete(
         try:
             if not dry_run:
                 guard_cleanup(ws, locks)
-            protected = protected_photos(ws, (s.path for s in scored), locks)
+            protected = protected_photos(
+                ws, (s.path for s in scored), locks, expected=expected_review
+            )
         except (ReviewError, OSError, RuntimeError, RecursionError) as exc:
             # 不完整的保护名单不能用来计算待删清单，force 也无权绕过。
             protected = {}
@@ -250,6 +264,7 @@ def classify_and_delete(
             audit_manifest,
             confirm_fingerprint,
             max(1, int(guard_min_sample)),
+            expected_review,
         )
 
 
@@ -264,7 +279,17 @@ def _apply_cleanup(
     audit_manifest: Path | None,
     confirm_fingerprint: str | None,
     guard_min_sample: int,
+    expected_review: Review | None,
 ) -> dict[str, Any]:
+    expected = (
+        {
+            r.path: expected_review.digests[r.photo_id]
+            for r in expected_review.scores
+            if not r.selected and not r.error
+        }
+        if expected_review is not None
+        else {}
+    )
     protected_list = []
     to_delete: list[ImageScore] = []
     blocked_list: list[dict[str, Any]] = []
@@ -274,7 +299,7 @@ def _apply_cleanup(
             # 与实际清理使用同一条规范路径。末级链接仍由检查点 A0 拦截。
             if not path.is_symlink() and (reviews := protected.get(path.resolve())):
                 protected_list.append(
-                    {**asdict(s), "reviews": reviews, "reason": "复选时手动保留或换入"}
+                    {**public_score(s), "reviews": reviews, "reason": "复选时手动保留或换入"}
                 )
                 continue
         if s.selected or s.error is not None:
@@ -321,14 +346,16 @@ def _apply_cleanup(
         )
         get_logger().warning("清理护栏触发：%s", guard_reason)
 
-    # 护栏 7：force 指纹强绑定（O(1) 判定，删除循环之前执行）。force=True 而指纹
-    # 缺失/不匹配时整批拦截，一张不删，全部待删项进 blocked。非 force 路径不校验——
-    # 未过比例护栏的常规删除无需人工指纹确认。
+    # 独立程序强制清理或宿主按编号回收时，指纹缺失/不匹配会整批拦截。
     fingerprint = pending_fingerprint(s.path for s in to_delete)
+    if expected_review is not None:
+        binding = [expected_review.preference_key, str(expected_review.revision), fingerprint]
+        binding.extend(sorted(expected.get(s.path, "") for s in to_delete))
+        fingerprint = hashlib.sha256("|".join(binding).encode()).hexdigest()[:24]
     confirm_required = (
         not reason
         and not dry_run
-        and force
+        and (force or expected_review is not None)
         and (confirm_fingerprint or "").strip().lower() != fingerprint
     )
     confirm_reason = ""
@@ -358,7 +385,10 @@ def _apply_cleanup(
     # 硬要求：删除前打印待删数量（仅实际删除模式需要打印；护栏拦截时不打印，
     # 避免日志与实际"一张不删"的行为矛盾）
     if not dry_run and not guard_triggered and not confirm_required and not reason:
-        get_logger().warning("即将删除 %d 张低分图（位于 %s）", len(to_delete), ws)
+        if expected_review is not None:
+            get_logger().warning("即将移入相册回收站 %d 张照片（位于 %s）", len(to_delete), ws)
+        else:
+            get_logger().warning("即将删除 %d 张低分图（位于 %s）", len(to_delete), ws)
 
     for s in to_delete:
         if guard_triggered:
@@ -445,15 +475,41 @@ def _apply_cleanup(
             )
             continue
 
+        if expected_review is not None and (
+            str(file_path) != s.path
+            or not expected.get(s.path)
+            or (dry_run and sha256_file(file_path) != expected[s.path])
+        ):
+            blocked_list.append(
+                {
+                    "path": s.path,
+                    "reason": "原图已变化",
+                    "kind": "changed",
+                    "resolved_path": str(file_path),
+                }
+            )
+            continue
         if dry_run:
-            pending_list.append({**asdict(s), "resolved_path": str(file_path)})
+            pending_list.append({**public_score(s), "resolved_path": str(file_path)})
         else:
             # 删除前先算摘要（best-effort）：文件移走/删除后就再也读不到原字节
             digest = delete_audit.hash_of(file_path)
+            if expected_review is not None and digest != expected[s.path]:
+                blocked_list.append(
+                    {
+                        "path": s.path,
+                        "reason": "原图已变化",
+                        "kind": "changed",
+                        "resolved_path": str(file_path),
+                    }
+                )
+                continue
             trash: Path | None = None
             try:
                 if recycle:
                     trash = _recycle_target(batch_dir, file_path.relative_to(ws))
+                    if trash.resolve() != trash or not trash.is_relative_to(ws):
+                        raise OSError("回收站路径已重定向")
                     trash.parent.mkdir(parents=True, exist_ok=True)
                     file_path.replace(trash)
                 else:
@@ -471,7 +527,7 @@ def _apply_cleanup(
                     }
                 )
                 continue
-            deleted_list.append({**asdict(s), "resolved_path": str(file_path)})
+            deleted_list.append({**public_score(s), "resolved_path": str(file_path)})
             deleted_count += 1
             delete_audit.add(
                 original=file_path,
@@ -516,8 +572,8 @@ def _apply_cleanup(
         "deleted": deleted_list,  # 已删
         "delete_audit": delete_audit.records,  # 审计记录（与 deleted 一一对应）
         "blocked": blocked_list,  # 拦截（越界/非普通文件/stat失败/删除失败）
-        "unevaluated": [asdict(s) for s in unevaluated],  # 损坏图
-        "kept": [asdict(s) for s in selected],  # 入选（保留）
+        "unevaluated": [public_score(s) for s in unevaluated],  # 损坏图
+        "kept": [public_score(s) for s in selected],  # 入选（保留）
     }
 
 
@@ -525,6 +581,8 @@ def _score_or_raise(
     image_paths: list[str], config: Config, frames: dict[str, object] | None = None
 ) -> list[ImageScore]:
     """评分并透传供应链异常；通用异常包装为 RuntimeError（供调用方映射 IMAGE_ERROR）。"""
+    from flashgaze.core.cv_engine import BrisqueIntegrityError
+
     try:
         scorer = make_scorer(config)
         if frames is not None:
@@ -578,6 +636,8 @@ def _resolve_scored(
     （missing 即全部非损坏图，top/threshold 全局生效）；error 占位不参与排序，
     selected 恒 False。普通模式最终列表按 images 原顺序，新模式按全批分数及路径编号。
     """
+    from flashgaze.core.hybrid_scorer import complete_selection
+
     if scored is None:
         return _score_or_raise(images, config), "engine"
 
@@ -712,6 +772,8 @@ def run_cleanup(
     # C-01：排除导出目录（./精选）与 EXIF 备份目录，避免把精选副本/备份图
     # 重新扫描、评分并误删（重复运行 cleanup 时尤其致命）。排除逻辑统一走
     # exclusion_dirs 单一真源，与 score/export 入口行为一致。
+    from flashgaze.core import pipeline
+
     images = pipeline.prepare(str(ws), config).images
     if not images:
         raise CleanupError("工作空间中无支持格式的图片")
@@ -748,7 +810,11 @@ def _canonical_descendant(path: Path, root: Path) -> bool:
 
 
 def restore_from_manifest(
-    manifest: str | Path, dry_run: bool = False, *, trusted_workspace: Path | None = None
+    manifest: str | Path,
+    dry_run: bool = False,
+    *,
+    trusted_workspace: Path | None = None,
+    verify_recycled: bool = False,
 ) -> dict[str, Any]:
     """按删除审计清单把回收站文件搬回原路径（删除—审计—恢复闭环）。
 
@@ -767,6 +833,7 @@ def restore_from_manifest(
         dry_run: True 时只报告可恢复哪些文件，不实际移动。
         trusted_workspace: MCP 指定已校验的清单父目录，逐项绑定原路径和回收站路径。
             CLI 不指定，仍允许从原工作空间以外的位置读取已迁移的审计清单。
+        verify_recycled: 宿主仅允许恢复与回收记录摘要一致的照片。
 
     Returns:
         结构化 dict：``summary``（manifest / total / restored / pending / failed /
@@ -777,6 +844,8 @@ def restore_from_manifest(
     Raises:
         CleanupError: 清单文件不存在。
     """
+    if verify_recycled and trusted_workspace is None:
+        raise CleanupError("校验回收照片需要指定相册")
     manifest_path = Path(manifest)
     if not manifest_path.is_file():
         raise CleanupError(f"删除审计清单不存在: {manifest}")
@@ -874,6 +943,21 @@ def restore_from_manifest(
                     "path": original_raw,
                     "reason": f"回收站副本缺失或不在 {recycle_root_name}/ 内: {trash_raw}",
                     "kind": "missing_trash",
+                }
+            )
+            continue
+        if verify_recycled and (
+            original.suffix.lower() not in SUPPORTED_EXTENSIONS
+            or any(part.startswith(".") for part in original.relative_to(rec_ws).parts)
+            or rec.get("mode") != "recycle"
+            or not rec.get("sha256")
+            or sha256_file(trash) != rec["sha256"]
+        ):
+            failed.append(
+                {
+                    "path": original_raw,
+                    "reason": "回收记录无效或照片内容已变化，拒绝恢复",
+                    "kind": "changed",
                 }
             )
             continue

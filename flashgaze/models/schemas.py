@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from enum import IntEnum
+from typing import Any
 
 from flashgaze import defaults
 
@@ -271,6 +272,11 @@ class SelectionScore(ImageScore):
     selection_mode: str = ""
     selection_target: int | None = None
     selection_threshold: float | None = None
+    # 仅宿主工作流填写。普通 ImageScore 的报表和列契约保持不变。
+    vision: dict[str, Any] = field(default_factory=dict)
+    query_checks: dict[str, dict[str, Any]] = field(default_factory=dict)
+    captured_at: float | None = None
+    recommendation_order: int = 0
 
     def to_row(self) -> list[object]:
         extras = []
@@ -285,6 +291,17 @@ class SelectionScore(ImageScore):
         row = super().to_display_row()
         row[0] = f"#{self.photo_id} · {self.file}"
         return row
+
+
+REVIEW_ONLY_FIELDS = frozenset({"vision", "query_checks", "captured_at", "recommendation_order"})
+
+
+def public_score(score: ImageScore) -> dict[str, Any]:
+    """宿主的详细描述、查询证据与排序只保存在本地名单，沿用独立程序报告契约。"""
+    data = asdict(score)
+    for key in REVIEW_ONLY_FIELDS:
+        data.pop(key, None)
+    return data
 
 
 def manifest_columns(scored: list[ImageScore]) -> tuple[str, ...]:

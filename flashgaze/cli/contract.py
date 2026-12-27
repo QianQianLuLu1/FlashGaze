@@ -14,6 +14,7 @@ from flashgaze.core.preflight import NEXT_ACTIONS, advice
 from flashgaze.models.options import ENTRY_CLI, ENTRY_MCP, knobs_for
 from flashgaze.models.schemas import (
     MANIFEST_COLUMNS,
+    REVIEW_ONLY_FIELDS,
     SELECTION_COLUMNS,
     Config,
     ExitCode,
@@ -192,6 +193,8 @@ def _environment(config: Config) -> dict[str, Any]:
 def _image_schema(model: type[ImageScore] = ImageScore) -> dict[str, Any]:
     properties: dict[str, Any] = {}
     for name, annotation in get_type_hints(model).items():
+        if name in REVIEW_ONLY_FIELDS:
+            continue
         args = get_args(annotation)
         if get_origin(annotation) is list:
             properties[name] = {"type": "array", "items": {"type": _TYPES[args[0]]}}

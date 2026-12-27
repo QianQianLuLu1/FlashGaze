@@ -2,20 +2,23 @@
 
 ## 1. 项目概述
 
-FlashGaze（瞬选灵眸）用于本地图片评分、筛选和整理。可通过 CLI、MCP 服务或 Gradio 界面调用。基础评分在本地运行，启用视觉语言模型（VLM）时会将图片和评分信息发送到配置的端点。
+FlashGaze（瞬选灵眸）用于本地图片评分、筛选和整理。通用 Skill 用当前宿主模型看图，本地工具负责处理文件。独立程序提供 CLI、MCP 服务和 Gradio 界面，启用视觉语言模型（VLM）时会将图片和评分信息发送到配置的端点。
 
 - [安装与命令参考](README.md#cli-选项) · [普通用户入门](使用指南.md) · [助手调用说明](SKILL.md)
 - Python 3.10 及以上，MIT 许可。包版本来自 [flashgaze/__init__.py](flashgaze/__init__.py)，版本变更见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 2. 关键架构决策
 
-- 三个入口共用 [评分流程](flashgaze/core/pipeline.py)。普通目录评分的计时包括构造评分器与评分，扫描、EXIF 写回和导出另行处理。
+- [通用 Skill](SKILL.md) 与 `flashgaze-local` 走[本地工具入口](flashgaze/cli/harness.py)。按需生成编号预览，宿主提交观察，用户指定内容和日期配额。技能包仅携带本地处理代码和参考文档，禁止加入模型、模型下载器或推理客户端。
+- 独立程序的三个原有入口共用 [评分流程](flashgaze/core/pipeline.py)。普通目录评分的计时包括构造评分器与评分，扫描、EXIF 写回和导出另行处理。
 - 清晰度和曝光度构成默认 CV 分。构图、噪点和色彩可参与加权。VLM 补偿和人像加分参与合成，批量评分可在排序前叠加插件分。按分数降序、同分按路径升序排列，普通模式阈值优先于前 N 张，去重可取消重复图的入选标记。
 - [智能选片与去重补足](flashgaze/core/smart_selection.py)均先去重并过滤低分图，再按名额入选。[复选](flashgaze/core/review.py)跨入口共享 ID 和版本，手动操作优先，复选导出只复制。
 - CLI 通过 `--contract` 查看调用契约、`--check` 预检环境或参数。MCP 提供 `flashgaze://contract`、`tools/list` 和 `check_invocation`。预检不执行目标操作。
 - `score --task ID` 逐图保存进度。未确认的 VLM 请求可能已计费，续跑时单独处理。任务和普通评分的差异见[架构说明](docs/agent-context/architecture.md)。
 
 ## 3. 已知陷阱
+
+- **宿主流程**　`prepare` 暂停后使用相同 ID 续跑，`ready` 后才能看图或复选。一般观察和按问题核实分别统计。Skill 的清理和恢复默认预览，清理还需名单版本和预览指纹。下列 CLI 与 MCP 参数属于独立程序。
 
 - **配置覆盖**　显式参数优先于环境变量、配置文件与默认值。对允许零值或布尔值的字段，区分省略、`0` 和 `false`。CLI 显式指定 `export_dir` 时还需启用导出。
 - **清理与恢复**　清理默认预览。清理前汇总各复选名单的手动保留和换入项，锁定名单直到操作结束，强制参数也不能删除这些原图。实际清理默认移入同卷回收站，保留 `summary.delete_manifest` 指向的清单。直接删除无法恢复。CLI 的 `restore` 默认实际执行，可加 `--dry-run` 预览。MCP 恢复默认预览，且清单须在允许根内。
@@ -26,6 +29,7 @@ FlashGaze（瞬选灵眸）用于本地图片评分、筛选和整理。可通�
 
 | 现象或改动 | 优先检查 |
 |---|---|
+| Skill 打包、断点、宿主观察、配额、成品与恢复 | [工具回归](tests/test_harness.py)、[配额与穷举对照](tests/test_quotas.py)、[千图验收](tools/verify_skill.py) |
 | 不同入口评分或配置不一致 | [入口参数](tests/test_entry_contract.py)、[调用契约](tests/test_invocation_contract.py)、[评分流程](tests/test_pipeline.py) |
 | 入选、清理或恢复结果异常 | [入选规则](tests/test_selection_contract.py)、[工作空间与清单](tests/test_cleanup.py) |
 | 连拍分组、人像判断或复选冲突 | [智能选片](tests/test_smart_selection.py)、[人像提示](tests/test_smart_portraits.py)、[跨入口复选](tests/test_review.py) |
@@ -48,6 +52,8 @@ python -m tools.verify
 
 | 命令 | 用途 |
 |---|---|
+| `python -m tools.package_skill` | 构建通用 ZIP 并列出本版交付物的 SHA-256 |
+| `python -I tools/verify_skill.py dist/flashgaze-0.3.0.zip` | 用模拟图和模拟观察验证解压后的本地工具，禁止网络访问 |
 | `python -m pytest tests/ -q` | 默认排除 `e2e`，不收集独立的 `benchmarks/` |
 | `python -m tools.verify --golden` | 单独验证一轮快照 |
 | `make check` | Ruff 与三种平台视角的 mypy |
@@ -60,6 +66,7 @@ python -m tools.verify
 
 | 位置 | 职责 |
 |---|---|
+| [Skill 入口](scripts/fg.py)、[安装脚本](scripts/install.py)、[操作参考](references/) | 环境自检、隔离安装、宿主工作流程 |
 | [CLI](flashgaze/cli/)、[MCP](flashgaze/mcp_server.py)、[Web GUI](flashgaze/webui/) | 参数解析、调用编排与结果展示 |
 | [默认值](flashgaze/defaults.py)、[数据模型](flashgaze/models/)、[配置合并](flashgaze/utils/config.py) | 选项、数据结构和优先级 |
 | [核心模块](flashgaze/core/) | 评分、入选、任务、清理、恢复与导出 |

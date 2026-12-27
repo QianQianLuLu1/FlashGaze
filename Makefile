@@ -18,13 +18,14 @@
 #   make test-all      运行 tests/，含 e2e，不含 benchmarks/（缺少 e2e 依赖时跳过）
 #   make hooks         对所有文件运行本地 pre-commit 钩子
 #   make dist          本地构建并校验发布产物（python -m build + twine check --strict）
+#   make skill         单独构建通用技能包及校验清单
 #
 # 注意：Makefile 需放在仓库根（pyproject.toml 所在目录）执行。
 # Windows 下若未安装 GNU make，可直接使用等价的 `python -m ...` 命令。
 # dist 目标会自行安装 build/twine：发布工具与开发工具链分离，
 # 故不写入 requirements-dev.txt。
 
-.PHONY: install lint format format-check typecheck typecheck-posix typecheck-windows test test-all check verify hooks dist
+.PHONY: install lint format format-check typecheck typecheck-posix typecheck-windows test test-all check verify hooks dist skill
 
 install:
 	pip install -r requirements-dev.txt
@@ -71,4 +72,7 @@ hooks:
 dist:
 	pip install build twine
 	python -m build
-	twine check --strict dist/*
+	python -m twine check --strict dist/*.whl dist/*.tar.gz
+
+skill:
+	python -m tools.package_skill

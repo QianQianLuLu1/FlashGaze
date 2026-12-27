@@ -4,21 +4,22 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import stat
 import uuid
-from collections.abc import Iterable, Mapping
-from contextlib import ExitStack
+from collections.abc import Iterable, Iterator, Mapping
+from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, dataclass, field, replace
 from datetime import date
 from pathlib import Path, PureWindowsPath
 from tempfile import TemporaryDirectory, gettempdir
 from typing import Any
 
+from flashgaze.core.annotations import check_match, validate_vision
 from flashgaze.core.exporter import Exporter, ExportOutcome
 from flashgaze.core.preferences import update_preferences
-from flashgaze.core.preflight import check_environment, failure
 from flashgaze.core.presets import arrange
 from flashgaze.core.response import response
 from flashgaze.core.smart_selection import numbered
@@ -201,6 +202,8 @@ def create_review(
     review_id: str,
     scored: list[ImageScore],
     config: Config,
+    *,
+    expected: Mapping[str, str] | None = None,
 ) -> Review:
     """只持久化照片级报告和相对路径，不写配置、密钥或头像。"""
     ws = Path(directory).resolve()
@@ -229,6 +232,8 @@ def create_review(
             digest = sha256_file(path)
             if digest is None:
                 raise ReviewError(f"原图不可读取：{rel}")
+            if expected is not None and expected.get(str(path)) != digest:
+                raise ReviewError(f"准备名单时原图已变化，请重新扫描：{rel}")
             r.path, r.file = str(path), path.name
             # 解码器错误可能含绝对路径或服务响应，跨会话只保留故障类别。
             if r.error:
@@ -259,7 +264,23 @@ def _validate_row(row: SelectionScore) -> None:
             for items in (row.tags, row.people, row.defects)
         )
         or not set(row.tags) <= set(CONTENT_TAGS)
-        or row.tag_source not in ("", "clip", "vlm", "fallback")
+        or row.tag_source not in ("", "clip", "vlm", "fallback", "harness")
+        or not isinstance(row.vision, dict)
+        or not isinstance(row.query_checks, dict)
+        or len(row.query_checks) > 24
+        or any(
+            not re.fullmatch("[0-9a-f]{64}", key)
+            or not isinstance(record, dict)
+            or check_match(record) != record
+            for key, record in row.query_checks.items()
+        )
+        or type(row.recommendation_order) is not int
+        or row.recommendation_order < 0
+        or (row.vision and validate_vision(row.vision) != row.vision)
+        or (
+            row.captured_at is not None
+            and (type(row.captured_at) not in (int, float) or not math.isfinite(row.captured_at))
+        )
         or not isinstance(row.capture_date, str)
         or (
             row.capture_date
@@ -360,7 +381,7 @@ def _load(ws: Path, root: Path, review_id: str) -> Review:
 
 
 def protected_photos(
-    workspace: Path, paths: Iterable[str], locks: ExitStack
+    workspace: Path, paths: Iterable[str], locks: ExitStack, *, expected: Review | None = None
 ) -> dict[Path, list[str]]:
     """只查本次扫描涉及的相册。持有每份名单的读锁，直至清理结束。"""
     albums: set[Path] = {workspace}
@@ -373,6 +394,7 @@ def protected_photos(
             parent = parent.parent
 
     protected: dict[Path, list[str]] = {}
+    matched = expected is None
     for album in sorted(albums):
         folder = album / REVIEW_FOLDER
         try:
@@ -394,9 +416,19 @@ def protected_photos(
                 review = _load(album, root, entry.name)
             except ReviewError as exc:
                 raise ReviewError(f"{label}：{exc}") from exc
+            if expected is not None and album == workspace and entry.name == expected.review_id:
+                matched = (
+                    review.revision == expected.revision
+                    and review.digests == expected.digests
+                    and review.preference_key == expected.preference_key
+                    and [(r.path, r.selected) for r in review.scores]
+                    == [(r.path, r.selected) for r in expected.scores]
+                )
             for row in review.scores:
                 if row.manual == "keep":
                     protected.setdefault(Path(row.path), []).append(label)
+    if not matched:
+        raise ReviewError("复选名单已变化，请重新预览")
     return protected
 
 
@@ -477,6 +509,38 @@ def _copy(ws: Path, review: Review, dest_dir: str | None, *, check: bool) -> Non
     review.destination = dest
 
 
+@contextmanager
+def locked_review(
+    directory: str | Path,
+    review_id: str,
+    revision: int | None,
+    *,
+    write: bool = False,
+    exclusive: bool = False,
+    require_revision: bool = False,
+) -> Iterator[Review]:
+    """版本检查与宿主批量更新共用复选写锁。异常时不提交任何更改。"""
+    ws = Path(directory).resolve()
+    root = _root(ws, review_id)
+    if not (root / _FILENAME).is_file() or not (root / LOCK_NAME).is_file():
+        raise ReviewError("复选记录不存在或不完整")
+    with writer_lock(root, probe=not (write or exclusive)) as lock:
+        if lock is None:
+            raise ReviewError("复选名单正在写入，请稍后重试")
+        result = _load(ws, root, review_id)
+        if (write or require_revision or revision is not None) and (
+            type(revision) is not int or revision != result.revision
+        ):
+            raise ReviewError(f"请刷新复选名单并提交当前版本号 {result.revision}")
+        yield result
+        if write:
+            _check_cleanup(ws)
+            for row in result.scores:
+                _validate_row(row)
+            result.revision += 1
+            _save(ws, root, result)
+
+
 def run_review(
     directory: str | Path,
     review_id: str,
@@ -498,17 +562,14 @@ def run_review(
     ):
         raise ReviewError("复选操作与照片编号、替换编号或导出目录不匹配")
     ws = Path(directory).resolve()
-    root = _root(ws, review_id)
-    if not (root / _FILENAME).is_file() or not (root / LOCK_NAME).is_file():
-        raise ReviewError("复选记录不存在或不完整")
-    with writer_lock(root, probe=check or action == "show") as lock:
-        if lock is None:
-            raise ReviewError("复选名单正在写入，请稍后重试")
-        result = _load(ws, root, review_id)
-        if (action != "show" or revision is not None) and (
-            type(revision) is not int or revision != result.revision
-        ):
-            raise ReviewError(f"请刷新复选名单并提交当前版本号 {result.revision}")
+    with locked_review(
+        ws,
+        review_id,
+        revision,
+        write=not check and action not in ("show", "export", "learn"),
+        exclusive=not check and action in ("export", "learn"),
+        require_revision=action != "show",
+    ) as result:
         if action == "export":
             _copy(ws, result, dest_dir, check=check)
         elif action == "learn":
@@ -524,22 +585,21 @@ def run_review(
             before = [_Decision.capture(row) for row in result.scores]
             _edit(result, action, photo_id, replace_with)
             arrange(result.scores)
-            if not check:
-                if action != "undo":
-                    changes = [
-                        d
-                        for d, row in zip(before, result.scores, strict=True)
-                        if d != _Decision.capture(row)
-                    ]
-                    if changes:
-                        result.undo = changes
-                result.revision += 1
-                _save(ws, root, result)
+            if not check and action != "undo":
+                changes = [
+                    d
+                    for d, row in zip(before, result.scores, strict=True)
+                    if d != _Decision.capture(row)
+                ]
+                if changes:
+                    result.undo = changes
         return result
 
 
 def review_response(args: Mapping[str, Any], *, check: bool = False) -> dict[str, Any]:
     """把复选请求转换为 CLI 和 MCP 共用的六字段响应。"""
+    from flashgaze.core.preflight import check_environment, failure
+
     try:
         result = run_review(
             args["directory"],

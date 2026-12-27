@@ -4,13 +4,13 @@
 
 **瞬选灵眸 — AI-Assisted Local Image Scoring CLI**
 
-Hybrid CV + VLM engine for scoring and filtering photos on your machine, designed for stable invocation by AI agents.
+A portable [photography skill](SKILL.md) for your current assistant and a [standalone program](docs/standalone.md) for local photo selection.
 
 [![Python](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![CI](https://github.com/QianQianLuLu1/FlashGaze/actions/workflows/ci.yml/badge.svg)](https://github.com/QianQianLuLu1/FlashGaze/actions/workflows/ci.yml)
 [![Codecov](https://codecov.io/gh/QianQianLuLu1/FlashGaze/badge.svg)](https://codecov.io/gh/QianQianLuLu1/FlashGaze)
-[![Version](https://img.shields.io/badge/version-0.2.0-orange.svg)](flashgaze/__init__.py)
+[![Version](https://img.shields.io/badge/version-0.3.0-orange.svg)](flashgaze/__init__.py)
 
 **[English](#english) · [中文](#中文)**
 
@@ -52,7 +52,9 @@ Hybrid CV + VLM engine for scoring and filtering photos on your machine, designe
 
 ## Why FlashGaze
 
-FlashGaze ranks photos using local computer vision (CV). Add a vision-language model (VLM) to judge artistic choices such as background blur or a silhouette. The command line, MCP server and browser interface share the [directory scoring pipeline](flashgaze/core/pipeline.py).
+Use the [universal Skill](#ai-agent-skill) to select photos, search an album, or create shareable crops with the model you already use. Local tools score and group photos before the assistant sees the requested previews. The Skill requires no separate model or API key.
+
+The following command-line options apply to the [standalone program](docs/standalone.md). Its CLI, MCP server and browser interface share the [directory scoring pipeline](flashgaze/core/pipeline.py). The standalone program can also use a configured vision-language model (VLM).
 
 ## Key Features
 
@@ -610,7 +612,9 @@ The GUI and CLI share the scoring pipeline. Compare effective settings and image
 
 ## AI Agent Skill
 
-Install the [Python package](#installation) in an environment your assistant can run. The [skill instructions](SKILL.md) are installed separately. With Node.js and a compatible client, run `npx skills add QianQianLuLu1/FlashGaze`. For a manual installation, follow the client's directory conventions, typically `<skills>/flashgaze/SKILL.md`. Check that the assistant can run `flashgaze --version`.
+Extract the complete top-level `flashgaze/` folder from the universal Skill ZIP into the host's skills directory. Keep `SKILL.md`, `scripts/` and `references/` together. Run `python -I scripts/fg.py --check` from that folder. If needed, run `python -I scripts/install.py` once. Your chosen host model interprets images when it can see them. The Skill uses no bundled models, API keys or independent inference service. Image privacy depends on the host. See the [photo workflow](SKILL.md) and the [standalone CLI reference](docs/standalone.md).
+
+Build the universal ZIP from source with `python -m tools.package_skill`. The standalone wheel also provides the local helper as `flashgaze-local`. The remaining examples in this section use the separate standalone program.
 
 <details>
 <summary><b>One-shot scoring from Python</b></summary>
@@ -851,7 +855,9 @@ python -m twine check --strict dist/*
 
 ## 项目简介
 
-FlashGaze 用本地计算机视觉（CV）给照片打分并排序。还可以启用视觉语言模型（VLM），判断背景虚化、逆光剪影等效果是否出于创作意图。命令行、MCP 服务和浏览器界面共用[目录评分流程](flashgaze/core/pipeline.py)。
+在助手中使用 [通用 Skill](#ai-agent-skill-1)，就能直接让当前模型按要求挑照片、搜图和制作分享图。工具先在本机评分和分组，再由助手按需查看编号预览。无需另外选择模型或配置 API 密钥。
+
+下文的命令行参数适用于[独立程序](docs/standalone.md)。其命令行、MCP 服务和浏览器界面共用[目录评分流程](flashgaze/core/pipeline.py)，还可以启用单独配置的视觉语言模型（VLM）。
 
 ## 核心特性
 
@@ -1407,7 +1413,9 @@ flashgaze-webui --host 0.0.0.0 --port 8080 --allow-root ./photos
 
 ## AI Agent Skill
 
-先在助手可用的环境中[安装 Python 程序](#安装)，再单独安装[技能说明](SKILL.md)。已安装 Node.js 且客户端支持 skills CLI 时，可运行 `npx skills add QianQianLuLu1/FlashGaze`。手动安装请按客户端的规则放置文件，常见位置为 `<技能目录>/flashgaze/SKILL.md`。完成后确认助手能运行 `flashgaze --version`。
+将通用 Skill 压缩包中的 `flashgaze/` 整个目录放入宿主的技能目录。保留 [SKILL.md](SKILL.md)、`scripts/` 和 `references/`。技能通过宿主当前模型看图，独立的 Python 工具仅在本机处理文件。技能包不带模型、密钥或推理服务，模型能否看图及图片是否离开本机由宿主决定。
+
+进入技能目录运行 `python -I scripts/fg.py --check`。缺依赖时执行 `python -I scripts/install.py`。参见[使用指南](使用指南.md)。在开发环境中通过 `python -m tools.package_skill` 生成通用技能包。独立安装程序还提供 `flashgaze-local` 同名操作入口。本节以下示例使用[独立程序](docs/standalone.md)。
 
 <details>
 <summary><b>从 Python 调用单次评分</b></summary>

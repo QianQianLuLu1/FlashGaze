@@ -15,6 +15,25 @@ _LABELS = {
 }
 
 
+def crop_geometry(
+    aspect: float,
+    ratio: float,
+    subject: tuple[float, float, float, float] | None = None,
+    focus: tuple[float, float] | None = None,
+) -> list[float]:
+    """网页、宿主预览和成品共用方向校正后的归一化坐标。"""
+    width, height = min(1.0, ratio / aspect), min(1.0, aspect / ratio)
+    cx, cy = 0.5, 0.5
+    if focus:
+        cx, cy = focus
+    elif subject:
+        left, top, right, bottom = subject
+        cx, cy = (left + right) / 2, (top + bottom) / 2
+    x = min(1 - width, max(0.0, cx - width / 2))
+    y = min(1 - height, max(0.0, cy - height / 2))
+    return [round(v, 7) for v in (x, y, x + width, y + height)]
+
+
 def prepare_preset(
     row: SelectionScore,
     aspect: float,
@@ -25,13 +44,10 @@ def prepare_preset(
     row.crop_warning = ""
     ratio = RATIOS[row.preset]
     width, height = min(1.0, ratio / aspect), min(1.0, aspect / ratio)
-    cx, cy = 0.5, 0.5
+    row.crop_box = crop_geometry(aspect, ratio, subject)
+    x, y = row.crop_box[:2]
     if subject:
         left, top, right, bottom = subject
-        cx, cy = (left + right) / 2, (top + bottom) / 2
-    x = min(1 - width, max(0.0, cx - width / 2))
-    y = min(1 - height, max(0.0, cy - height / 2))
-    row.crop_box = [round(v, 7) for v in (x, y, x + width, y + height)]
     retained = width * height
     fit = retained
     if row.preset == "avatar":

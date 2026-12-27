@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from flashgaze.core.preflight import check_environment, failure
+from flashgaze.core.annotations import STYLES
 from flashgaze.core.response import response
 from flashgaze.defaults import CONTENT_TAGS, PREFERENCE_ACTIONS
 from flashgaze.models.schemas import ExitCode, SelectionScore
@@ -19,8 +19,11 @@ from flashgaze.utils.atomic_write import atomic_write_text
 from flashgaze.utils.writer_lock import LOCK_NAME, writer_lock
 
 MIN_SAMPLES = 20
+_PAUSED = "偏好已暂停"
+_INSUFFICIENT = f"有效人工选择不足 {MIN_SAMPLES} 条，未调整推荐"
+_UNREADABLE = "无法读取本机偏好，未调整推荐"
 _FEATURES = {"sharpness": "清晰度", "exposure": "曝光", "color": "色彩", "composition": "构图"}
-_KEYS = set(_FEATURES.values()) | set(CONTENT_TAGS[:-1])
+_KEYS = set(_FEATURES.values()) | set(CONTENT_TAGS[:-1]) | set(STYLES)
 
 
 def _signals(row: SelectionScore) -> dict[str, float]:
@@ -32,6 +35,10 @@ def _signals(row: SelectionScore) -> dict[str, float]:
     for tag in row.tags:
         if tag in CONTENT_TAGS[:-1]:
             values[tag] = 1.0
+    # 只累计公共风格的计数，不把自由标签、人名或描述写入全局偏好。
+    for style in row.vision.get("styles", ()):
+        if style in STYLES:
+            values[style] = 1.0
     return values
 
 
@@ -170,6 +177,8 @@ def update_preferences(
 
 
 def preference_response(action: str, *, check: bool = False) -> dict[str, Any]:
+    from flashgaze.core.preflight import check_environment, failure
+
     try:
         summary = update_preferences(action, check=check)
         if check:
@@ -181,20 +190,30 @@ def preference_response(action: str, *, check: bool = False) -> dict[str, Any]:
         return failure(ExitCode.EXPORT_ERROR, "无法读写本机偏好")
 
 
+def reset_preference(row: SelectionScore) -> None:
+    """再次推荐时只清掉上一次偏好提示，保留原图分析的其他提示。"""
+    row.preference_adjustment = 0
+    row.analysis_warning = "；".join(
+        w
+        for w in row.analysis_warning.split("；")
+        if w not in {_PAUSED, _INSUFFICIENT, _UNREADABLE}
+    )
+
+
 def personalize(rows: list[SelectionScore]) -> None:
     try:
         profile = read_preferences().summary()
-        warning = (
-            "偏好已暂停" if profile["paused"] else f"有效人工选择不足 {MIN_SAMPLES} 条，未调整推荐"
-        )
+        warning = _PAUSED if profile["paused"] else _INSUFFICIENT
     except (OSError, ValueError, RuntimeError):
         profile = {"active": False}
-        warning = "无法读取本机偏好，未调整推荐"
+        warning = _UNREADABLE
     for row in rows:
         if row.error:
             continue
         if not profile["active"]:
-            row.analysis_warning = "；".join(filter(None, (row.analysis_warning, warning)))
+            row.analysis_warning = "；".join(
+                dict.fromkeys(filter(None, [*row.analysis_warning.split("；"), warning]))
+            )
             continue
         weights = profile["weights"]
         terms = {k: weights[k] * v for k, v in _signals(row).items() if k in weights}

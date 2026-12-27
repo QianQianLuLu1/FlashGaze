@@ -1,4 +1,4 @@
-"""Refresh bilingual reference tables and the self-contained skill from the CLI contract."""
+"""Refresh bilingual reference tables and the standalone reference from the CLI contract."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from flashgaze.cli.contract import build_contract
 from tools.managed_text import replace_block, sync_text
 
 ROOT = Path(__file__).resolve().parents[1]
-OUTPUTS = ("README.md", "SKILL.md", "使用指南.md", "AGENTS.md")
+OUTPUTS = ("README.md", "docs/standalone.md", "使用指南.md", "AGENTS.md")
 DEV_EXTRAS = ("mcp", "gui", "exif", "heic", "xlsx")
 Copy = dict[str, dict[str, str]]
 
@@ -103,11 +103,11 @@ def _environment(specs: dict[str, Any], copy: Copy, lang: str) -> str:
     return _table(header, rows)
 
 
-def _codes(codes: dict[str, int], copy: Copy, lang: str, *, skill: bool = False) -> str:
+def _codes(codes: dict[str, int], copy: Copy, lang: str, *, standalone: bool = False) -> str:
     _require_keys("exit codes", set(codes), set(copy))
     rows = []
     for key, value in codes.items():
-        number = str(value) if skill else f"`{value}`"
+        number = str(value) if standalone else f"`{value}`"
         rows.append(f"| {number} | {copy[key][lang]} |")
     return _table("| 码 | 含义 |" if lang == "zh" else "| Code | Meaning |", rows)
 
@@ -147,7 +147,7 @@ def sync(root: Path, *, write: bool) -> list[str]:
     copy = json.loads((ROOT / "docs/reference.json").read_text(encoding="utf-8"))
     _check_packaging(copy["extras"])
     contract = build_contract()
-    readme, skill, guide, agents = OUTPUTS
+    readme, standalone, guide, agents = OUTPUTS
     docs = {name: (root / name).read_text(encoding="utf-8") for name in OUTPUTS}
     dev_install = f"{_install()} -r requirements-dev.txt"
     dev = _commands(f"{_install(*DEV_EXTRAS)} -r requirements-dev.txt", "python -m tools.verify")
@@ -171,9 +171,9 @@ def sync(root: Path, *, write: bool) -> list[str]:
         blocks["install"] = _commands(
             "git clone https://github.com/QianQianLuLu1/FlashGaze.git", "cd FlashGaze", _install()
         )
-        for filename in [readme, skill] if lang == "zh" else [readme]:
+        for filename in [readme, standalone] if lang == "zh" else [readme]:
             blocks["exit-codes"] = _codes(
-                contract["exit_codes"], copy["exit_codes"], lang, skill=filename == skill
+                contract["exit_codes"], copy["exit_codes"], lang, standalone=filename == standalone
             )
             for key, body in blocks.items():
                 docs[filename] = replace_block(docs[filename], f"{key}-{lang}", body)

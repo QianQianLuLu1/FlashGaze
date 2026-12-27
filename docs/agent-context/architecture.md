@@ -1,5 +1,16 @@
 # FlashGaze 评分、清理与恢复
 
+## 通用 Skill 与本地工具
+
+[SKILL.md](../../SKILL.md) 指导当前宿主模型理解需求和查看预览。[入口](../../scripts/fg.py) 执行依赖检查，调用 [harness](../../flashgaze/cli/harness.py) 的 JSON 命令。独立程序通过 `flashgaze-local` 暴露相同的业务命令。[打包脚本](../../tools/package_skill.py) 从白名单生成单份通用 ZIP，排除权重、推理客户端、独立程序配置和安装环境。`scripts/install.py` 仅在显式安装时使用 pip，支持本地 wheel。
+
+1. [相册](../../flashgaze/core/album.py) 读取本地图片，复用[技术指标](../../flashgaze/core/technical.py)、时间和近重复分组。初筛达到 100 个文件或指定 `--max-new` 时，[断点缓存](../../flashgaze/core/checkpoints.py) 按版本和内容摘要复用技术指标与分组小图。暂停只返回进度，完成时统一编号并原子创建复选名单，随后清除缓存。
+2. `preview` 生成最多 12 张的编号预览。`annotate` 在写锁内校验名单版本、编号、批次、问题摘要与原图内容。[观察校验](../../flashgaze/core/annotations.py) 限制字段、文本长度、六维评分及焦点范围。单个问题的核实结果只存问题摘要、三态判断和依据，每图最多 24 条。标签索引与逐图核实各自统计覆盖率。
+3. [配额选择](../../flashgaze/core/quotas.py) 保留人工决定，对其余照片按组选择。先尝试排名和缺额补足，复杂约束使用有界动态规划。触及计算上限时返回当前可用方案并提示。技术分保持不变，复选重置时恢复自动方案。
+4. [成品与分类](../../flashgaze/core/deliver.py) 在 `精选` 下独占创建输出。预览和成品使用同一裁切范围和顺序，分享 JPEG 由解码后的像素重新生成，分类副本按原始字节复制。Skill 清理须指定未入选编号，预览指纹绑定名单版本和原图摘要，保留审计清单。恢复默认先预览。
+
+## 独立程序
+
 [CLI](../../flashgaze/cli/entry.py)、[MCP 服务](../../flashgaze/mcp_server.py)和 [Web GUI](../../flashgaze/webui/runner.py) 共用配置、目录扫描和评分流程。入口负责检查请求、呈现结果和处理各自的错误。开发与验证命令见 [AGENTS.md §5](../../AGENTS.md)。
 
 ## 2.1 评分流程
@@ -70,7 +81,7 @@ VLM 请求可能已计费而结果未提交时，状态为 `uncertain`。仅在�
 
 ## 2.7 调用契约与预检
 
-CLI `--contract` 和 MCP `flashgaze://contract` 共用[契约生成器](../../flashgaze/cli/contract.py)。契约描述参数和默认值，MCP 实际签名由 `tools/list` 提供。[双语参数参考](../../README.md#cli-选项)与 `SKILL.md` 的受管表格由 `python -m tools.sync_docs --write` 根据契约、[文案](../reference.json)和包配置生成。
+CLI `--contract` 和 MCP `flashgaze://contract` 共用[契约生成器](../../flashgaze/cli/contract.py)。契约描述参数和默认值，MCP 实际签名由 `tools/list` 提供。[双语参数参考](../../README.md#cli-选项)与[独立程序手册](../standalone.md)的受管表格由 `python -m tools.sync_docs --write` 根据契约、[文案](../reference.json)和包配置生成。
 
 `--check` 单用检查环境，带原始参数可预检调用。MCP 使用 `check_invocation(tool, arguments)`。预检仅做本地检查，运行时才可判断的条件见 `details.deferred`。MCP 和预检均使用 `status`、`code`、`message`、`summary`、`images`、`details` 六个字段。CLI 还需检查进程退出码，导出或 EXIF 写入失败时评分报告仍可能显示成功。
 

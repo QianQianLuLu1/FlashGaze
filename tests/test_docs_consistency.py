@@ -16,7 +16,7 @@ from tools import check_agents_md
 # 已废弃的「LiteLLM 统一接入 / 非 qwen 需装 litellm」旧口径与已移除的错误码。
 # 清单为带上下文的精确短语，避免误伤合法的 opt-in 后端表述（如「可选 LiteLLM 后端」）。
 FORBIDDEN_SUBSTRINGS: dict[str, tuple[str, ...]] = {
-    "SKILL.md": (
+    "docs/standalone.md": (
         "litellm_not_installed",
         "基于 LiteLLM 统一接入",
         "通过 LiteLLM 统一调用层",
@@ -33,7 +33,7 @@ FORBIDDEN_SUBSTRINGS: dict[str, tuple[str, ...]] = {
 
 # 「默认 pin-IP 直连、litellm 仅 opt-in 兜底」正确口径的关键锚点，防止被改回旧口径。
 REQUIRED_SUBSTRINGS: dict[str, tuple[str, ...]] = {
-    "SKILL.md": (
+    "docs/standalone.md": (
         "pin-IP 直连",
         "use_litellm",
         "内置 pin 直连层",
@@ -121,20 +121,20 @@ def test_docs_document_pinned_direct_connect_default(doc_name: str) -> None:
         )
 
 
-def test_reference_is_current_and_skill_is_self_contained() -> None:
+def test_standalone_reference_is_current_and_self_contained() -> None:
     from flashgaze.cli.contract import build_contract
     from tools import sync_docs
 
     assert sync_docs.sync(REPO_ROOT, write=False) == []
-    skill = _read_doc("SKILL.md")
+    reference = _read_doc("docs/standalone.md")
     contract = build_contract()
-    assert all(f"`{name}`" in skill for name in contract["environment"])
+    assert all(f"`{name}`" in reference for name in contract["environment"])
     for command in contract["cli"]["commands"].values():
         for spec in command["inputSchema"]["properties"].values():
             for flag in spec["x-flags"]:
-                assert flag in skill
-    assert 'pip install -e ".[mcp]"' in skill
-    assert "默认关闭" in skill and "FLASHGAZE_USER_PLUGINS=1" in skill
+                assert flag in reference
+    assert 'pip install -e ".[mcp]"' in reference
+    assert "默认关闭" in reference and "FLASHGAZE_USER_PLUGINS=1" in reference
     readme = _read_doc("README.md")
     for claim in (
         "自动发现内置与用户插件目录",
@@ -175,15 +175,15 @@ def test_readme_plugin_opt_in(heading: str, default_off: str, independent: str |
 @pytest.mark.parametrize(
     ("name", "before", "after"),
     [
-        ("SKILL.md", "| 8 |", "| 999 |"),
-        ("SKILL.md", "`--enable-color`", "`--wrong-color`"),
-        ("SKILL.md", 'pip install -e ".[mcp]"', 'pip install -e ".[unknown]"'),
+        ("docs/standalone.md", "| 8 |", "| 999 |"),
+        ("docs/standalone.md", "`--enable-color`", "`--wrong-color`"),
+        ("docs/standalone.md", 'pip install -e ".[mcp]"', 'pip install -e ".[unknown]"'),
         ("README.md", 'pip install -e ".[gui]"\nflashgaze-webui', "wrong_gui_install"),
         ("README.md", ".[gui,xlsx]", ".[gui,missing]"),
         ("README.md", "-e . -r requirements-dev.txt\npython -m pytest benchmarks/", "wrong_bench"),
         ("README.md", "`FLASHGAZE_WORKERS`", "`FLASHGAZE_THREADS`"),
         ("README.md", "Maximum VLM attempts per request", "Maximum VLM retries"),
-        ("SKILL.md", "单次 VLM 请求的尝试次数上限", "单次 VLM 请求的重试次数"),
+        ("docs/standalone.md", "单次 VLM 请求的尝试次数上限", "单次 VLM 请求的重试次数"),
         ("README.md", "`--task-budget SECONDS`", "`--bad-budget`"),
         ("README.md", "| `7` |", "| `88` |"),
         ("使用指南.md", "pip install -e .", "pip install -e wrong"),

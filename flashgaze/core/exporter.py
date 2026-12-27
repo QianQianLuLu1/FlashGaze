@@ -14,12 +14,18 @@ import os
 import shutil
 import sys
 from collections.abc import Mapping
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from flashgaze.defaults import DEFAULT_EXPORT_DIR
-from flashgaze.models.schemas import Config, ImageScore, SelectionScore, manifest_columns
+from flashgaze.models.schemas import (
+    Config,
+    ImageScore,
+    SelectionScore,
+    manifest_columns,
+    public_score,
+)
 from flashgaze.utils.atomic_write import atomic_write_bytes, atomic_write_text
 from flashgaze.utils.logging import get_logger
 
@@ -287,7 +293,7 @@ class Exporter:
             "status": "success",
             "code": 0,
             "summary": summary,
-            "images": [asdict(s) for s in scored],
+            "images": [public_score(s) for s in scored],
         }
 
     def _write_json(self, scored: list[ImageScore], path: str) -> None:
