@@ -41,6 +41,8 @@ _CLI_COMMON = {
 _CLI_NON_SCORING = {
     "score": _CLI_COMMON
     | {
+        "review_id",
+        "enable_vlm",
         "task",
         "task_status",
         "task_result",
@@ -60,6 +62,9 @@ _CLI_NON_SCORING = {
 }
 
 
+_CURATION = {"balance", "classify", "detect_defects", "group_people", "personalize", "preset"}
+
+
 def _assert_cli_knobs(command: str) -> None:
     # properties 直接来自 argparse 注册的 dest，含默认不写入 Namespace 的选项。
     # test_invocation_contract 另行逐字段核对它与真实解析器的对应关系。
@@ -67,7 +72,7 @@ def _assert_cli_knobs(command: str) -> None:
     provided = set(schema["properties"]) - _CLI_NON_SCORING[command]
     expected = knobs_for(ENTRY_CLI)
     if command == "cleanup":
-        expected -= {"enable_plugins", "plugin_dir"}
+        expected -= {"enable_plugins", "plugin_dir"} | _CURATION
     missing = sorted(expected - provided)
     unexpected = sorted(provided - expected)
     assert not missing and not unexpected, (
@@ -166,17 +171,22 @@ def test_webui_exposes_exactly_webui_knobs() -> None:
 # scored 旋钮子集豁免：score_single_image 刻意不暴露 top/threshold/workers/dedup
 # （单图模式无批量语义，见其 docstring「单图模式无 top/threshold/workers/dedup」）。
 _MCP_TOOL_DECL: dict[str, tuple[set[str], set[str]]] = {
-    "score_images": (set(), {"directory"}),
+    "score_images": (set(), {"directory", "review_id"}),
     "score_single_image": (
-        {"dedup", "threshold", "top", "workers"},
+        {"dedup", "threshold", "top", "workers", "fill_top", "smart_select"} | _CURATION,
         {"image_path"},
     ),
     "score_uploaded_images": (set(), {"image_paths"}),
     "export_selected_images": (set(), {"directory", "dest_dir", "move", "scored", "trust_scored"}),
+    "review_selection": (
+        set(knobs_for(ENTRY_MCP)),
+        {"directory", "review_id", "action", "photo_id", "replace_with", "revision", "dest_dir"},
+    ),
     "restore_workspace_images": (set(knobs_for(ENTRY_MCP)), {"manifest", "dry_run"}),
     "check_invocation": (set(knobs_for(ENTRY_MCP)), {"tool", "arguments"}),
+    "manage_preferences": (set(knobs_for(ENTRY_MCP)), {"action"}),
     "cleanup_workspace_images": (
-        set(),
+        _CURATION,
         {
             "workspace",
             "dry_run",
@@ -195,6 +205,8 @@ _MCP_TOOLS_PARAM = (
     ("export_selected_images", "flashgaze.mcp_server", "export_selected_images"),
     ("score_uploaded_images", "flashgaze.mcp_server", "score_uploaded_images"),
     ("cleanup_workspace_images", "flashgaze.mcp_server", "cleanup_workspace_images"),
+    ("review_selection", "flashgaze.mcp_server", "review_selection"),
+    ("manage_preferences", "flashgaze.mcp_server", "manage_preferences"),
     ("restore_workspace_images", "flashgaze.mcp_server", "restore_workspace_images"),
     ("check_invocation", "flashgaze.mcp_server", "check_invocation"),
 )

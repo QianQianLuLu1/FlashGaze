@@ -12,6 +12,7 @@ import io
 from flashgaze.models.schemas import (
     MANIFEST_COLUMNS,  # 列顺序单一来源（C-09 迁至 schemas.py）
     ImageScore,
+    manifest_columns,
 )
 from flashgaze.utils.atomic_write import atomic_write_bytes
 from flashgaze.utils.logging import get_logger
@@ -42,12 +43,13 @@ class XlsxExporter:
         wb = Workbook()
         ws = wb.active
         ws.title = "FlashGaze 评分"
-        ws.append(list(MANIFEST_COLUMNS))
+        columns = manifest_columns(scored)
+        ws.append(list(columns))
         self._style_header(ws)
         for s in scored:
             ws.append(self._row(s))
         self._apply_score_color_scale(ws, len(scored))
-        last_col = get_column_letter(len(MANIFEST_COLUMNS))
+        last_col = get_column_letter(len(columns))
         ws.auto_filter.ref = f"A1:{last_col}{len(scored) + 1}"
         # 原子写：openpyxl 直写路径不可原子，改用 BytesIO + atomic_write_bytes
         buf = io.BytesIO()

@@ -6,13 +6,20 @@ import argparse
 from collections.abc import Mapping
 from dataclasses import fields
 from itertools import combinations
-from typing import Any, get_args, get_type_hints
+from typing import Any, get_args, get_origin, get_type_hints
 
 from flashgaze import __version__, defaults
 from flashgaze.cli.parser import _TASK_FORBIDDEN, _TASK_QUERY_ALLOWED, CLIParser
 from flashgaze.core.preflight import NEXT_ACTIONS, advice
 from flashgaze.models.options import ENTRY_CLI, ENTRY_MCP, knobs_for
-from flashgaze.models.schemas import MANIFEST_COLUMNS, Config, ExitCode, ImageScore
+from flashgaze.models.schemas import (
+    MANIFEST_COLUMNS,
+    SELECTION_COLUMNS,
+    Config,
+    ExitCode,
+    ImageScore,
+    SelectionScore,
+)
 from flashgaze.utils.config import _BOOL_TRUE_LITERALS, _WEIGHT_KEYS_ALL, _WEIGHT_KEYS_REQUIRED
 
 _SCHEMA = "https://json-schema.org/draft/2020-12/schema"
@@ -41,12 +48,14 @@ def _property(action: argparse.Action) -> dict[str, Any]:
         field["type"] = _TYPES[action.type] if isinstance(action.type, type) else "string"
     if action.choices is not None:
         field["enum"] = list(action.choices)
-    if action.dest in ("task", "task_status", "task_result"):
+    if action.dest in ("task", "task_status", "task_result", "review_id"):
         field["pattern"] = f"^{defaults.SCORE_TASK_ID_PATTERN}$"
-    if action.dest in ("top", "task_retry_uncertain"):
+    if action.dest in ("top", "task_retry_uncertain", "revision", "photo_id", "replace_with"):
         field["minimum"] = 1
     if action.dest == "threshold":
         field.update(minimum=0, maximum=100)
+    if action.dest == "balance":
+        field["pattern"] = r"^(date|scene|people)(,(date|scene|people))*$"
     if action.dest == "task_budget":
         field["exclusiveMinimum"] = 0
     if action.dest == "api_key":
@@ -78,10 +87,13 @@ def _command(name: str, parser: argparse.ArgumentParser) -> dict[str, Any]:
     if "api_key_file" in props:
         rules.append({"not": {"required": ["api_key", "api_key_file"]}})
     if name == "score":
+        rules.append({"not": {"required": ["enable_vlm", "no_vlm"]}})
         schema["dependentRequired"] = {"task_budget": ["task"], "task_retry_uncertain": ["task"]}
         # 查询时仅允许展示参数。false schema 表示只要该属性出现就拒绝。
         query = {"properties": {k: False for k in props if k not in _TASK_QUERY_ALLOWED}}
         schema["dependentSchemas"] = {
+            "review_id": {"properties": {"move": False, "exif": False}},
+            "preset": {"properties": {"move": False, "exif": False}},
             "task_status": query,
             "task_result": query,
             "task": {
@@ -97,6 +109,29 @@ def _command(name: str, parser: argparse.ArgumentParser) -> dict[str, Any]:
             "export_dir": "export",
         }
         schema["x-requires-force"] = {"exif": True, "exif_backup": False}
+    if name == "review":
+        for action in defaults.REVIEW_ACTIONS:
+            required = [] if action == "show" else ["revision"]
+            allowed = {"revision"}
+            if action in ("keep", "exclude", "swap"):
+                required.append("photo_id")
+            if action == "swap":
+                required.append("replace_with")
+            if action == "export":
+                allowed.add("dest_dir")
+            forbidden = {"photo_id", "replace_with", "dest_dir"} - set(required) - allowed
+            rules.append(
+                {
+                    "if": {
+                        "properties": {"action": {"const": action}},
+                        "required": [] if action == "show" else ["action"],
+                    },
+                    "then": {
+                        "required": required,
+                        "properties": dict.fromkeys(sorted(forbidden), False),
+                    },
+                }
+            )
     if name == "cleanup":
         schema["dependentRequired"] = {
             "force": ["confirm_fingerprint"],
@@ -154,10 +189,13 @@ def _environment(config: Config) -> dict[str, Any]:
     return result
 
 
-def _image_schema() -> dict[str, Any]:
+def _image_schema(model: type[ImageScore] = ImageScore) -> dict[str, Any]:
     properties: dict[str, Any] = {}
-    for name, annotation in get_type_hints(ImageScore).items():
+    for name, annotation in get_type_hints(model).items():
         args = get_args(annotation)
+        if get_origin(annotation) is list:
+            properties[name] = {"type": "array", "items": {"type": _TYPES[args[0]]}}
+            continue
         properties[name] = {"type": [_TYPES[a] for a in args] if args else _TYPES[annotation]}
     properties["vlm_reason"]["maxLength"] = defaults.VLM_REASON_MAX_CHARS
     return {
@@ -208,13 +246,22 @@ def build_contract() -> dict[str, Any]:
                     "file_write_failure": "json",
                 },
                 "restore": {"default": "text", "output_json": "json", "dry_run": False},
+                "review": "json",
+                "preferences": "json",
                 "task": "json",
                 "--contract": "json",
                 "--check": "json",
             },
             "report_code_is_process_exit_code": False,
             "report_possible_on_nonzero_exit": {
-                "score": [ExitCode.EXPORT_ERROR, ExitCode.CONFIG_ERROR, ExitCode.EXIF_ERROR],
+                "score": [
+                    ExitCode.PARAM_ERROR,
+                    ExitCode.EXPORT_ERROR,
+                    ExitCode.CONFIG_ERROR,
+                    ExitCode.EXIF_ERROR,
+                ],
+                "review": [ExitCode.PARAM_ERROR, ExitCode.EXPORT_ERROR, ExitCode.CONFIG_ERROR],
+                "preferences": [ExitCode.PARAM_ERROR, ExitCode.EXPORT_ERROR, ExitCode.CONFIG_ERROR],
                 "cleanup": [ExitCode.PARAM_ERROR, ExitCode.EXPORT_ERROR, ExitCode.CONFIG_ERROR],
                 "restore": [ExitCode.PARAM_ERROR, ExitCode.EXPORT_ERROR, ExitCode.CONFIG_ERROR],
             },
@@ -223,6 +270,7 @@ def build_contract() -> dict[str, Any]:
                 "cleanup": [
                     "summary",
                     "pending_delete",
+                    "protected",
                     "deleted",
                     "delete_audit",
                     "blocked",
@@ -230,6 +278,8 @@ def build_contract() -> dict[str, Any]:
                     "kept",
                 ],
                 "restore": ["summary", "restored", "failed"],
+                "review": list(_FIELDS),
+                "preferences": list(_FIELDS),
                 "diagnostic": list(_FIELDS),
             },
             "score_partial_failures": {
@@ -283,6 +333,17 @@ def build_contract() -> dict[str, Any]:
                     "dry_run": True,
                     "failed": "summary.failed",
                 },
+                "review_selection": {
+                    "input": ["directory", "review_id"],
+                    "actions": list(defaults.REVIEW_ACTIONS),
+                    "allowed_roots": defaults.ENV_MCP_ALLOWED_ROOTS,
+                    "export": "copy",
+                    "requires_revision_except": "show",
+                },
+                "manage_preferences": {
+                    "input": "action",
+                    "actions": list(defaults.PREFERENCE_ACTIONS),
+                },
                 "check_invocation": {"input": ["tool", "arguments"]},
             },
             "reuse": {
@@ -322,9 +383,17 @@ def build_contract() -> dict[str, Any]:
             },
             "extensions": list(defaults.SUPPORTED_EXTENSIONS),
             "threshold_overrides_top": True,
+            "selection_modes": {
+                "smart_select": "burst_best",
+                "fill_top": "unique_top",
+                "threshold_overrides_top": False,
+                "local_default": True,
+            },
         },
         "image": _image_schema(),
+        "selection_image": _image_schema(SelectionScore),
         "manifest_columns": list(MANIFEST_COLUMNS),
+        "selection_columns": list(SELECTION_COLUMNS),
         "degradation": {
             "image": {
                 "image_error": _image_state(error=nonempty, selected=False),

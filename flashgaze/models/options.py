@@ -52,6 +52,14 @@ class ScoringOptions:
     # ── 去重 ──
     dedup: bool | None = _knob()
     dedup_threshold: int | None = _knob()
+    smart_select: bool | None = _knob()
+    fill_top: bool | None = _knob()
+    balance: str | None = _knob()
+    classify: bool | None = _knob()
+    group_people: bool | None = _knob()
+    detect_defects: bool | None = _knob()
+    personalize: bool | None = _knob()
+    preset: str | None = _knob()
     # ── 性能 ──
     no_downscale: bool | None = _knob((ENTRY_CLI, ENTRY_WEBUI, ENTRY_MCP))
     workers: int | None = _knob()

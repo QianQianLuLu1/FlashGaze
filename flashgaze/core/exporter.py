@@ -7,17 +7,19 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 import json
 import os
 import shutil
+import sys
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from flashgaze.defaults import DEFAULT_EXPORT_DIR
-from flashgaze.models.schemas import MANIFEST_COLUMNS, Config, ImageScore
+from flashgaze.models.schemas import Config, ImageScore, SelectionScore, manifest_columns
 from flashgaze.utils.atomic_write import atomic_write_bytes, atomic_write_text
 from flashgaze.utils.logging import get_logger
 
@@ -41,6 +43,29 @@ class ExportOutcome:
     failures: list[dict[str, str]]  # 逐项 {file, path, error}
 
 
+def _name_key(name: str) -> str:
+    # Windows 和常见 macOS 文件系统不区分文件名大小写。
+    return name.casefold() if sys.platform in ("win32", "darwin") else name
+
+
+def _copy_reviewed(src: Path, dst: Path, expected: str) -> None:
+    """独占创建复选副本，校验实际复制的字节。只清理本次创建的失败副本。"""
+    digest = hashlib.sha256()
+    with src.open("rb") as reader:
+        writer = dst.open("xb")
+        try:
+            with writer:
+                for chunk in iter(lambda: reader.read(1024 * 1024), b""):
+                    digest.update(chunk)
+                    writer.write(chunk)
+                if digest.hexdigest() != expected:
+                    raise OSError("复制过程中原图已变化，请重新评分")
+            shutil.copystat(src, dst)
+        except OSError:
+            dst.unlink(missing_ok=True)
+            raise
+
+
 class Exporter:
     """处理文件复制/移动及清单生成。"""
 
@@ -56,6 +81,8 @@ class Exporter:
         self,
         scored: list[ImageScore],
         dest_dir: str = DEFAULT_EXPORT_DIR,
+        *,
+        expected_hashes: Mapping[str, str] | None = None,
     ) -> int:
         """复制/移动 selected 的图片到 dest_dir。返回处理数量。
 
@@ -67,6 +94,8 @@ class Exporter:
         「部分导出失败」——返回值只给成功数，无法区分「入选 3 张全成」与「入选 30
         张只成 3 张」。
         """
+        if expected_hashes is not None and self.config.move:
+            raise ValueError("复选名单只能复制")
         self.last_failures = []  # 重置本次调用的失败明细
         # H-9：预期入选数，口径与下方跳过条件 `not s.selected or s.error` 逐字一致。
         # 带 error 的图属评分失败而非导出失败，不计入预期（避免退出码被评分错误二次放大）。
@@ -86,7 +115,7 @@ class Exporter:
             return 0
         dest.mkdir(parents=True, exist_ok=True)
         # 一次性加载目标目录已有文件名（C-14：避免 _resolve_conflict 每次都 stat）
-        existing = {p.name for p in dest.iterdir()}
+        existing = {_name_key(p.name) for p in dest.iterdir()}
         moved = 0
         for s in scored:
             if not s.selected or s.error:
@@ -101,7 +130,7 @@ class Exporter:
                 )
                 continue
             dst_name = self._resolve_conflict_fast(s.file, existing)
-            existing.add(dst_name)  # 登记新文件，避免本轮内同名再次冲突
+            existing.add(_name_key(dst_name))  # 登记新文件，避免本轮内同名再次冲突
             dst = dest / dst_name
             try:
                 if self.config.move:
@@ -118,6 +147,8 @@ class Exporter:
                         # 0600 源图 move 后不再放宽成 0644。
                         atomic_write_bytes(dst, src.read_bytes(), mode=src.stat().st_mode)
                         src.unlink()
+                elif expected_hashes is not None:
+                    _copy_reviewed(src, dst, expected_hashes[s.path])
                 else:
                     shutil.copy2(str(src), str(dst))
                 moved += 1
@@ -132,14 +163,14 @@ class Exporter:
     @staticmethod
     def _resolve_conflict_fast(filename: str, existing: set[str]) -> str:
         """如果目标目录已存在同名文件，追加序号后缀。集合查找 O(1)。"""
-        if filename not in existing:
+        if _name_key(filename) not in existing:
             return filename
         stem = Path(filename).stem
         suffix = Path(filename).suffix
         counter = 1
         while True:
             candidate = f"{stem}_{counter}{suffix}"
-            if candidate not in existing:
+            if _name_key(candidate) not in existing:
                 return candidate
             counter += 1
 
@@ -206,6 +237,10 @@ class Exporter:
             "selected": len(selected),
             "avg_score": round(avg, 2),
         }
+        if scored and isinstance(scored[0], SelectionScore):
+            from flashgaze.core.smart_selection import selection_summary
+
+            summary.update(selection_summary(scored))
         if elapsed_ms is not None:
             summary["elapsed_ms"] = elapsed_ms
         if exif_results is not None:
@@ -265,7 +300,7 @@ class Exporter:
         # 每行取值统一走 ImageScore.to_row()（C-09 单一来源），消除与 XLSX 的重复。
         buf = io.StringIO(newline="")
         writer = csv.writer(buf)
-        writer.writerow(list(MANIFEST_COLUMNS))
+        writer.writerow(list(manifest_columns(scored)))
         for s in scored:
             writer.writerow(s.to_row())
         atomic_write_bytes(path, buf.getvalue().encode("utf-8-sig"))

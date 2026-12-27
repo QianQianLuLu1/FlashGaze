@@ -32,7 +32,7 @@ from concurrent.futures import (
     wait,
 )
 from concurrent.futures.process import BrokenProcessPool
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from queue import Empty
 from typing import TYPE_CHECKING, Any, TypeVar
@@ -44,6 +44,7 @@ from flashgaze.models.schemas import (
     CVResult,
     ImageScore,
     PortraitResult,
+    TaggedScore,
     VLMResult,
 )
 from flashgaze.utils.image_io import iter_images
@@ -160,6 +161,35 @@ def _run_with_watchdog(evaluate: Callable[[], _T]) -> Future[_T] | None:
     return outcome
 
 
+def complete_selection(scored: list[ImageScore], config: Config, frames: dict[str, object]) -> None:
+    """仅为上一轮已提交或可信复用的记录重建分组特征，限制损坏图片的等待时间。"""
+    from functools import partial
+
+    from flashgaze.core.smart_selection import apply_selection, try_frame
+    from flashgaze.utils.image_io import ImageReadError, load_image_color
+
+    def recover(path: str) -> object:
+        return try_frame(path, load_image_color(path), config.frame_mode)
+
+    timeouts = 0
+    for row in scored:
+        if row.error or row.path in frames:
+            continue
+        if timeouts >= _SERIAL_MAX_LEAKED_THREADS:
+            row.error = "复用时多张图片读取超时，未能复核此图"
+            continue
+        try:
+            result = _run_with_watchdog(partial(recover, row.path))
+            if result is None:
+                timeouts += 1
+                row.error = "复用时读取图片超时"
+                continue
+            frames[row.path] = result.result()
+        except (ImageReadError, OSError, ValueError):
+            row.error = "复用时原图不可读取"
+    apply_selection(scored, config, frames)
+
+
 class _StartSignals:
     """每代池独享的开工时间。每个槽位只允许一个在途任务写入。
 
@@ -198,7 +228,7 @@ def _init_pool_worker(
     initialize(*engine_args, brisque_flag)
 
 
-def _pool_worker(path: str, slot: int, *args: bool) -> _Phase1Result:
+def _pool_worker(path: str, slot: int, *args: bool | str) -> _Phase1Result:
     _POOL_STARTS.start(slot)
     return _POOL_EVALUATE(path, *args)
 
@@ -355,7 +385,7 @@ def _evaluate_cv_and_portrait(
     enable_color: bool,
     enable_portrait: bool,
     downscale: bool = True,
-    enable_dedup: bool = False,
+    enable_dedup: bool | str = False,
 ) -> tuple[str, CVResult, PortraitResult, object]:
     """进程池 worker：在子进程中执行 CV + 人像评分（可选 PHash 编码）。
 
@@ -400,7 +430,11 @@ def _evaluate_cv_and_portrait(
     # 复用子进程已读图：在此时计算 PHash 编码，避免主进程 Deduplicator 重复读盘。
     # imagededup 不可用 / 编码失败时不阻塞主流程，phash_encoding 留 None。
     phash_encoding: object = None
-    if enable_dedup:
+    if isinstance(enable_dedup, str) and color is not None:
+        from flashgaze.core.smart_selection import try_frame
+
+        phash_encoding = try_frame(img_path, color, enable_dedup)
+    elif enable_dedup:
         try:
             with guard_import("imagededup.methods"):
                 from imagededup.methods import PHash
@@ -420,7 +454,7 @@ def _serial_subprocess_worker(
     enable_color: bool,
     enable_portrait: bool,
     downscale: bool,
-    enable_dedup: bool,
+    enable_dedup: bool | str,
     queue: Any,
 ) -> None:
     """一次性子进程的入口（M-02 串行托管）：单图评分并把结果放回队列。
@@ -453,7 +487,7 @@ def _run_one_in_subprocess(
     img_path: str,
     engine_args: tuple[bool, bool, bool, bool],
     enable_portrait: bool,
-    enable_dedup: bool,
+    enable_dedup: bool | str,
     timeout_sec: float,
 ) -> tuple[str, Any]:
     """在一次性 spawn 子进程中托管单图评分（M-02）：挂起可 terminate 真回收。
@@ -520,6 +554,8 @@ class HybridScorer:
         config: Config,
     ) -> None:
         self.cv_engine = cv_engine
+        # 逐图任务和预评分合并由调用方收集本批特征，跨批次不保存像素。
+        self.deferred_frames: dict[str, object] | None = None
         self.vlm_client = vlm_client
         self.config = config
         # 装配可选引擎（依赖缺失或 enable=False 时降级为空结果，不影响主流程）。
@@ -669,7 +705,7 @@ class HybridScorer:
                 enable_color,
                 self.config.enable_portrait,
                 downscale,
-                self.config.dedup,
+                self.config.frame_mode or self.config.dedup,
             )
         )
         if outcome is None:
@@ -718,7 +754,7 @@ class HybridScorer:
             img_path,
             engine_args,
             self.config.enable_portrait,
-            self.config.dedup,
+            self.config.frame_mode or self.config.dedup,
             timeout_sec=PER_IMAGE_TIMEOUT_SEC,
         )
         if kind == "ok":
@@ -771,7 +807,7 @@ class HybridScorer:
             enable_color,
             self.config.enable_portrait,
             downscale,
-            self.config.dedup,
+            self.config.frame_mode or self.config.dedup,
         )
         capacity = self.config.workers or os.cpu_count() or 1
         waiting = deque(image_paths)
@@ -1036,7 +1072,10 @@ class HybridScorer:
         for img_path in image_paths:
             cv, portrait = cv_results[img_path]
             vlm = vlm_results.get(img_path)
-            results.append(self._assemble(img_path, cv, portrait, vlm))
+            score = self._assemble(img_path, cv, portrait, vlm)
+            if self.config.classify and vlm is not None and vlm.ok and vlm.tags:
+                score = TaggedScore(**asdict(score), vlm_tags=list(vlm.tags))
+            results.append(score)
 
         # 插件评分阶段（M4）：必须先于排序执行，让插件叠加后的最终分
         # 参与后续排序，进而让 _mark_selected 的 top-N 基于最终分选取，
@@ -1049,6 +1088,14 @@ class HybridScorer:
         # 必须放在插件之后：此时 score 已是最终分（含插件叠加）
         results.sort(key=lambda s: (-s.score, s.path))
 
+        if self.config.selection_mode:
+            from flashgaze.core.smart_selection import apply_selection
+
+            if self.deferred_frames is not None:
+                self.deferred_frames.update((p, phash_encodings.get(p)) for p in image_paths)
+                return results
+            apply_selection(results, self.config, phash_encodings)
+            return results
         self._mark_selected(results)
         # 去重后处理：标记非最高分图为 selected=False, deduped=True
         # 透传子进程预计算的 phash_encodings，避免主进程重复读盘

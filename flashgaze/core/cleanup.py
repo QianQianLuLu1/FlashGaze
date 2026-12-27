@@ -22,6 +22,7 @@ import os
 import stat
 import time
 from collections.abc import Iterable
+from contextlib import ExitStack
 from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -30,6 +31,8 @@ from typing import Any
 from flashgaze.core import pipeline
 from flashgaze.core.cv_engine import BrisqueIntegrityError
 from flashgaze.core.factory import make_scorer
+from flashgaze.core.hybrid_scorer import complete_selection
+from flashgaze.core.review import ReviewError, guard_cleanup, protected_photos
 from flashgaze.core.selection import mark_selected
 from flashgaze.defaults import (
     CLEANUP_GUARD_MIN_SAMPLE,
@@ -198,7 +201,8 @@ def classify_and_delete(
     not_regular_file / stat_failed / delete_failure）为解析后真实路径，guard /
     confirm_required / symlink_path（检查点 A0 不解析，不作用于链接目标本体）为 None。
 
-    分类规则（F-03）：低分且未损坏 → to_delete；高分 → selected（保留）；
+    分类规则（F-03）：低分、未损坏且未受保护 → to_delete；高分 → selected（保留）；
+    protected 单独说明复选保护来源，可与 selected 或 unevaluated 重叠；
     损坏图（error 非 None）→ unevaluated，既不删除也不入选，需用户手动处理；
     待删路径本身是符号链接 → blocked（kind="symlink_path"，检查点 A0，H-4），
     不解析、绝不作用于链接目标本体。
@@ -225,16 +229,73 @@ def classify_and_delete(
             force + 指纹。
     """
     ws = Path(workspace).resolve()
-    guard_min_sample = max(1, int(guard_min_sample))
+    with ExitStack() as locks:
+        reason = ""
+        try:
+            if not dry_run:
+                guard_cleanup(ws, locks)
+            protected = protected_photos(ws, (s.path for s in scored), locks)
+        except (ReviewError, OSError, RuntimeError, RecursionError) as exc:
+            # 不完整的保护名单不能用来计算待删清单，force 也无权绕过。
+            protected = {}
+            reason = f"无法核对复选保护名单，已停止清理：{exc}"
+        return _apply_cleanup(
+            ws,
+            scored,
+            protected,
+            reason,
+            dry_run,
+            force,
+            recycle,
+            audit_manifest,
+            confirm_fingerprint,
+            max(1, int(guard_min_sample)),
+        )
 
-    to_delete = [s for s in scored if not s.selected and s.error is None]
+
+def _apply_cleanup(
+    ws: Path,
+    scored: list[ImageScore],
+    protected: dict[Path, list[str]],
+    reason: str,
+    dry_run: bool,
+    force: bool,
+    recycle: bool,
+    audit_manifest: Path | None,
+    confirm_fingerprint: str | None,
+    guard_min_sample: int,
+) -> dict[str, Any]:
+    protected_list = []
+    to_delete: list[ImageScore] = []
+    blocked_list: list[dict[str, Any]] = []
+    for s in scored:
+        if protected:
+            path = Path(s.path)
+            # 与实际清理使用同一条规范路径。末级链接仍由检查点 A0 拦截。
+            if not path.is_symlink() and (reviews := protected.get(path.resolve())):
+                protected_list.append(
+                    {**asdict(s), "reviews": reviews, "reason": "复选时手动保留或换入"}
+                )
+                continue
+        if s.selected or s.error is not None:
+            continue
+        if reason:
+            blocked_list.append(
+                {
+                    "path": s.path,
+                    "reason": reason,
+                    "kind": "review_unavailable",
+                    "resolved_path": None,
+                }
+            )
+        else:
+            to_delete.append(s)
     selected = [s for s in scored if s.selected]
     # F-03：损坏图（有 error）既不删除也不入选，单独归类保证去向可追溯
     unevaluated = [s for s in scored if s.error is not None]
 
     deleted_list: list[dict[str, Any]] = []
     pending_list: list[dict[str, Any]] = []
-    blocked_list: list[dict[str, Any]] = []
     deleted_count = 0
 
     # 护栏 5：批量删除比例护栏（O(1) 判定，删除循环之前执行）。触发时整批拦截，
@@ -265,7 +326,10 @@ def classify_and_delete(
     # 未过比例护栏的常规删除无需人工指纹确认。
     fingerprint = pending_fingerprint(s.path for s in to_delete)
     confirm_required = (
-        not dry_run and force and (confirm_fingerprint or "").strip().lower() != fingerprint
+        not reason
+        and not dry_run
+        and force
+        and (confirm_fingerprint or "").strip().lower() != fingerprint
     )
     confirm_reason = ""
     if confirm_required:
@@ -293,7 +357,7 @@ def classify_and_delete(
 
     # 硬要求：删除前打印待删数量（仅实际删除模式需要打印；护栏拦截时不打印，
     # 避免日志与实际"一张不删"的行为矛盾）
-    if not dry_run and not guard_triggered and not confirm_required:
+    if not dry_run and not guard_triggered and not confirm_required and not reason:
         get_logger().warning("即将删除 %d 张低分图（位于 %s）", len(to_delete), ws)
 
     for s in to_delete:
@@ -333,6 +397,16 @@ def classify_and_delete(
 
         # 检查点 A：重新解析（折叠 .. 与符号链接），不缓存分类阶段的路径
         file_path = Path(s.path).resolve()
+        if file_path in protected:
+            blocked_list.append(
+                {
+                    "path": s.path,
+                    "reason": "路径已指向受复选保护的原图，已拦截",
+                    "kind": "review_protected",
+                    "resolved_path": str(file_path),
+                }
+            )
+            continue
 
         # 检查点 B：relative_to 边界校验，符号链接逃逸在此被拒
         if not is_within_directory(file_path, ws):
@@ -412,6 +486,8 @@ def classify_and_delete(
             "workspace": str(ws),
             "total": len(scored),
             "selected": len(selected),
+            "protected": len(protected_list),
+            "review_error": reason,
             "to_delete": len(to_delete),
             "deleted": deleted_count if not dry_run else 0,
             "pending": len(pending_list) if dry_run else 0,
@@ -436,6 +512,7 @@ def classify_and_delete(
             "elapsed_ms": 0,
         },
         "pending_delete": pending_list,  # 待删（dry_run 时填充）
+        "protected": protected_list,
         "deleted": deleted_list,  # 已删
         "delete_audit": delete_audit.records,  # 审计记录（与 deleted 一一对应）
         "blocked": blocked_list,  # 拦截（越界/非普通文件/stat失败/删除失败）
@@ -444,10 +521,15 @@ def classify_and_delete(
     }
 
 
-def _score_or_raise(image_paths: list[str], config: Config) -> list[ImageScore]:
+def _score_or_raise(
+    image_paths: list[str], config: Config, frames: dict[str, object] | None = None
+) -> list[ImageScore]:
     """评分并透传供应链异常；通用异常包装为 RuntimeError（供调用方映射 IMAGE_ERROR）。"""
     try:
-        return make_scorer(config).score_paths(image_paths)
+        scorer = make_scorer(config)
+        if frames is not None:
+            scorer.deferred_frames = frames
+        return scorer.score_paths(image_paths)
     except BrisqueIntegrityError:
         # 供应链信号（模型哈希不符）必须响亮失败，不被包装成通用评分异常（C-04 闭环）
         raise
@@ -494,11 +576,12 @@ def _resolve_scored(
 
     降级路径不调 _reselect：重算项由 score_paths 按当前 config 统一标记 selected
     （missing 即全部非损坏图，top/threshold 全局生效）；error 占位不参与排序，
-    selected 恒 False。最终列表顺序均以 images 为准。
+    selected 恒 False。普通模式最终列表按 images 原顺序，新模式按全批分数及路径编号。
     """
     if scored is None:
         return _score_or_raise(images, config), "engine"
 
+    frames: dict[str, object] | None = {} if config.selection_mode else None
     if trust_scored:
         _validate_trusted_scores(scored)
         index = {Path(s.path).resolve(): s for s in scored}
@@ -509,15 +592,19 @@ def _resolve_scored(
             if resolved in index:
                 # Exporter 用 file 拼接目标路径，导出仅复用分数，不信任文件名及路径。
                 prior = index[resolved]
-                if config.export:
+                if config.export or config.selection_mode:
                     prior = replace(prior, path=img, file=Path(img).name, selected=False)
                 reused.append(prior)
             else:
                 missing.append(img)
 
-        final = reused if not missing else reused + _score_or_raise(missing, config)
+        final = reused if not missing else reused + _score_or_raise(missing, config, frames)
         # 复用路径：按当前 config 的 top/threshold 对全部 valid 项（含复用项）统一重算
         # selected，消除"调参无效"陷阱，与 score_paths 行为对称（见 _reselect）。
+        if frames is not None:
+            # 新照片可能是整批中已有照片的副本，必须在合并后全局分组。
+            complete_selection(final, config, frames)
+            return final, "caller"
         return _reselect(final, config), "caller"
 
     # 默认（C-09）：不信任入参分数，仅复用损坏标记，其余全部重算。
@@ -528,7 +615,7 @@ def _resolve_scored(
     )
     corrupt = {Path(s.path).resolve(): s.error for s in scored if s.error}
     missing = [img for img in images if Path(img).resolve() not in corrupt]
-    rescored = _score_or_raise(missing, config) if missing else []
+    rescored = _score_or_raise(missing, config, frames) if missing else []
     by_resolved = {Path(s.path).resolve(): s for s in rescored}
     final = []
     for img in images:
@@ -549,6 +636,8 @@ def _resolve_scored(
             )
         else:
             final.append(by_resolved[resolved])
+    if frames is not None:
+        complete_selection(final, config, frames)
     return final, "engine_with_caller_errors"
 
 
@@ -615,6 +704,8 @@ def run_cleanup(
         ValueError: trust_scored=True 且 scored 含非法分数（调用方经通用异常兜底）。
     """
     ws = Path(workspace).resolve()
+    if config.curation:
+        raise ValueError("清理不能使用高级选片设置，请单独评分或复制复选结果")
     if not ws.is_dir():
         raise CleanupError(f"工作空间目录不存在: {workspace}")
 

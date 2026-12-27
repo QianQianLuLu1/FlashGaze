@@ -45,7 +45,9 @@ def _substitute_default(match: re.Match[str]) -> str:
 
 def _command_tables(cli: dict[str, Any], copy: Copy, lang: str) -> dict[str, str]:
     commands = {k: v["inputSchema"]["properties"] for k, v in cli["commands"].items()}
-    _require_keys("commands", {"score", "cleanup", "restore"}, set(commands))
+    _require_keys(
+        "commands", {"score", "cleanup", "restore", "review", "preferences"}, set(commands)
+    )
     expected = {k for props in commands.values() for k in props}
     overrides = {k for k in copy if "." in k}
     _require_keys("options", expected | {"contract", "preflight"}, set(copy) - overrides)

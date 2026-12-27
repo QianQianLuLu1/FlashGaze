@@ -554,6 +554,7 @@
       ],
       "kind": "confirm_required",
       "next_action": "review_dry_run_and_confirm_fingerprint",
+      "protected_files": [],
       "retryable": false,
       "unevaluated_files": [
         {
@@ -592,7 +593,9 @@
       "force_required": false,
       "mode": "actual_delete",
       "pending": 0,
+      "protected": 0,
       "recycle": true,
+      "review_error": "",
       "scored_source": "engine",
       "selected": 26,
       "to_delete": 0,

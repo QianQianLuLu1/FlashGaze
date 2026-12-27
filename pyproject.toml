@@ -18,7 +18,7 @@ description = "瞬选灵眸 - AI 辅助图片评分与筛选 CLI + MCP Server"
 readme = {content-type = "text/plain", text = """\
 FlashGaze 是面向摄影师与 AI Agent 的图片评分筛选工具。
 CV 客观评分（清晰度/曝光度/构图）+ VLM 场景补偿（艺术手法识别），
-支持 CLI 与 MCP Server 双入口，批量评分、导出精选、工作空间清理。"""}
+支持 CLI、MCP 和网页，可批量评分、连拍择优、按编号复选和复制精选。"""}
 requires-python = ">=3.10"
 # PEP 639 SPDX 表达式（替代旧式 License classifier，两者互斥）
 license = "MIT"
@@ -68,7 +68,9 @@ flashgaze-webui = "flashgaze.webui.app:main"
 mcp = ["mcp>=1.2.0,<2.0.0"]
 # CV 增强维度（M2/M3/M4/M5）：默认不安装，按需 extras 启用
 cv-enhanced = ["opencv-contrib-python-headless>=4.8.0,<6"]
-portrait = ["face_recognition>=1.3.0,<2"]
+# face_recognition_models 0.3.0 仍依赖 setuptools 82 已移除的 pkg_resources。
+portrait = ["face_recognition>=1.3.0,<2", "setuptools<82"]
+classification = ["onnxruntime>=1.17,<2", "tokenizers>=0.15,<1"]
 dedup = ["imagededup>=0.2.0,<1"]
 # VLM 可选 LiteLLM 后端（VLM 扩展 M2/M10）：默认所有 provider 走内置 pin-IP 直连层，无需 litellm
 # 仅编程接口 VLMClient(use_litellm=True) 时需要
@@ -84,6 +86,8 @@ xlsx = ["openpyxl>=3.1.0,<4"]
 heic = ["pillow-heif>=0.15.0,<2"]
 # all 刻意不含 face_recognition（portrait）与 mcp，与迁移前 setup.py 行为一致
 all = [
+    "onnxruntime>=1.17,<2",
+    "tokenizers>=0.15,<1",
     "opencv-contrib-python-headless>=4.8.0,<6",
     "imagededup>=0.2.0,<1",
     "litellm>=1.40,<2",

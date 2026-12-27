@@ -41,6 +41,8 @@ DEFAULT_SCENE = "auto"
 SUPPORTED_VLM_PROVIDERS = ("qwen", "openai", "anthropic", "ollama")
 # 支持的场景模式白名单
 SUPPORTED_SCENES = ("auto", "portrait", "landscape", "still_life")
+CONTENT_TAGS = ("人像", "风景", "美食", "建筑", "动物", "静物", "其他")
+PRESETS = ("grid9", "avatar", "phone-wallpaper", "desktop-wallpaper")
 # vlm_reason 字段最大字符数（按字符计，不按字节）
 VLM_REASON_MAX_CHARS = 20
 
@@ -109,6 +111,9 @@ DEFAULT_TOP = 30
 
 # 显式可恢复评分任务，隐藏目录由 iter_images 排除。
 SCORE_TASK_DIR_NAME = ".flashgaze_tasks"
+REVIEW_FOLDER = ".flashgaze_reviews"
+REVIEW_ACTIONS = ("show", "keep", "exclude", "swap", "reset", "undo", "learn", "export")
+PREFERENCE_ACTIONS = ("show", "pause", "resume", "clear")
 SCORE_TASK_ID_PATTERN = r"[A-Za-z0-9_-]{1,64}"
 
 # ── 清理删除护栏（core/cleanup.classify_and_delete）──────

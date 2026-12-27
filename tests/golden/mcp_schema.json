@@ -52,6 +52,11 @@
       "default": "None",
       "kind": "POSITIONAL_OR_KEYWORD"
     },
+    "fill_top": {
+      "annotation": "bool | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
     "force": {
       "annotation": "bool",
       "default": "False",
@@ -79,6 +84,11 @@
     },
     "scored": {
       "annotation": "list[ImageScore] | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "smart_select": {
+      "annotation": "bool | None",
       "default": "None",
       "kind": "POSITIONAL_OR_KEYWORD"
     },
@@ -114,6 +124,16 @@
     }
   },
   "export_selected_images": {
+    "balance": {
+      "annotation": "str | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "classify": {
+      "annotation": "bool | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
     "dedup": {
       "annotation": "bool | None",
       "default": "None",
@@ -127,6 +147,11 @@
     "dest_dir": {
       "annotation": "str",
       "default": "'./精选'",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "detect_defects": {
+      "annotation": "bool | None",
+      "default": "None",
       "kind": "POSITIONAL_OR_KEYWORD"
     },
     "directory": {
@@ -154,6 +179,16 @@
       "default": "None",
       "kind": "POSITIONAL_OR_KEYWORD"
     },
+    "fill_top": {
+      "annotation": "bool | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "group_people": {
+      "annotation": "bool | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
     "move": {
       "annotation": "bool",
       "default": "False",
@@ -169,6 +204,16 @@
       "default": "None",
       "kind": "POSITIONAL_OR_KEYWORD"
     },
+    "personalize": {
+      "annotation": "bool | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "preset": {
+      "annotation": "str | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
     "scene": {
       "annotation": "str | None",
       "default": "None",
@@ -176,6 +221,11 @@
     },
     "scored": {
       "annotation": "list[ImageScore] | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "smart_select": {
+      "annotation": "bool | None",
       "default": "None",
       "kind": "POSITIONAL_OR_KEYWORD"
     },
@@ -205,6 +255,13 @@
       "kind": "POSITIONAL_OR_KEYWORD"
     }
   },
+  "manage_preferences": {
+    "action": {
+      "annotation": "str",
+      "default": "<class 'inspect._empty'>",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    }
+  },
   "restore_workspace_images": {
     "dry_run": {
       "annotation": "bool",
@@ -217,7 +274,54 @@
       "kind": "POSITIONAL_OR_KEYWORD"
     }
   },
+  "review_selection": {
+    "action": {
+      "annotation": "str",
+      "default": "'show'",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "dest_dir": {
+      "annotation": "str | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "directory": {
+      "annotation": "str",
+      "default": "<class 'inspect._empty'>",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "photo_id": {
+      "annotation": "int | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "replace_with": {
+      "annotation": "int | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "review_id": {
+      "annotation": "str",
+      "default": "<class 'inspect._empty'>",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "revision": {
+      "annotation": "int | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    }
+  },
   "score_images": {
+    "balance": {
+      "annotation": "str | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "classify": {
+      "annotation": "bool | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
     "dedup": {
       "annotation": "bool | None",
       "default": "None",
@@ -225,6 +329,11 @@
     },
     "dedup_threshold": {
       "annotation": "int | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "detect_defects": {
+      "annotation": "bool | None",
       "default": "None",
       "kind": "POSITIONAL_OR_KEYWORD"
     },
@@ -253,6 +362,16 @@
       "default": "None",
       "kind": "POSITIONAL_OR_KEYWORD"
     },
+    "fill_top": {
+      "annotation": "bool | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "group_people": {
+      "annotation": "bool | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
     "no_downscale": {
       "annotation": "bool",
       "default": "False",
@@ -263,8 +382,28 @@
       "default": "None",
       "kind": "POSITIONAL_OR_KEYWORD"
     },
+    "personalize": {
+      "annotation": "bool | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "preset": {
+      "annotation": "str | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "review_id": {
+      "annotation": "str | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
     "scene": {
       "annotation": "str | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "smart_select": {
+      "annotation": "bool | None",
       "default": "None",
       "kind": "POSITIONAL_OR_KEYWORD"
     },
@@ -342,6 +481,16 @@
     }
   },
   "score_uploaded_images": {
+    "balance": {
+      "annotation": "str | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "classify": {
+      "annotation": "bool | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
     "dedup": {
       "annotation": "bool | None",
       "default": "None",
@@ -349,6 +498,11 @@
     },
     "dedup_threshold": {
       "annotation": "int | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "detect_defects": {
+      "annotation": "bool | None",
       "default": "None",
       "kind": "POSITIONAL_OR_KEYWORD"
     },
@@ -372,6 +526,16 @@
       "default": "None",
       "kind": "POSITIONAL_OR_KEYWORD"
     },
+    "fill_top": {
+      "annotation": "bool | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "group_people": {
+      "annotation": "bool | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
     "image_paths": {
       "annotation": "list[str]",
       "default": "<class 'inspect._empty'>",
@@ -387,8 +551,23 @@
       "default": "None",
       "kind": "POSITIONAL_OR_KEYWORD"
     },
+    "personalize": {
+      "annotation": "bool | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "preset": {
+      "annotation": "str | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
     "scene": {
       "annotation": "str | None",
+      "default": "None",
+      "kind": "POSITIONAL_OR_KEYWORD"
+    },
+    "smart_select": {
+      "annotation": "bool | None",
       "default": "None",
       "kind": "POSITIONAL_OR_KEYWORD"
     },

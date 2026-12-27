@@ -107,7 +107,9 @@ def test_report_and_exit_are_separate_contracts() -> None:
     cli = contract["cli"]
     assert not cli["report_code_is_process_exit_code"]
     assert cli["report_possible_on_nonzero_exit"] == {
-        "score": [5, 6, 7],
+        "score": [1, 5, 6, 7],
+        "review": [1, 5, 6],
+        "preferences": [1, 5, 6],
         "cleanup": [1, 5, 6],
         "restore": [1, 5, 6],
     }
@@ -216,3 +218,24 @@ def test_image_degradation_predicates_are_exclusive() -> None:
             for name, schema in states.items()
             if validator(schema).is_valid({**base, **changed})
         ] == [state]
+
+
+def test_numbered_review_contract_requires_compatible_actions() -> None:
+    schema = pytest.importorskip("jsonschema").Draft202012Validator
+    commands = build_contract()["cli"]["commands"]
+    score = schema(commands["score"]["inputSchema"])
+    review = schema(commands["review"]["inputSchema"])
+    base = {"directory": "photos", "review_id": "trip"}
+    assert score.is_valid({**base, "smart_select": True})
+    for option in ("move", "exif", "task"):
+        assert not score.is_valid({**base, option: "t" if option == "task" else True})
+    assert review.is_valid(base)
+    assert not review.is_valid({**base, "photo_id": 1})
+    for action in ("swap", "reset", "keep", "exclude", "undo", "learn", "export"):
+        assert not review.is_valid({**base, "action": action})
+    swap = dict(**base, action="swap", photo_id=2, replace_with=8, revision=1)
+    assert review.is_valid(swap)
+    for field in ("photo_id", "replace_with", "revision"):
+        assert not review.is_valid({**swap, field: 0})
+    assert not review.is_valid({**swap, "dest_dir": "out"})
+    assert review.is_valid({**base, "action": "export", "dest_dir": "out", "revision": 2})

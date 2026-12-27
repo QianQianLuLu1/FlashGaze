@@ -781,6 +781,12 @@ _EXPECTED_BOOL_FIELDS = {
     "enable_color",
     "enable_portrait",
     "dedup",
+    "smart_select",
+    "fill_top",
+    "classify",
+    "group_people",
+    "detect_defects",
+    "personalize",
     "no_downscale",
     "allow_private_targets",
     "enable_plugins",
@@ -805,6 +811,18 @@ def test_coerce_bool_covers_all_config_bool_fields() -> None:
     # exif_backup 是唯一默认为 True 的布尔字段，回退方向与其它字段相反
     assert _BOOL_FIELDS["exif_backup"] is True
     assert all(_BOOL_FIELDS[k] is False for k in _EXPECTED_BOOL_FIELDS - {"exif_backup"})
+
+
+@pytest.mark.parametrize("feature", ["classify", "group_people", "detect_defects", "personalize"])
+def test_new_options_are_off_by_default_and_do_not_grant_network_access(feature: str) -> None:
+    from flashgaze.utils.config import build_config
+
+    assert not build_config(".", file_cfg={feature: "off"}).curation
+    file_cfg = {feature: "yes", "no_vlm": False, "api_key": "unused"}
+    local = build_config(".", file_cfg=file_cfg)
+    assert local.smart_select and local.curation and local.no_vlm
+    assert build_config(".", file_cfg=file_cfg, no_vlm="invalid").no_vlm
+    assert not build_config(".", file_cfg=file_cfg, no_vlm=False).no_vlm
 
 
 def test_build_config_coerces_false_literals() -> None:

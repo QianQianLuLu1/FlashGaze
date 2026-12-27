@@ -26,6 +26,9 @@ from flashgaze.defaults import (
     DEFAULT_DEDUP_THRESHOLD,
     DEFAULT_EXPORT_DIR,
     DEFAULT_TOP,
+    PREFERENCE_ACTIONS,
+    PRESETS,
+    REVIEW_ACTIONS,
     SUPPORTED_SCENES,
     SUPPORTED_VLM_PROVIDERS,
 )
@@ -40,13 +43,14 @@ from flashgaze.utils.logging import get_logger
 _OPTION_DESTS = tuple(f.name for f in _dc_fields(ScoringOptions) if f.name != "weights")
 
 # 子命令集合；兼容垫片据此判断 argv[0] 是否已是子命令。
-_SUBCOMMANDS = ("score", "cleanup", "restore")
+_SUBCOMMANDS = ("score", "cleanup", "restore", "review", "preferences")
 
 # 任务只交付 stdout JSON。显式开关和装配后配置都须检查，避免配置文件绕过限制。
 _TASK_OUTPUT_FLAGS = ("output_csv", "output_xlsx", "export", "move", "exif")
 _TASK_OUTPUT_PATHS = ("output_path", "csv_output_path", "xlsx_output_path")
 _TASK_FORBIDDEN = (
     *_TASK_OUTPUT_FLAGS,
+    "review_id",
     *_TASK_OUTPUT_PATHS,
     "export_dir",
     "no_exif_backup",
@@ -122,6 +126,30 @@ class CLIParser:
         restore_sp = sub.add_parser("restore", help="按删除审计清单把回收站文件恢复到原路径")
         self._add_restore_args(restore_sp)
 
+        review = sub.add_parser("review", help="查询、调整或复制已保存的复选名单，始终返回 JSON")
+        review.add_argument("directory", help="原照片目录")
+        review.add_argument("--review-id", required=True, help="已保存的复选 ID")
+        review.add_argument(
+            "--action",
+            choices=REVIEW_ACTIONS,
+            default="show",
+            help="查看、保留、排除、换片、撤销上一步、恢复推荐或导出",
+        )
+        review.add_argument("--photo-id", type=int, help="照片编号，换片时为原入选编号")
+        review.add_argument("--replace-with", type=int, help="换入的照片编号")
+        review.add_argument("--revision", type=int, help="更新或导出时须提供当前名单版本号")
+        review.add_argument("--dest-dir", help="复制到照片目录内的子目录，默认精选")
+        review.add_argument(
+            "--json", dest="output_json", action="store_true", help="输出 JSON（默认）"
+        )
+        review.add_argument("--version", action="version", version=f"flashgaze {__version__}")
+
+        prefs = sub.add_parser("preferences", help="查看、暂停、恢复或清空本机审美偏好")
+        prefs.add_argument("--action", choices=PREFERENCE_ACTIONS, default="show")
+        prefs.add_argument(
+            "--json", dest="output_json", action="store_true", help="输出 JSON（默认）"
+        )
+        prefs.add_argument("--version", action="version", version=f"flashgaze {__version__}")
         return p
 
     # ── 评分旋钮（score 与 cleanup 共用，新增开关只写一处）──
@@ -131,7 +159,18 @@ class CLIParser:
         p.add_argument(
             "--top", type=int, default=None, help=f"选取前 N 张高分图（默认 {DEFAULT_TOP}）"
         )
-        p.add_argument("--threshold", type=float, default=None, help="分数阈值（替代 --top）")
+        p.add_argument(
+            "--threshold", type=float, default=None, help="传统模式替代 --top，新模式为最低分"
+        )
+        p.add_argument(
+            "--smart-select",
+            action="store_true",
+            default=None,
+            help="本地连拍择优、可选人像提示及去重补足",
+        )
+        p.add_argument(
+            "--fill-top", action="store_true", default=None, help="轻量去重后按排名补足前 N 张"
+        )
         p.add_argument(
             "--no-vlm", dest="no_vlm", action="store_true", default=None, help="禁用 VLM，仅用 CV"
         )
@@ -236,6 +275,30 @@ class CLIParser:
     def _add_score_args(self, p: argparse.ArgumentParser) -> None:
         """score 子解析器：目录位置参数、评分旋钮、任务控制与输出/导出开关。"""
         p.add_argument("directory", help="待评分图片目录")
+        p.add_argument("--review-id", metavar="ID", help="保存编号名单，供网页或 review 继续复选")
+        p.add_argument("--balance", help="质量相近时均衡覆盖 date,scene,people，可组合")
+        p.add_argument("--classify", action="store_true", default=None, help="内容分类与标签")
+        p.add_argument(
+            "--enable-vlm",
+            action="store_true",
+            default=None,
+            help="本次允许向已配置的视觉模型发送照片",
+        )
+        p.add_argument(
+            "--group-people", action="store_true", default=None, help="仅在当前相册内匿名分组"
+        )
+        p.add_argument(
+            "--detect-defects", action="store_true", default=None, help="标注可能的瑕疵，不扣分"
+        )
+        p.add_argument(
+            "--personalize",
+            action="store_true",
+            default=None,
+            help="应用本机已确认的偏好，仅影响推荐顺序",
+        )
+        p.add_argument(
+            "--preset", choices=PRESETS, help="按用途推荐，生成显示顺序与裁切框，保留完整原图"
+        )
         self._add_scoring_args(p)
         task = p.add_argument_group("可恢复评分（始终向 stdout 输出 JSON）")
         action = task.add_mutually_exclusive_group()
@@ -413,6 +476,10 @@ class CLIParser:
         shimmed, _ = _resolve_command(argv)
         args = self.parser.parse_args(shimmed)
         if args.command == "score":
+            if args.enable_vlm and args.no_vlm:
+                self.parser.error("--enable-vlm 与 --no-vlm 不能同时使用")
+            if args.enable_vlm:
+                args.no_vlm = False
             self._validate_task_args(args)
         return args
 
@@ -443,7 +510,7 @@ class CLIParser:
             for key, value in vars(args).items()
             if key in _TASK_FORBIDDEN
         ):
-            self.parser.error("--task 不支持输出文件、导出、EXIF 或 --force")
+            self.parser.error("--task 不支持复选 ID、输出文件、导出、EXIF 或 --force")
 
     def parse(self, argv: list[str]) -> Config:
         """解析参数并装配 Config。优先级：CLI > env > file > default。
@@ -528,6 +595,8 @@ class CLIParser:
         )
         # 导出目录总有默认值。显式给出同一个值也必须遵守输出开关及任务约束。
         args._export_dir_explicit = "export_dir" in explicit
+        if args.command == "cleanup" and config.curation:
+            self.parser.error("清理不使用高级选片参数，请关闭相应配置")
         if getattr(args, "task", None) is not None and (
             any(getattr(config, key) for key in _TASK_OUTPUT_FLAGS)
             or any(getattr(config, key) is not None for key in _TASK_OUTPUT_PATHS)

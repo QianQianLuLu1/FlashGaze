@@ -47,6 +47,7 @@ from flashgaze.defaults import (
     ENV_VLM_TEMPERATURE,
     ENV_WEIGHTS,
     ENV_WORKERS,
+    PRESETS,
     SUPPORTED_SCENES,
     SUPPORTED_VLM_PROVIDERS,
 )
@@ -877,6 +878,32 @@ def build_config_with_sources(
     # M-7：布尔字段强转（"false"/"0"/"no"/"off" 不得被当成真值），非法值告警回退。
     # 必须在 no_exif_backup 归一化之后、构造 Config 之前执行。
     _coerce_bool(base)
+    balance = base.get("balance") or ""
+    if not isinstance(balance, str) or (
+        balance and not set(balance.split(",")) <= {"date", "scene", "people"}
+    ):
+        raise ValueError("balance 仅支持 date,scene,people（逗号分隔）")
+    axes = set(balance.split(","))
+    base["balance"] = ",".join(key for key in ("date", "scene", "people") if key in axes)
+    preset = base.get("preset") or ""
+    if preset and preset not in PRESETS:
+        raise ValueError("不支持的选片用途")
+    base["preset"] = preset
+    if "scene" in axes or preset == "grid9":
+        base["classify"] = True
+    if "people" in axes:
+        base["group_people"] = True
+    if (
+        preset
+        or balance
+        or any(
+            base.get(key) for key in ("classify", "group_people", "detect_defects", "personalize")
+        )
+    ):
+        base["smart_select"] = True
+    # 只有调用方显式传入布尔值 False 才允许联网。非法值回退、文件和环境配置均不算授权。
+    if (base.get("smart_select") or base.get("fill_top")) and overrides.get("no_vlm") is not False:
+        base["no_vlm"] = True
 
     # FIX(H-6)：api_base 端点白名单归一 + 非白名单告警（四条来源的唯一卡口）。
     # 必须在 vlm_provider 校验之后（判定依赖最终 provider）、_coerce_bool 之后
@@ -889,6 +916,8 @@ def build_config_with_sources(
     # 配置文件 / MCP 四条来源同时生效（此前 0-100 校验只存在于 cli/parser.py，
     # MCP 与配置文件可传入 threshold=150 让全部图不达标 → 一次调用删空工作空间）。
     _clamp_selection_bounds(base)
+    if preset == "grid9":
+        base["top"] = min(base.get("top") or 9, 9)
 
     # FIX(#3-3): vlm_max_adjustment 钳制到 [0.0, 100.0]，覆盖 env/文件/CLI 全部来源。
     _clamp_vlm_max_adjustment(base)

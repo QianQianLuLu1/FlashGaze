@@ -6,9 +6,97 @@
       "arg": "N"
     },
     "threshold": {
-      "en": "Score threshold, overrides `--top`",
-      "zh": "分数阈值（替代 `--top`）",
+      "en": "Minimum score. Overrides `--top` in ordinary mode. Smart and fill modes also enforce the `--top` limit.",
+      "zh": "最低分。普通模式下替代 `--top`，智能选片和去重补足仍受 `--top` 上限约束。",
       "arg": "SCORE"
+    },
+    "smart_select": {
+      "en": "Group near copies and similar bursts, choose one per group and fill up to N. Uses local portrait hints when available.",
+      "zh": "智能选片。合并近重复图和相似连拍，每组择优后递补至 N 张。有本地人像模型时参考睁眼及人脸清晰度。"
+    },
+    "fill_top": {
+      "en": "Skip near duplicates and fill up to N without burst or expression analysis. Included in smart mode.",
+      "zh": "仅去重补足，跳过近重复图并递补，不做连拍或表情分析。智能选片已包含此功能。"
+    },
+    "balance": {
+      "en": "Prefer less represented dates, scenes or people within 5 points of the best remaining photo. Combine `date,scene,people` as needed.",
+      "zh": "在与当前最高可选分相差 5 分以内的照片中优先覆盖较少的日期、场景或人物。可组合 `date,scene,people`。",
+      "arg": "AXES"
+    },
+    "classify": {
+      "en": "Assign content tags with local CLIP or the explicitly enabled vision model. Missing models fall back to portrait hints or Other.",
+      "zh": "使用本地 CLIP 或明确启用的视觉模型添加内容标签。缺少模型时回退到人像提示或「其他」。"
+    },
+    "detect_defects": {
+      "en": "Flag possible tilt, clipped subjects, busy backgrounds, lost shadows or highlights for review. No scoring penalty.",
+      "zh": "提示疑似地平线倾斜、主体截断、背景杂乱、高光溢出或暗部细节丢失，不扣分。"
+    },
+    "group_people": {
+      "en": "Group similar faces within this album using the optional local portrait extension. Face vectors stay in memory.",
+      "zh": "用可选本地人像扩展在本相册内分组，报告只有匿名组名，人脸向量仅在内存中使用。"
+    },
+    "personalize": {
+      "en": "Apply local preferences after 20 confirmed decisions. Adjust recommendations by at most 5 points without changing the base score.",
+      "zh": "累计 20 条确认过的人工选择后应用本机偏好。推荐调整不超过 ±5 分，保留原始评分。"
+    },
+    "preset": {
+      "en": "Recommend `grid9`, `avatar`, `phone-wallpaper` or `desktop-wallpaper`. Preview crops only. Export copies full originals.",
+      "zh": "选择 `grid9`、`avatar`、`phone-wallpaper` 或 `desktop-wallpaper`。裁切只用于预览，导出复制完整原图。",
+      "arg": "NAME"
+    },
+    "enable_vlm": {
+      "en": "Allow this run to send photos to the configured vision endpoint. Cannot be combined with `--no-vlm`.",
+      "zh": "明确允许本次评分向已配置的视觉模型端点发送照片，不能与 `--no-vlm` 同用。"
+    },
+    "review_id": {
+      "en": "Save a new numbered shortlist for review. Use a fresh ID. Incompatible with task, move and EXIF writeback.",
+      "zh": "新建带编号的复选名单，ID 不可重复。不能与任务、移动或写回 EXIF 同用。",
+      "arg": "ID"
+    },
+    "review.directory": {
+      "en": "Photo directory containing the saved shortlist.",
+      "zh": "存有复选名单的照片目录。"
+    },
+    "review.review_id": {
+      "en": "ID of an existing shortlist.",
+      "zh": "要打开的已有复选名单 ID。"
+    },
+    "action": {
+      "en": "Choose `show` (default), `keep`, `exclude`, `swap`, `undo` (last edit), `reset` (initial picks), `learn` (confirm preference statistics) or `export` (copy).",
+      "zh": "查看 `show`（默认）、保留 `keep`、排除 `exclude`、换片 `swap`、单步撤销 `undo`、恢复初选 `reset`、确认学习 `learn` 或复制 `export`。",
+      "arg": "ACTION"
+    },
+    "preferences.action": {
+      "en": "Use `show` (default), `pause`, `resume` or `clear` to manage local preferences.",
+      "zh": "查看 `show`（默认）、暂停 `pause`、恢复 `resume` 或清空 `clear` 本机偏好。"
+    },
+    "preferences.output_json": {
+      "en": "Preferences always return JSON.",
+      "zh": "偏好管理始终返回 JSON。"
+    },
+    "photo_id": {
+      "en": "Photo number for keep, exclude or swap. For swap, choose a selected photo.",
+      "zh": "保留、排除或换出的照片编号。换出时该照片须已入选。",
+      "arg": "N"
+    },
+    "replace_with": {
+      "en": "Unselected photo number to swap in.",
+      "zh": "换入的未入选照片编号。",
+      "arg": "N"
+    },
+    "revision": {
+      "en": "Current `summary.review.revision`. Required for changes and exports.",
+      "zh": "当前版本号 `summary.review.revision`，修改和导出时必填。",
+      "arg": "N"
+    },
+    "dest_dir": {
+      "en": "Copy to a subdirectory of the source directory (default `{DEFAULT_EXPORT_DIR}`). Only for `export`.",
+      "zh": "复制到照片目录内的子目录，默认 `{DEFAULT_EXPORT_DIR}`。仅 `export` 可用。",
+      "arg": "PATH"
+    },
+    "review.output_json": {
+      "en": "Review always returns JSON.",
+      "zh": "复选默认输出 JSON。"
     },
     "export": {
       "en": "Copy selected images to export directory",
@@ -392,10 +480,15 @@
       "zh": "BRISQUE 噪点评分",
       "enable": "`--enable-noise`"
     },
+    "classification": {
+      "en": "ONNX Runtime and Tokenizers. Provide the local CLIP model files separately.",
+      "zh": "安装 ONNX Runtime 与 Tokenizers，需另行提供本地 CLIP 模型文件。",
+      "enable": "`--classify` / `--balance scene`"
+    },
     "portrait": {
-      "en": "Face-based portrait bonus",
-      "zh": "按人脸数量加分",
-      "enable": "`--enable-portrait`"
+      "en": "Face-count bonus with `--enable-portrait`. Local eye, expression and sharpness cues with `--smart-select`.",
+      "zh": "`--enable-portrait` 按人脸数量加分。`--smart-select` 使用本地睁眼、表情及人脸清晰度提示。",
+      "enable": "`--enable-portrait` / `--smart-select`"
     },
     "dedup": {
       "en": "PHash deduplication",

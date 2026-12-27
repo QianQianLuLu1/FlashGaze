@@ -125,7 +125,12 @@ def _normalize_report(name: str, data: dict[str, Any], root: str) -> None:
         _normalize_tool_states(data, root)
         groups = [
             data[f"{tool}.success"]["images"]
-            for tool in ("score_images", "score_single_image", "score_uploaded_images")
+            for tool in (
+                "score_images",
+                "score_single_image",
+                "score_uploaded_images",
+                "review_selection",
+            )
         ]
     elif name in {"score_json.txt", "webui_report.json"}:
         groups = [data["images"]]

@@ -15,10 +15,13 @@ import tempfile
 import threading
 import uuid
 from collections.abc import Iterator
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from flashgaze import __version__
+from flashgaze.core.preferences import preference_response
 from flashgaze.defaults import (
+    CONTENT_TAGS,
     DEFAULT_API_BASE,
     DEFAULT_CSV_OUTPUT,
     DEFAULT_DEDUP_THRESHOLD,
@@ -35,6 +38,8 @@ from flashgaze.models.options import ScoringOptions
 from flashgaze.utils.logging import get_logger
 from flashgaze.webui import is_available
 from flashgaze.webui.gallery import build_gallery_items, filter_rows
+from flashgaze.webui.preview import crop_preview, preset_preview
+from flashgaze.webui.review_panel import ReviewPanel, local_preview_tools
 from flashgaze.webui.runner import (
     ScoringResult,
     export_manifest,
@@ -191,6 +196,15 @@ def _options_from_inputs(
     api_base_val: str | None,
     model_val: str | None,
     weights: dict[str, float] | None,
+    smart_select_val: bool = False,
+    fill_top_val: bool = False,
+    balance_val: list[str] | None = None,
+    classify_val: bool = False,
+    defects_val: bool = False,
+    people_val: bool = False,
+    personalize_val: bool = False,
+    preset_val: str = "",
+    online_val: bool = False,
 ) -> ScoringOptions:
     """把 Gradio 组件值装配成 ScoringOptions（唯一的"表单值 → 评分旋钮"适配器）。
 
@@ -206,6 +220,10 @@ def _options_from_inputs(
     - **字符串 / 可选值字段**（scene、vlm_provider、api_key、api_base、model）：
       留空表示"用户没填"，故保留 `or None` 让下层配置生效。
     """
+    advanced = bool(
+        balance_val or classify_val or defects_val or people_val or personalize_val or preset_val
+    )
+    local_default = smart_select_val or fill_top_val or advanced
     return ScoringOptions(
         top=_safe_int_or_none(top_val) if top_val else None,
         # FIX: Gradio 客户端把留空的 Number 序列化为 0 发送（而非 null）。若把 0
@@ -214,7 +232,15 @@ def _options_from_inputs(
         # 未设置（与 dedup_threshold 保留 0 的做法不同：那里 0 是精确匹配的合法值）。
         threshold=float(threshold_val) if threshold_val else None,
         scene=scene_val or None,
-        no_vlm=bool(no_vlm_val),
+        no_vlm=bool(no_vlm_val or (local_default and not online_val)),
+        smart_select=bool(smart_select_val),
+        fill_top=bool(fill_top_val),
+        balance=",".join(balance_val or []),
+        classify=bool(classify_val),
+        detect_defects=bool(defects_val),
+        group_people=bool(people_val),
+        personalize=bool(personalize_val),
+        preset=preset_val or "",
         enable_composition=bool(enable_comp_val),
         enable_noise=bool(enable_noise_val),
         enable_color=bool(enable_color_val),
@@ -308,7 +334,7 @@ def build_app(
                         value=None,
                         minimum=0.0,
                         maximum=100.0,
-                        info="设置后忽略 top，对应 --threshold",
+                        info="智能选片和补足模式为最低分，普通模式替代前 N 张",
                     )
 
                 with gr.Row():
@@ -326,6 +352,89 @@ def build_app(
                         info="对应 --no-vlm；勾选后 VLM 配置区将被禁用",
                     )
 
+                with gr.Row():
+                    smart_select = gr.Checkbox(
+                        label="智能选片",
+                        elem_id="fg-smart-select",
+                        value=False,
+                        info="本地连拍择优、去重补足，可选人像提示",
+                    )
+                    fill_top = gr.Checkbox(
+                        label="仅去重补足",
+                        elem_id="fg-fill-top",
+                        value=False,
+                        info="轻量去重后补足名额，智能选片已包含此功能",
+                    )
+                with gr.Accordion("高级选片与用途预览", open=False, elem_id="fg-advanced"):
+                    gr.Markdown(
+                        "选择下列功能会自动启用智能选片。默认在本机分析，缺少扩展时保留基础推荐。"
+                    )
+                    preset = gr.Dropdown(
+                        label="照片用途",
+                        elem_id="fg-preset",
+                        choices=[
+                            ("不指定", ""),
+                            ("九宫格 · 最多 9 张", "grid9"),
+                            ("头像 · 1∶1", "avatar"),
+                            ("手机壁纸 · 9∶16", "phone-wallpaper"),
+                            ("电脑壁纸 · 16∶9", "desktop-wallpaper"),
+                        ],
+                        value="",
+                        info="预览裁切范围，导出仅复制完整原图。",
+                    )
+                    balance = gr.CheckboxGroup(
+                        label="均衡覆盖",
+                        elem_id="fg-balance",
+                        value=[],
+                        choices=[("日期", "date"), ("场景", "scene"), ("人物", "people")],
+                        info="只在 5 分以内调整推荐。场景和人物会分别启用分类和本地人物分组。",
+                    )
+                    with gr.Row():
+                        classify = gr.Checkbox(label="内容分类", elem_id="fg-classify", value=False)
+                        defects = gr.Checkbox(
+                            label="摄影瑕疵提示", elem_id="fg-defects", value=False
+                        )
+                    with gr.Row():
+                        people = gr.Checkbox(
+                            label="人物分组 · 限本相册", elem_id="fg-group-people", value=False
+                        )
+                        personalize = gr.Checkbox(
+                            label="应用本机审美偏好", elem_id="fg-personalize", value=False
+                        )
+                    online = gr.Checkbox(
+                        label="允许高级选片调用视觉模型",
+                        elem_id="fg-online",
+                        value=False,
+                        info="会向配置的端点发送照片与评分。需同时取消勾选「禁用 VLM」才会发送。",
+                    )
+                with gr.Accordion("管理本机审美偏好", open=False):
+                    gr.Markdown(
+                        "在复选中点击「确认并学习本名单」后记录统计。满 20 条有效选择才调整推荐，最多 ±5 分。"
+                    )
+                    with gr.Row():
+                        pref_action = gr.Dropdown(
+                            label="偏好操作",
+                            choices=[
+                                ("查看", "show"),
+                                ("暂停", "pause"),
+                                ("恢复", "resume"),
+                                ("清空全部偏好", "clear"),
+                            ],
+                            value="show",
+                            elem_id="fg-pref-action",
+                        )
+                        pref_button = gr.Button("执行偏好操作", elem_id="fg-pref-run")
+                    pref_summary = gr.JSON(label="本机偏好统计", elem_id="fg-pref-summary")
+
+                    def _preferences(action: str) -> dict[str, Any]:
+                        report = preference_response(action)
+                        return (
+                            dict(report["summary"].get("preferences", {}))
+                            if not report["code"]
+                            else {"提示": report["message"]}
+                        )
+
+                    pref_button.click(_preferences, inputs=[pref_action], outputs=[pref_summary])
                 gr.Markdown("### 2 · CV 增强维度")
                 with gr.Row():
                     enable_composition = gr.Checkbox(
@@ -455,6 +564,35 @@ def build_app(
             # ── 右列：结果展示 ────────────────────────────────
             with gr.Column(scale=2, min_width=600):
                 gr.Markdown("### 5 · 评分结果")
+                with gr.Column(visible=False, elem_id="fg-preset-preview") as preview_panel:
+                    gr.Markdown("#### 推荐顺序与裁切范围")
+                    preview_choice = gr.Dropdown(
+                        label="查看入选照片",
+                        choices=[],
+                        interactive=True,
+                        elem_id="fg-preview-choice",
+                    )
+                    with gr.Row():
+                        marked = gr.Image(
+                            label="原图与保留范围",
+                            height=310,
+                            interactive=False,
+                            format="png",
+                            elem_id="fg-crop-box",
+                            **local_preview_tools(gr.Image),
+                        )
+                        composed = gr.Image(
+                            label="效果预览",
+                            height=310,
+                            interactive=False,
+                            format="png",
+                            elem_id="fg-layout",
+                            **local_preview_tools(gr.Image),
+                        )
+                    preview_note = gr.Textbox(
+                        label="预览说明", interactive=False, elem_id="fg-preview-note"
+                    )
+                review_panel = ReviewPanel()
                 with gr.Row():
                     summary_box = gr.JSON(
                         elem_id="fg-summary",
@@ -492,6 +630,7 @@ def build_app(
                 gr.Markdown("### 6 · 高分图预览")
                 gallery = gr.Gallery(
                     elem_id="fg-gallery",
+                    **local_preview_tools(gr.Gallery),
                     label="高分图画廊（按分数降序）",
                     value=[],
                     columns=4,
@@ -515,8 +654,20 @@ def build_app(
                         )
                         filter_keyword = gr.Textbox(
                             elem_id="fg-filter-keyword",
-                            label="关键字（文件名/VLM理由）",
+                            label="关键字（编号、文件名、日期、瑕疵或理由）",
                             value="",
+                        )
+                    with gr.Row():
+                        category_filter = gr.Dropdown(
+                            choices=["全部", *CONTENT_TAGS],
+                            value="全部",
+                            label="内容类别",
+                            elem_id="fg-filter-category",
+                        )
+                        person_filter = gr.Textbox(
+                            label="人物编号",
+                            placeholder="例如 1，留空查看全部",
+                            elem_id="fg-filter-person",
                         )
                     filter_btn = gr.Button("应用筛选", elem_id="fg-filter-btn")
                     filter_status = gr.Textbox(
@@ -571,6 +722,21 @@ def build_app(
             outputs=[vlm_provider, workers, api_key, api_base, model],
         )
 
+        def _local_mode(smart: bool, fill: bool) -> tuple[Any, Any, Any]:
+            local = smart or fill
+            return (
+                gr.update(value=True, interactive=True) if local else gr.update(interactive=True),
+                gr.update(interactive=not smart, value=False if smart else fill),
+                gr.update(interactive=not local),
+            )
+
+        for checkbox in (smart_select, fill_top):
+            checkbox.input(
+                _local_mode,
+                inputs=[smart_select, fill_top],
+                outputs=[no_vlm, fill_top, enable_dedup],
+            )
+
         # ── 事件：开始评分 ─────────────────────────────────
         def _on_score(
             directory_val: str,
@@ -595,6 +761,15 @@ def build_app(
             api_key_val: str | None,
             api_base_val: str | None,
             model_val: str | None,
+            smart_select_val: bool = False,
+            fill_top_val: bool = False,
+            balance_val: list[str] | None = None,
+            classify_val: bool = False,
+            defects_val: bool = False,
+            people_val: bool = False,
+            personalize_val: bool = False,
+            preset_val: str = "",
+            online_val: bool = False,
         ) -> Iterator[tuple[Any, ...]]:
             """生成器：实时更新进度，最终 yield 评分结果。"""
             progress = gr.Progress()
@@ -647,6 +822,15 @@ def build_app(
                     api_base_val,
                     model_val,
                     weights,
+                    smart_select_val,
+                    fill_top_val,
+                    balance_val,
+                    classify_val,
+                    defects_val,
+                    people_val,
+                    personalize_val,
+                    preset_val,
+                    online_val,
                 ),
                 progress=progress_cb,
                 allowed_roots=allowed_roots,
@@ -676,7 +860,17 @@ def build_app(
                 gr.update(visible=False),  # download_file（M-8b）
             )
 
-        run_btn.click(
+        score_outputs = [
+            result_state,
+            status_box,
+            summary_box,
+            result_table,
+            gallery,
+            export_status,
+            filter_status,
+            download_file,
+        ]
+        score_event = run_btn.click(
             _on_score,
             inputs=[
                 directory,
@@ -701,17 +895,31 @@ def build_app(
                 api_key,
                 api_base,
                 model,
+                smart_select,
+                fill_top,
+                balance,
+                classify,
+                defects,
+                people,
+                personalize,
+                preset,
+                online,
             ],
-            outputs=[
-                result_state,
-                status_box,
-                summary_box,
-                result_table,
-                gallery,
-                export_status,
-                filter_status,
-                download_file,  # M-8b：新一轮评分收起下载组件
-            ],
+            outputs=score_outputs,
+        )
+        review_events = review_panel.bind(
+            score_event, directory, score_outputs, export_move, allowed_roots
+        )
+        for event in [score_event, *review_events]:
+            event.then(
+                preset_preview,
+                inputs=[result_state],
+                outputs=[preview_panel, preview_choice, marked, composed, preview_note],
+            )
+        preview_choice.input(
+            crop_preview,
+            inputs=[result_state, preview_choice],
+            outputs=[marked, composed, preview_note],
         )
 
         # ── 事件：筛选 ─────────────────────────────────────
@@ -720,6 +928,8 @@ def build_app(
             only_sel: bool,
             min_score_val: float,
             kw: str,
+            category: str = "",
+            person: str = "",
         ) -> tuple[list[list[Any]], list[tuple[str, str]], str]:
             if not result_val:
                 return [], [], "请先完成评分"
@@ -728,29 +938,55 @@ def build_app(
                 only_selected=bool(only_sel),
                 min_score=float(min_score_val) if min_score_val > 0 else None,
                 keyword=kw or "",
+                category=category,
+                person=person,
             )
             items = build_gallery_items(
                 result_val,
                 only_selected=bool(only_sel),
                 min_score=float(min_score_val) if min_score_val > 0 else None,
+                keyword=kw or "",
+                category=category,
+                person=person,
                 limit=200,
             )
             return rows, items, f"筛选后 {len(rows)} 条 / 画廊 {len(items)} 张"
 
         filter_btn.click(
             _on_filter,
-            inputs=[result_state, filter_selected, filter_min_score, filter_keyword],
+            inputs=[
+                result_state,
+                filter_selected,
+                filter_min_score,
+                filter_keyword,
+                category_filter,
+                person_filter,
+            ],
             outputs=[result_table, gallery, filter_status],
         )
 
         # ── 事件：导出（复制/移动） ───────────────────────
+        def _same_source(result: ScoringResult, source: str | None, name: str | None) -> bool:
+            if source is not None and (
+                not source.strip()
+                or Path(source.strip()).resolve() != Path(result.config.directory).resolve()
+            ):
+                return False
+            return result.review is None or result.review.review_id == (name or "").strip()
+
+        refresh_message = "目录或复选 ID 已改变，请重新评分或打开对应名单"
+
         def _on_export(
             result_val: ScoringResult | None,
             dest_dir_val: str,
             move_val: bool,
+            source: str | None = None,
+            name: str | None = None,
         ) -> tuple[str, None]:
             if not result_val:
                 return "", None
+            if not _same_source(result_val, source, name):
+                return refresh_message, None
             # C-26：空串/纯空白导出目录会 resolve 到 CWD 根，误把高分图撒进工作目录，
             # 故显式拦截；越界校验与相对路径解析统一收敛在 export_to_dir——
             # 相对目录以评分目录为基准（N-1 契约对齐），此处透传原始值不按 CWD resolve。
@@ -762,13 +998,17 @@ def build_app(
 
         export_btn.click(
             _on_export,
-            inputs=[result_state, export_dir, export_move],
+            inputs=[result_state, export_dir, export_move, directory, review_panel.name],
             outputs=[export_status, download_file],
         )
 
-        def _download(result_val: ScoringResult | None, fmt: str) -> tuple[str, Any]:
+        def _download(
+            result_val: ScoringResult | None, fmt: str, source: str | None, name: str | None
+        ) -> tuple[str, Any]:
             if not result_val:
                 return "无结果可导出", None
+            if not _same_source(result_val, source, name):
+                return refresh_message, None
             try:
                 suffix = os.path.splitext(DEFAULT_CSV_OUTPUT)[1] if fmt == "csv" else f".{fmt}"
                 tmp = _next_download_path(suffix, fmt)
@@ -778,21 +1018,31 @@ def build_app(
             except Exception as exc:  # noqa: BLE001 — 下载失败转为 UI 错误消息
                 return f"{fmt.upper()} 导出失败: {exc}", None
 
-        def _on_download_json(result_val: ScoringResult | None) -> tuple[str, Any]:
-            return _download(result_val, "json")
+        def _on_download_json(
+            result_val: ScoringResult | None, source: str | None = None, name: str | None = None
+        ) -> tuple[str, Any]:
+            return _download(result_val, "json", source, name)
 
-        def _on_download_csv(result_val: ScoringResult | None) -> tuple[str, Any]:
-            return _download(result_val, "csv")
+        def _on_download_csv(
+            result_val: ScoringResult | None, source: str | None = None, name: str | None = None
+        ) -> tuple[str, Any]:
+            return _download(result_val, "csv", source, name)
 
-        def _on_download_xlsx(result_val: ScoringResult | None) -> tuple[str, Any]:
-            return _download(result_val, "xlsx")
+        def _on_download_xlsx(
+            result_val: ScoringResult | None, source: str | None = None, name: str | None = None
+        ) -> tuple[str, Any]:
+            return _download(result_val, "xlsx", source, name)
 
         for button, handler in (
             (json_btn, _on_download_json),
             (csv_btn, _on_download_csv),
             (xlsx_btn, _on_download_xlsx),
         ):
-            button.click(handler, inputs=[result_state], outputs=[export_status, download_file])
+            button.click(
+                handler,
+                inputs=[result_state, directory, review_panel.name],
+                outputs=[export_status, download_file],
+            )
 
     return demo
 

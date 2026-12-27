@@ -86,6 +86,20 @@ class PortraitResult:
 
 
 @dataclass(frozen=True)
+class PortraitHints:
+    """批内临时提示。人脸向量和位置不写入照片报告、任务数据库或复选记录。"""
+
+    face_count: int = 0
+    sharpness: float | None = None
+    state: str = "unknown"
+    closed: int = 0
+    expression: str = ""
+    warning: str = ""
+    bounds: tuple[float, float, float, float] | None = field(default=None, repr=False)
+    vectors: tuple[tuple[float, ...], ...] = field(default=(), repr=False)
+
+
+@dataclass(frozen=True)
 class VLMResult:
     """VLM 场景补偿结果。"""
 
@@ -96,6 +110,7 @@ class VLMResult:
     # ── VLM 扩展（M1）──────────────────────────────────
     provider: str = ""  # 实际调用的提供商标识（qwen/openai/anthropic/ollama）
     scene: str = "auto"  # 本次评分使用的场景标签
+    tags: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         # 早期强制截断：无论来源（_parse_response 成功/失败路径、hybrid_scorer
@@ -193,6 +208,90 @@ class ImageScore:
             dedup_mark,
             "" if self.error is None else self.error,
         ]
+
+
+@dataclass
+class TaggedScore(ImageScore):
+    """仅供显式 VLM 分类的中间结果与任务恢复，不扩充普通评分契约。"""
+
+    vlm_tags: list[str] = field(default_factory=list)
+
+
+SELECTION_COLUMNS = MANIFEST_COLUMNS + (
+    "photo_id",
+    "group_id",
+    "selection_reason",
+    "automatic_selected",
+    "automatic_deduped",
+    "manual",
+    "eye_state",
+    "closed_faces",
+    "expression",
+    "analysis_warning",
+    "capture_date",
+    "tags",
+    "tag_source",
+    "people",
+    "defects",
+    "preference_adjustment",
+    "preset",
+    "presentation_order",
+    "crop_box",
+    "crop_warning",
+)
+
+
+@dataclass
+class SelectionScore(ImageScore):
+    """仅在智能选片、补足或复选时附加。编号在单份名单内稳定。"""
+
+    photo_id: int = 0
+    group_id: int = 0  # 原推荐图编号，手动换片后仍可按此分组
+    selection_reason: str = ""
+    automatic_selected: bool = False
+    automatic_deduped: bool = False
+    manual: str = ""
+    eye_state: str = "unknown"
+    closed_faces: int = 0
+    expression: str = ""
+    analysis_warning: str = ""
+    unavailable: bool = False  # 复选中原图已缺失，保留编号与原有决定
+    capture_date: str = ""
+    tags: list[str] = field(default_factory=list)
+    tag_source: str = ""
+    people: list[str] = field(default_factory=list)
+    defects: list[str] = field(default_factory=list)
+    preference_adjustment: float = 0.0
+    preset: str = ""
+    presentation_order: int = 0
+    crop_box: list[float] = field(default_factory=list)
+    crop_warning: str = ""
+    preset_fit: float = 0.0
+    mean_rgb: list[int] = field(default_factory=list)
+    selection_mode: str = ""
+    selection_target: int | None = None
+    selection_threshold: float | None = None
+
+    def to_row(self) -> list[object]:
+        extras = []
+        for key in SELECTION_COLUMNS[len(MANIFEST_COLUMNS) :]:
+            value = getattr(self, key)
+            extras.append(
+                _formula_safe("、".join(map(str, value)) if isinstance(value, list) else value)
+            )
+        return [*super().to_row(), *extras]
+
+    def to_display_row(self) -> list[object]:
+        row = super().to_display_row()
+        row[0] = f"#{self.photo_id} · {self.file}"
+        return row
+
+
+def manifest_columns(scored: list[ImageScore]) -> tuple[str, ...]:
+    """普通模式列与旧版完全相同，智能选片和复选追加编号与决定。"""
+    if scored and isinstance(scored[0], SelectionScore):
+        return SELECTION_COLUMNS
+    return MANIFEST_COLUMNS
 
 
 @dataclass(frozen=True)
@@ -298,3 +397,41 @@ class Config:
     output_xlsx: bool = False  # 是否生成 .xlsx 清单（--xlsx）
     xlsx_output_path: str | None = None  # .xlsx 输出路径（--xlsx-output，默认 DEFAULT_XLSX_OUTPUT）
     verbose: bool = False
+    smart_select: bool = False
+    fill_top: bool = False
+    balance: str = ""
+    classify: bool = False
+    group_people: bool = False
+    detect_defects: bool = False
+    personalize: bool = False
+    preset: str = ""
+
+    @property
+    def curation(self) -> bool:
+        return bool(
+            self.balance
+            or self.classify
+            or self.group_people
+            or self.detect_defects
+            or self.personalize
+            or self.preset
+        )
+
+    @property
+    def frame_mode(self) -> str:
+        """传给工作进程的最小选项，避免传递完整配置与密钥。"""
+        flags = [self.selection_mode]
+        if self.detect_defects:
+            flags.append("defects")
+        if self.group_people:
+            flags.append("people")
+        if self.preset:
+            flags.append("layout")
+        return ":".join(flags)
+
+    @property
+    def selection_mode(self) -> str:
+        """新版模式共用轻量去重，未开启时保留旧版入选语义。"""
+        if self.smart_select:
+            return "smart"
+        return "fill" if self.fill_top else ""

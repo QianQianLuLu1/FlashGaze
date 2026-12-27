@@ -39,5 +39,6 @@ def make_scorer(config: Config) -> HybridScorer:
             allow_private_targets=config.allow_private_targets,
             temperature=config.vlm_temperature,
             seed=config.vlm_seed,
+            classify=config.classify,
         )
     return HybridScorer(cv_engine, vlm_client, config)

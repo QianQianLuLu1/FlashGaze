@@ -7,6 +7,7 @@ stdout 只输出 JSON 数据（--json 或任务模式），日志一律走 stder
 - score   ：目录评分（默认，向后兼容 `flashgaze <目录>`）
 - cleanup ：评分后原地删除低分图（默认 --dry-run，显式 --apply 才删除）
 - restore ：按清理审计清单恢复回收站中的文件
+- review  ：查看、编辑或复制已保存的编号名单
 
 首参数 --contract 输出调用契约，--check 只读预检原命令。
 """
@@ -30,7 +31,7 @@ from flashgaze.models.schemas import Config, ExitCode, ImageScore
 from flashgaze.utils.atomic_write import atomic_write_text, cleanup_stale_tmp
 from flashgaze.utils.jsonl_log import utc_stamp
 from flashgaze.utils.logging import get_logger, set_verbose
-from flashgaze.utils.paths import is_within_resolved, resolve_within
+from flashgaze.utils.paths import is_within_resolved, protected_output, resolve_within
 
 # 缺基础包时仍须能查询契约和诊断安装情况，不在模块加载时终止 CLI。
 _IMPORT_ERROR: str | None = None
@@ -40,6 +41,7 @@ try:
     from flashgaze.core.cv_engine import BrisqueIntegrityError
     from flashgaze.core.factory import make_scorer
     from flashgaze.core.pipeline import prepare, score_prepared
+    from flashgaze.core.review import check_new_review, create_review, review_response
     from flashgaze.core.vlm_client import sampling_params_for_config
 except ImportError as exc:
     _IMPORT_ERROR = exc.name or "unknown"
@@ -72,6 +74,16 @@ def main(argv: list[str] | None = None) -> int:
 
     command = ns.command or "score"
     try:
+        if command == "preferences":
+            from flashgaze.core.preferences import preference_response
+
+            report = preference_response(ns.action)
+            print(Exporter.dump_report_text(report))
+            return int(report["code"])
+        if command == "review":
+            report = review_response(vars(ns))
+            print(Exporter.dump_report_text(report))
+            return int(report["code"])
         if command == "cleanup":
             return _cmd_cleanup(clp, ns, logger)
         if command == "restore":
@@ -162,6 +174,12 @@ def _check_command(
 ) -> dict[str, Any]:
     if _IMPORT_ERROR:
         return _missing_dependency()
+    if ns.command == "review":
+        return review_response(vars(ns), check=True)
+    if ns.command == "preferences":
+        from flashgaze.core.preferences import preference_response
+
+        return preference_response(ns.action, check=True)
     if ns.command == "restore":
         try:
             result = restore_from_manifest(ns.manifest, dry_run=True)
@@ -280,6 +298,13 @@ def _missing_api_key() -> dict[str, Any]:
 def _score_guard(
     ns: argparse.Namespace, config: Config, logger: logging.Logger
 ) -> dict[str, Any] | None:
+    if ns.review_id is not None:
+        if config.move or config.exif:
+            return failure(ExitCode.PARAM_ERROR, "复选名单不能同时移动或改写原图")
+        try:
+            check_new_review(config.directory, ns.review_id)
+        except (OSError, RuntimeError, ValueError) as exc:
+            return failure(ExitCode.PARAM_ERROR, str(exc))
     # 输出路径未搭配对应开关 → 硬拒绝：三个落盘分支的启用条件只看开关字段
     # （output_json/output_csv/output_xlsx，见下方落盘点），路径旗标单独存在时
     # 本会静默丢弃并以退出码 0 结束——Agent 按退出码去读结果文件只会得到次生的
@@ -303,6 +328,8 @@ def _score_guard(
             "--xlsx-output 需搭配 --xlsx（仅提供路径不会启用 .xlsx 输出）；已中止，未进行评分",
         )
     # M-07：导出开关取最终值，目录检查保留命令行和两层配置文件的显式来源。
+    if config.preset and (config.move or config.exif):
+        return failure(ExitCode.PARAM_ERROR, "用途预设只复制完整原图，不能移动或写回 EXIF")
     if config.move and not config.export:
         return failure(
             ExitCode.PARAM_ERROR,
@@ -354,7 +381,7 @@ def _cmd_score(clp: CLIParser, ns: argparse.Namespace, logger: logging.Logger) -
     if ns.task is not None:
         return _cmd_task(ns, logger, config)
     if error := _score_guard(ns, config, logger):
-        return _reject(error, logger)
+        return _reject(error, logger, output_json=ns.output_json)
 
     _cleanup_output_tmp(config, logger)
 
@@ -415,6 +442,26 @@ def _cmd_score(clp: CLIParser, ns: argparse.Namespace, logger: logging.Logger) -
         logger.error("评分结果为空")
         return ExitCode.NO_IMAGES
 
+    review_metadata = None
+    if ns.review_id is not None:
+        try:
+            review = create_review(ws, ns.review_id, scored, config)
+        except (ValueError, OSError, RuntimeError) as exc:
+            return _reject(
+                failure(ExitCode.EXPORT_ERROR, str(exc)), logger, output_json=ns.output_json
+            )
+        scored = list(review.scores)
+        review_metadata = review.metadata
+        logger.info("复选名单 %s 已保存，版本 %d", review.review_id, review.revision)
+    if config.selection_mode:
+        from flashgaze.core.smart_selection import selection_summary
+
+        selection = selection_summary(scored)["selection"]
+        for warning in selection["warnings"]:
+            logger.warning("%s", warning)
+        if selection["shortfall"]:
+            logger.info("%s，少选 %d 张", selection["shortfall_reason"], selection["shortfall"])
+
     # EXIF 元数据写入：评分完成后、导出之前
     exif_results = None
     exif_failed = 0
@@ -462,7 +509,7 @@ def _cmd_score(clp: CLIParser, ns: argparse.Namespace, logger: logging.Logger) -
         # （与 exclusion_dirs 的排除基准同源）——原先 export_images 收原始相对值、
         # 按落盘时 CWD 解析，CWD≠workspace 时导出会悄悄落到 workspace 之外。
         try:
-            export_path = _safe_output_path(config.export_dir, config.directory)
+            export_path = _safe_output_path(config.export_dir, config.directory, directory=True)
         except UnsafeOutputPathError as e:
             logger.error("拒绝越界导出目录: %s", e)
             sys.exit(2)
@@ -508,6 +555,7 @@ def _cmd_score(clp: CLIParser, ns: argparse.Namespace, logger: logging.Logger) -
                 export=export_outcome,
                 phase1_stats=phase1_stats,
                 vlm_sampling=sampling_params_for_config(config),
+                review_metadata=review_metadata,
             )
         except OSError as e:
             logger.error("JSON 输出失败: %s", e)
@@ -660,6 +708,9 @@ def _cmd_cleanup(clp: CLIParser, ns: argparse.Namespace, logger: logging.Logger)
         return ExitCode.EXPORT_ERROR
 
     _render_cleanup_report(result, ns, dry_run)
+    if result["summary"].get("review_error"):
+        logger.error(result["summary"]["review_error"])
+        return ExitCode.PARAM_ERROR
 
     # FIX(#sec-threshold): 护栏拦截时一张未删，返回参数错误码让脚本/Agent 可程序化
     # 识别（与 top<1 的既有处理一致），并提示补齐 --force 的正确做法。
@@ -801,6 +852,10 @@ def _render_cleanup_report(result: dict[str, Any], ns: argparse.Namespace, dry_r
             marker = "  [纯CV]" if d.get("vlm_error") else ""
             lines.append(f"  - {d['file']}{marker}")
 
+    if result.get("protected"):
+        lines.append(f"复选保护（跳过清理）: {s['protected']} 张")
+        for item in result["protected"]:
+            lines.append(f"  ✓ {item['path']}  {item['reason']}（{', '.join(item['reviews'])}）")
     if result["blocked"]:
         lines.append("")
         lines.append(f"已拦截（未删除）: {s['blocked']} 张")
@@ -825,18 +880,18 @@ def _prevalidate_output_paths(config: Config, logger: logging.Logger) -> None:
     「先拒错、后干活」；两侧判定逻辑同源（_safe_output_path），不会出现一边放行
     一边拒绝的分叉。
     """
-    checks: list[tuple[str, str | None]] = []
+    checks: list[tuple[str, str | None, bool]] = []
     if config.export:
-        checks.append(("导出目录", config.export_dir))
+        checks.append(("导出目录", config.export_dir, True))
     if config.output_json and config.output_path:
-        checks.append(("JSON 输出路径", config.output_path))
+        checks.append(("JSON 输出路径", config.output_path, False))
     if config.output_csv:
-        checks.append(("CSV 输出路径", config.csv_output_path or DEFAULT_CSV_OUTPUT))
+        checks.append(("CSV 输出路径", config.csv_output_path or DEFAULT_CSV_OUTPUT, False))
     if config.output_xlsx:
-        checks.append(("XLSX 输出路径", config.xlsx_output_path or DEFAULT_XLSX_OUTPUT))
-    for label, raw in checks:
+        checks.append(("XLSX 输出路径", config.xlsx_output_path or DEFAULT_XLSX_OUTPUT, False))
+    for label, raw, directory in checks:
         try:
-            _safe_output_path(raw, config.directory)
+            _safe_output_path(raw, config.directory, directory=directory)
         except UnsafeOutputPathError as e:
             logger.error("拒绝越界%s: %s", label, e)
             sys.exit(2)
@@ -886,7 +941,9 @@ class UnsafeOutputPathError(Exception):
     """输出路径越出允许根目录（workspace），存在路径穿越/越界覆盖风险。"""
 
 
-def _safe_output_path(raw: str | None, workspace: str | Path) -> Path | None:
+def _safe_output_path(
+    raw: str | None, workspace: str | Path, *, directory: bool = False
+) -> Path | None:
     """规范化输出路径并做 workspace 包含性校验（默认拒绝越界）。
 
     允许根目录为 workspace（被扫描/清理的目录）：相对路径解析基准为 workspace，
@@ -912,6 +969,8 @@ def _safe_output_path(raw: str | None, workspace: str | Path) -> Path | None:
         raise UnsafeOutputPathError(
             f"输出路径 {p} 位于工作目录 {base} 之外（路径穿越风险，已拒绝）"
         )
+    if protected_output(p, directory=directory):
+        raise UnsafeOutputPathError("输出路径与图片、任务或复选记录冲突，请另选位置")
     return p
 
 
@@ -924,6 +983,7 @@ def _emit_json(
     export: ExportOutcome | None = None,
     phase1_stats: dict[str, int] | None = None,
     vlm_sampling: dict[str, Any] | None = None,
+    review_metadata: dict[str, Any] | None = None,
 ) -> None:
     """输出 JSON：始终打印到 stdout，若有 output_path 则原子写入文件。stdout 仅含 JSON。
 
@@ -942,6 +1002,8 @@ def _emit_json(
         phase1_stats=phase1_stats,
         vlm_sampling=vlm_sampling,
     )
+    if review_metadata:
+        data["summary"]["review"] = review_metadata
     text = exporter.dump_report_text(data)
     if config.output_path:
         try:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import inspect
+import json
 import os
 import shutil
 from contextlib import closing
@@ -201,6 +202,8 @@ _MCP_TOOLS = (
     "score_uploaded_images",
     "cleanup_workspace_images",
     "restore_workspace_images",
+    "review_selection",
+    "manage_preferences",
     "check_invocation",
 )
 
@@ -256,7 +259,7 @@ def test_webui_report_snapshot(tmp_path: Path, golden_ws: Path) -> None:
 
 
 def _mcp_tool_states(ws: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, dict[str, Any]]:
-    """通过七个已注册工具的真实入口覆盖可达状态，所有写操作都局限于临时副本。"""
+    """通过已注册工具的真实入口覆盖可达状态，所有写操作都局限于临时副本。"""
     from flashgaze import mcp_server as server
     from flashgaze.core import cleanup, preflight
 
@@ -267,7 +270,10 @@ def _mcp_tool_states(ws: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, dic
     checks = preflight._capabilities()
     assert all(type(value) is bool for value in checks.values())
     monkeypatch.setattr(preflight, "_capabilities", lambda: dict.fromkeys(checks, True))
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: ws / ".user"))
     raw = {
+        "manage_preferences.success": server.manage_preferences("show"),
+        "manage_preferences.error": server.manage_preferences("bad"),
         "score_images.success": server.score_images(directory, no_vlm=True, workers=1),
         "score_images.error": server.score_images(directory, top=0),
         "score_single_image.success": server.score_single_image(str(image), no_vlm=True),
@@ -288,6 +294,14 @@ def _mcp_tool_states(ws: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, dic
         "export_selected_images.error": server.export_selected_images(directory, dest_dir=""),
         "restore_workspace_images.error": server.restore_workspace_images(str(image)),
     }
+
+    review_args = {"directory": directory, "review_id": "golden"}
+    first = server.score_images(directory, review_id="golden", fill_top=True, workers=1)
+    assert json.loads(first)["summary"]["review"]["revision"] == 1
+    raw["review_selection.success"] = server.review_selection(**review_args)
+    raw["review_selection.error"] = server.review_selection(
+        **review_args, action="reset", revision=2
+    )
 
     def clean(*, dry_run: bool = True, force: bool = False) -> str:
         raw_cleanup = server.cleanup_workspace_images(

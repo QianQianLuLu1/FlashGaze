@@ -2,37 +2,35 @@
 
 from __future__ import annotations
 
-import errno
 import hashlib
 import json
 import os
 import re
 import sqlite3
 import stat
-import sys
 import time
 from collections import Counter
-from collections.abc import Iterator
-from contextlib import closing, contextmanager
+from contextlib import closing
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path, PureWindowsPath
 from tempfile import TemporaryDirectory
-from typing import Any, BinaryIO
+from typing import Any
 
 from flashgaze import __version__
 from flashgaze.core.cv_engine import BrisqueIntegrityError
 from flashgaze.core.exporter import Exporter
 from flashgaze.core.pipeline import ProgressCallback, TaskScorer, prepare, summary_extras
 from flashgaze.defaults import SCORE_TASK_DIR_NAME, SCORE_TASK_ID_PATTERN
-from flashgaze.models.schemas import Config, ImageScore
+from flashgaze.models.schemas import Config, ImageScore, TaggedScore
 from flashgaze.utils.atomic_write import atomic_write_text
 from flashgaze.utils.image_io import max_image_pixels
 from flashgaze.utils.jsonl_log import sha256_file
 from flashgaze.utils.paths import is_within_resolved, resolve_within
+from flashgaze.utils.writer_lock import LOCK_NAME as _LOCK
+from flashgaze.utils.writer_lock import writer_lock as _writer_lock
 
 _FORMAT = 1
 _DATABASE = "task.sqlite3"
-_LOCK = "writer.lock"
 
 
 class TaskConflict(Exception):
@@ -75,34 +73,12 @@ def _task_dir(workspace: Path, task: str) -> Path:
     return root
 
 
-@contextmanager
-def _writer_lock(root: Path, *, probe: bool = False) -> Iterator[BinaryIO | None]:
-    """进程退出时由系统释放。查询只探测锁，避免依据残留 PID 猜测存活状态。"""
-    with (root / _LOCK).open("rb" if probe else "a+b") as stream:
-        stream.seek(0)
-        try:
-            if sys.platform == "win32":
-                import msvcrt
-
-                msvcrt.locking(stream.fileno(), msvcrt.LK_NBRLCK if probe else msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-
-                mode = fcntl.LOCK_SH if probe else fcntl.LOCK_EX
-                fcntl.flock(stream.fileno(), mode | fcntl.LOCK_NB)
-        except OSError as exc:
-            if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
-                raise
-            yield None
-        else:
-            yield stream
-
-
 def _digest(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def _fingerprint(config: Config, images: list[str], task: str) -> str:
+def _fingerprints(config: Config, images: list[str], task: str) -> list[str]:
+    """只在新增选项全部关闭时兼容旧任务。原图摘要和其余配置始终参与比对。"""
     # 浅取最终装配值；MappingProxyType 不支持 asdict 的递归 deepcopy。
     options = {
         f.name: getattr(config, f.name)
@@ -126,7 +102,23 @@ def _fingerprint(config: Config, images: list[str], task: str) -> str:
         options,
         hashes,
     ]
-    return _digest(json.dumps(data, sort_keys=True, ensure_ascii=False))
+    fingerprints = [_digest(json.dumps(data, sort_keys=True, ensure_ascii=False))]
+    if not config.curation:
+        for key in (
+            "balance",
+            "classify",
+            "group_people",
+            "detect_defects",
+            "personalize",
+            "preset",
+        ):
+            options.pop(key, None)
+        fingerprints.append(_digest(json.dumps(data, sort_keys=True, ensure_ascii=False)))
+        if not config.selection_mode:
+            options.pop("smart_select", None)
+            options.pop("fill_top", None)
+            fingerprints.append(_digest(json.dumps(data, sort_keys=True, ensure_ascii=False)))
+    return fingerprints
 
 
 def _create(path: Path, fingerprint: str, images: list[str]) -> None:
@@ -187,7 +179,8 @@ def _load(db: sqlite3.Connection) -> tuple[sqlite3.Row, list[str], list[_Unit]]:
                 if index != idx or not isinstance(data, str) or checksum != _digest(data):
                     raise ValueError
                 record = json.loads(data)
-                score = ImageScore(**record.pop("score"))
+                payload = record.pop("score")
+                score = TaggedScore(**payload) if "vlm_tags" in payload else ImageScore(**payload)
                 if score.path != images[index - 1] or score.file != Path(score.path).name:
                     raise ValueError
                 units.append(_Unit(score=score, **record))
@@ -357,13 +350,13 @@ def run_task(
         images = prepare(config.directory, config).images
         if not images and not path.exists():
             raise NoTaskImages(config.directory)
-        fingerprint = _fingerprint(config, images, task)
+        fingerprints = _fingerprints(config, images, task)
         if not path.exists():
             if retry_uncertain is not None:
                 raise TaskConflict("新任务没有待确认单元")
             if not config.no_vlm and not config.api_key:
                 raise TaskConfigError("未配置 API Key")
-            _create(path, fingerprint, images)
+            _create(path, fingerprints[0], images)
         # 锁文件只存初始化标记。部分任务的数据库丢失时禁止从头计费。
         if not initialized:
             lock.write(b"1")
@@ -371,7 +364,7 @@ def run_task(
             os.fsync(lock.fileno())
         with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True)) as db:
             row, paths, units = _load(db)
-            if fingerprint != row["fingerprint"] or images != paths:
+            if row["fingerprint"] not in fingerprints or images != paths:
                 raise TaskConflict("输入图片或评分配置与任务不一致，请恢复原输入和配置或使用新 ID")
             if row["pending"] != retry_uncertain:
                 if row["pending"] is not None:

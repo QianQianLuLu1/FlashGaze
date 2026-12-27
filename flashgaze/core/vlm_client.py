@@ -36,6 +36,7 @@ from urllib.parse import urlparse
 import requests
 
 from flashgaze.defaults import (
+    CONTENT_TAGS,
     DEFAULT_VLM_BREAKER_THRESHOLD,
     DEFAULT_VLM_SEED,
     DEFAULT_VLM_TEMPERATURE,
@@ -463,7 +464,9 @@ class VLMClient:
         breaker_threshold: int = DEFAULT_VLM_BREAKER_THRESHOLD,
         temperature: float | None = DEFAULT_VLM_TEMPERATURE,
         seed: int | None = DEFAULT_VLM_SEED,
+        classify: bool = False,
     ) -> None:
+        self.classify = classify
         if not api_key:
             raise ValueError("VLMClient 需要 api_key")
         self.api_key = api_key
@@ -738,6 +741,12 @@ class VLMClient:
 
     def _build_prompt(self, cv: CVResult, scene: str = "auto") -> str:
         scene_hint = SCENE_PROMPTS.get(scene, SCENE_PROMPTS["auto"])
+        output = '仅返回 JSON：{"adjustment": 数字, "reason": "20字以内理由"}'
+        if self.classify:
+            output = (
+                f"同时选择一到两个内容标签，只能从{'、'.join(CONTENT_TAGS)}中选择。"
+                '仅返回 JSON：{"adjustment": 数字, "reason": "20字以内理由", "tags": ["风景"]}'
+            )
         return (
             "你是摄影评分助手。下面给出该图的客观指标："
             f"清晰度={cv.sharpness}/100，曝光度={cv.exposure}/100。"
@@ -746,7 +755,7 @@ class VLMClient:
             "若是艺术手法，给正补偿；若是技术失误，给负补偿。"
             f"补偿值范围 -{self.max_adjustment} 到 +{self.max_adjustment}。"
             "理由必须不超过 20 个汉字，超出将被截断。"
-            '仅返回 JSON：{"adjustment": 数字, "reason": "20字以内理由"}'
+            f"{output}"
         )
 
     def _post_with_retry(self, payload: dict[str, Any]) -> dict[str, Any] | None:
@@ -1023,8 +1032,17 @@ class VLMClient:
             # 代理项（\ud83d 等不可 UTF-8 编码字符），避免下游落盘 UnicodeEncodeError
             reason = str(parsed.get("reason") or "")[:VLM_REASON_MAX_CHARS]
             reason = reason.encode("utf-8", "ignore").decode("utf-8")
+            tags = parsed.get("tags") if self.classify else None
+            labels = (
+                tuple(dict.fromkeys(t for t in tags if isinstance(t, str) and t in CONTENT_TAGS))[
+                    :2
+                ]
+                if isinstance(tags, list)
+                else ()
+            )
             return VLMResult(
                 adjustment=round(adj, 2),
+                tags=labels,
                 reason=reason,
                 ok=True,
                 provider=self.provider,

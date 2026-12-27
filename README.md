@@ -10,7 +10,7 @@ Hybrid CV + VLM engine for scoring and filtering photos on your machine, designe
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![CI](https://github.com/QianQianLuLu1/FlashGaze/actions/workflows/ci.yml/badge.svg)](https://github.com/QianQianLuLu1/FlashGaze/actions/workflows/ci.yml)
 [![Codecov](https://codecov.io/gh/QianQianLuLu1/FlashGaze/badge.svg)](https://codecov.io/gh/QianQianLuLu1/FlashGaze)
-[![Version](https://img.shields.io/badge/version-0.1.2-orange.svg)](flashgaze/__init__.py)
+[![Version](https://img.shields.io/badge/version-0.2.0-orange.svg)](flashgaze/__init__.py)
 
 **[English](#english) · [中文](#中文)**
 
@@ -28,6 +28,7 @@ Hybrid CV + VLM engine for scoring and filtering photos on your machine, designe
 | Architecture | [How It Works](#how-it-works) | [工作原理](#工作原理) |
 | Install | [Installation](#installation) | [安装](#安装) |
 | Usage | [Quick Start](#quick-start) | [快速开始](#快速开始) |
+| Review | [Smart selection and review](#smart-selection-and-review) | [智能选片和人工复选](#智能选片和人工复选) |
 | Contract | [Invocation contract and preflight](#invocation-contract-and-preflight) | [调用契约与预检](#调用契约与预检) |
 | CLI | [CLI Options](#cli-options) | [CLI 选项](#cli-选项) |
 | Cleanup | [CLI Options: cleanup and restore](#cli-options-cleanup-and-restore) | [CLI 选项：cleanup 与 restore](#cli-选项cleanup-与-restore) |
@@ -56,6 +57,7 @@ FlashGaze ranks photos using local computer vision (CV). Add a vision-language m
 ## Key Features
 
 - **Local scoring** — `--no-vlm` skips model requests and needs no API key. Sharpness and exposure are enabled by default. Composition, noise, color, portrait scoring and deduplication are opt-in.
+- **Burst selection and review** — Choose one frame per group, fill available slots, compare alternatives and save numbered picks across the assistant and the web interface.
 - **Scene-aware adjustment** — Qwen, OpenAI, Anthropic and Ollama share a built-in HTTP client. Choose `--scene auto`, `portrait`, `landscape` or `still_life`. The default adjustment limit is ±10 points.
 - **Explainable results** — JSON and CSV include `vlm_applied`, `vlm_provider`, `vlm_reason` and `vlm_error`. A failed model request normally leaves the local score in place. An unreadable image gets `score=0` and an `error` and is excluded from selection.
 - **Automation** — inspect the JSON contract, preflight an invocation and read results separately from stderr. Install the `mcp` extra for MCP clients.
@@ -66,7 +68,7 @@ FlashGaze ranks photos using local computer vision (CV). Add a vision-language m
 
 1. Scan the directory recursively for JPEG, PNG, WebP, BMP, TIFF, HEIC and HEIF files. HEIC/HEIF decoding requires the `heic` extra. Scanning skips dot-prefixed files and directories, the configured export directory and EXIF backups.
 2. Compute a weighted CV score. Add the optional portrait bonus and VLM adjustment, then limit the result to 0–100. Enabled plugins can adjust scores before ranking.
-3. Rank valid photos by descending score, breaking ties by full path. A supplied threshold takes precedence over `--top`. Deduplication clears the selection flag on duplicates without filling vacated places.
+3. Rank valid photos by descending score, breaking ties by full path. In ordinary mode, a supplied threshold takes precedence over `--top` and `--enable-dedup` leaves vacated places empty. Smart and fill modes apply both limits.
 4. Write requested reports and exports. Only `cleanup` removes unselected photos from the source directory.
 
 **Scoring dimensions**
@@ -159,6 +161,39 @@ To restore recycled photos, replace `MANIFEST` with the saved manifest path. Pre
 
 </details>
 
+### Smart selection and review
+
+Use `--fill-top --top 50` to skip near duplicates and keep up to 50 different photos. Use `--smart-select` to also compare similar shots taken within two seconds of the first shot in the same folder. Without a reliable EXIF capture time, only near-copy detection runs. Both modes use OpenCV, work without `imagededup` and default to local scoring. A minimum score can leave slots empty. See `summary.selection.shortfall`, `shortfall_reason` and `warnings`.
+
+For optional on-device eye and mouth cues, install `python -m pip install -e ".[portrait]"` in the source directory. This requires dlib. Only similar-quality frames with matching face counts compete on open eyes. A suspected blink, uncertain eyes or a neutral expression never lowers an individual score. Small or obscured faces can be missed. Check the actual photos before making a final choice.
+
+To return later, create a new review ID. This example assumes #3 is selected and #7 is available. Substitute the actual `photo_id` values and current `summary.review.revision`.
+
+```bash
+flashgaze score ./photos --smart-select --top 50 --review-id trip --no-vlm --json
+flashgaze review ./photos --review-id trip
+flashgaze review ./photos --review-id trip --action swap --photo-id 3 --replace-with 7 --revision 1
+flashgaze review ./photos --review-id trip --action export --revision 2 --dest-dir 精选
+```
+
+The CLI, web interface and MCP use the same `.flashgaze_reviews/<ID>/` under the photo directory. IDs use 1–64 letters (ASCII), digits, underscores or hyphens. Avoid reserved device names. Edits save immediately. Refresh if another client changed the revision. Compare `automatic_selected` with `selected` for the final decision. Excluding a pick leaves its place open. Export through `review` to copy that exact selection. Regular export recomputes selection. Cleanup always skips manual keeps and swap-ins from all lists in the scanned albums, even with `--force`. If a list is unreadable or busy, cleanup stops. Review never moves or deletes originals.
+
+### Balanced picks, content and previews
+
+```bash
+flashgaze score ./photos --balance date,scene,people --top 50 --detect-defects --review-id holiday --json
+flashgaze score ./photos --preset grid9 --json
+flashgaze review ./photos --review-id holiday --action undo --revision 2
+flashgaze review ./photos --review-id holiday --action learn --revision 3
+flashgaze preferences --action show
+```
+
+Use the current revision for every change. Undo restores the last edit, including a reset, and leaves exported copies alone. Learn records statistics only when requested. Each list contributes once. After 20 manual decisions, `--personalize` adjusts recommendations by at most 5 points. It preserves the reported base score and threshold. Use `preferences --action pause`, `resume` or `clear` to control these statistics.
+
+Advanced options default to local processing. Choose `--enable-vlm` only if you want to send images to the configured endpoint. Classification then shares the scoring request. For local classification install `.[classification]` and place a trusted CLIP ViT-B/32 export in `~/.flashgaze/models/clip/` with `tokenizer.json`, `onnx/text_model.onnx` and `onnx/vision_model.onnx`. The two encoders can also use the `_quantized.onnx` suffix. No weights are fetched automatically. The optional `.[portrait]` extension provides anonymous groups for the current album. Face vectors stay in memory.
+
+Balancing considers images within 5 points of the best eligible remaining photo, using EXIF camera dates and available tags or groups. In the web interface, preview a 3×3 grid, a square avatar or 9∶16 and 16∶9 wallpapers. `summary.selection.presentation` lists photo IDs in display order. `crop_box` uses normalized left, top, right, bottom coordinates on the upright image. These presets export full-size copies only.
+
 ### Resumable directory scoring
 
 Choose an ID before starting. Repeat the first command with the same inputs and scoring options to resume. Omit `--no-vlm` on every run to use your configured VLM.
@@ -224,8 +259,18 @@ For ordinary CLI, MCP and GUI directory scoring, `summary.elapsed_ms` covers sco
 | `--check` | Check the environment or prefix a command to validate it without executing it. |
 | `-h` / `--help` | Show command help. |
 | `DIRECTORY` | Directory to scan. The score command is the default. |
+| `--review-id ID` | Save a new numbered shortlist for review. Use a fresh ID. Incompatible with task, move and EXIF writeback. |
+| `--balance AXES` | Prefer less represented dates, scenes or people within 5 points of the best remaining photo. Combine `date,scene,people` as needed. |
+| `--classify` | Assign content tags with local CLIP or the explicitly enabled vision model. Missing models fall back to portrait hints or Other. |
+| `--enable-vlm` | Allow this run to send photos to the configured vision endpoint. Cannot be combined with `--no-vlm`. |
+| `--group-people` | Group similar faces within this album using the optional local portrait extension. Face vectors stay in memory. |
+| `--detect-defects` | Flag possible tilt, clipped subjects, busy backgrounds, lost shadows or highlights for review. No scoring penalty. |
+| `--personalize` | Apply local preferences after 20 confirmed decisions. Adjust recommendations by at most 5 points without changing the base score. |
+| `--preset NAME` | Recommend `grid9`, `avatar`, `phone-wallpaper` or `desktop-wallpaper`. Preview crops only. Export copies full originals. |
 | `--top N` | Select the first N images by score (default 30). |
-| `--threshold SCORE` | Score threshold, overrides `--top` |
+| `--threshold SCORE` | Minimum score. Overrides `--top` in ordinary mode. Smart and fill modes also enforce the `--top` limit. |
+| `--smart-select` | Group near copies and similar bursts, choose one per group and fill up to N. Uses local portrait hints when available. |
+| `--fill-top` | Skip near duplicates and fill up to N without burst or expression analysis. Included in smart mode. |
 | `--no-vlm` | Disable VLM, CV-only mode (zero API cost) |
 | `--enable-composition` | Enable rule-of-thirds scoring *(experimental)* |
 | `--enable-noise` | Enable BRISQUE noise scoring. The `cv-enhanced` extra supplies `opencv-contrib-python-headless`. Models ship in `flashgaze/models/brisque/`. |
@@ -302,6 +347,34 @@ For `score`, use `--json` for a report on stdout. Progress goes to stderr as a t
 <!-- END restore-en -->
 
 A manifest name such as `.flashgaze_deleted_20261017T091200Z_1234.jsonl` contains the UTC time (`YYYYMMDDTHHMMSSZ`) and process ID. Use the actual path in `summary.delete_manifest`. Normal scans skip the hidden recycle directory and manifest.
+
+### Review arguments
+
+<!-- BEGIN review-en -->
+| Argument | Description |
+|---|---|
+| `-h` / `--help` | Show command help. |
+| `DIRECTORY` | Photo directory containing the saved shortlist. |
+| `--review-id ID` | ID of an existing shortlist. |
+| `--action ACTION` | Choose `show` (default), `keep`, `exclude`, `swap`, `undo` (last edit), `reset` (initial picks), `learn` (confirm preference statistics) or `export` (copy). |
+| `--photo-id N` | Photo number for keep, exclude or swap. For swap, choose a selected photo. |
+| `--replace-with N` | Unselected photo number to swap in. |
+| `--revision N` | Current `summary.review.revision`. Required for changes and exports. |
+| `--dest-dir PATH` | Copy to a subdirectory of the source directory (default `./精选`). Only for `export`. |
+| `--json` | Review always returns JSON. |
+| `--version` | Show program version and exit |
+<!-- END review-en -->
+
+### Local preferences
+
+<!-- BEGIN preferences-en -->
+| Argument | Description |
+|---|---|
+| `-h` / `--help` | Show command help. |
+| `--action ACTION` | Use `show` (default), `pause`, `resume` or `clear` to manage local preferences. |
+| `--json` | Preferences always return JSON. |
+| `--version` | Show program version and exit |
+<!-- END preferences-en -->
 
 ## VLM Providers
 
@@ -389,7 +462,8 @@ Install the extras you need. Missing CV enhancements can reduce the available me
 |---|---|---|---|
 | `mcp` | `python -m pip install -e ".[mcp]"` | `python -m flashgaze.mcp_server` | MCP Server for AI tools |
 | `cv-enhanced` | `python -m pip install -e ".[cv-enhanced]"` | `--enable-noise` | BRISQUE noise scoring |
-| `portrait` | `python -m pip install -e ".[portrait]"` | `--enable-portrait` | Face-based portrait bonus |
+| `classification` | `python -m pip install -e ".[classification]"` | `--classify` / `--balance scene` | ONNX Runtime and Tokenizers. Provide the local CLIP model files separately. |
+| `portrait` | `python -m pip install -e ".[portrait]"` | `--enable-portrait` / `--smart-select` | Face-count bonus with `--enable-portrait`. Local eye, expression and sharpness cues with `--smart-select`. |
 | `dedup` | `python -m pip install -e ".[dedup]"` | `--enable-dedup` | PHash deduplication |
 | `vlm-multi` | `python -m pip install -e ".[vlm-multi]"` | `VLMClient(api_key=key, api_base=url, model=model, use_litellm=True)` | Optional LiteLLM backend for custom endpoints |
 | `gui` | `python -m pip install -e ".[gui]"` | `flashgaze-webui` | Browser-based GUI |
@@ -443,7 +517,7 @@ Install the `mcp` extra with `python -m pip install -e ".[mcp]"`. For clients us
 
 **Allowed directories.** Set `FLASHGAZE_MCP_ALLOWED_ROOTS` to a comma-separated list of directories. An unset or empty list defaults to the MCP server's working directory. If you keep photos elsewhere, add their directory to the server configuration and restart the server.
 
-- `score_images`, `export_selected_images` and their preflight checks resolve `directory` before scanning. A source outside the allowed roots or a path resolution error returns code 1 with `details.kind="invalid_arguments"`. A missing or empty directory inside a root returns code 3. Exports must stay within the source directory, including when moving files or reusing scores.
+- `score_images`, `review_selection`, `export_selected_images` and their preflight checks resolve `directory` before scanning. A source outside the allowed roots or a path resolution error returns code 1 with `details.kind="invalid_arguments"`. A missing or empty directory inside a root returns code 3. Exports must stay within the source directory, including when moving files or reusing scores.
 - `score_uploaded_images` lists out-of-scope files in `details.skipped` and `score_single_image` rejects them with code 1. Neither reads image contents from those paths.
 - `cleanup_workspace_images` accepts a separately specified workspace. MCP restore requires a manifest inside an allowed root.
 
@@ -453,7 +527,9 @@ Install the `mcp` extra with `python -m pip install -e ".[mcp]"`. For clients us
 
 | Tool | Description |
 |---|---|
-| `score_images` | Recursively score supported images in a directory, applying the usual scan exclusions |
+| `score_images` | Recursively score a directory. Use `smart_select=True` or `fill_top=True`, and optionally `review_id="trip"` to save a shortlist. |
+| `review_selection` | Supply the current revision to keep, exclude, swap, undo, reset, learn or export copies. |
+| `manage_preferences` | Show, pause, resume or clear local preference statistics. Specify `action` explicitly. |
 | `score_single_image` | Score a single image with detailed metrics |
 | `score_uploaded_images` | Score a list of image paths (no directory structure needed) |
 | `check_invocation` | Check a tool name and its arguments without executing the tool |
@@ -523,10 +599,11 @@ flashgaze-webui --dir ./photos --port 8080
 flashgaze-webui --host 0.0.0.0 --port 8080 --allow-root ./photos
 ```
 
-- Select a directory on the server. Set the number of photos to keep, or use a positive threshold. The GUI treats a blank or zero threshold as unspecified. A CLI threshold of zero selects all valid images before deduplication.
+- Select a directory on the server. Set the number of photos to keep, or use a positive threshold. The GUI treats a blank or zero threshold as unspecified. In ordinary CLI mode, a zero threshold selects all valid images before deduplication.
+- Choose 智能选片 (smart) or 仅去重补足 (fill). After scoring, click 开始复选 to compare two photos. Use 打开 / 刷新 with a saved ID to resume. Review exports are copy-only.
 - Disable VLM to run without a key. The worker count stays editable for local scoring. The form takes priority over environment variables and the server’s `FLASHGAZE_CONFIG_FILE`. Unchecked boxes explicitly supply `false`. Blank text fields can inherit configuration.
 - Set weights for enabled dimensions. An individual zero excludes that dimension from the weighted score. With all effective sliders at zero, FlashGaze uses configured or default weights.
-- Filter the ranked table and thumbnail gallery by selection, minimum score or keyword. Filters affect only the display. The 18-column table rounds scores, uses check marks and omits `path`. CSV and XLSX share a 19-column format.
+- Filter the ranked table and thumbnail gallery by selection, minimum score or keyword. Filters affect only the display. The 18-column table rounds scores, uses check marks and omits `path`. Ordinary CSV and XLSX reports share 19 columns. Smart, fill and review reports append selection details.
 - Copy or move selected photos within the source directory, or download a JSON, CSV or XLSX report. XLSX needs the `xlsx` extra.
 
 The GUI and CLI share the scoring pipeline. Compare effective settings and image scores when reproducing a run. Timings, model responses and presentation can differ.
@@ -779,6 +856,7 @@ FlashGaze 用本地计算机视觉（CV）给照片打分并排序。还可以�
 ## 核心特性
 
 - **本地评分** — `--no-vlm` 关闭模型请求，无需 API 密钥。默认评估清晰度和曝光度，可选构图、噪点、色彩、人像评分和去重。
+- **智能选片与复选** — 连拍每组挑一张，去重后按名额递补。可在助手和网页之间接续对比、按编号换片、复制最终名单。
 - **场景补偿** — 通义千问、OpenAI、Anthropic 和 Ollama 共用内置 HTTP 客户端。`--scene` 可选 `auto`、`portrait`、`landscape` 或 `still_life`，补偿上限默认为 ±10 分。
 - **评分解释** — JSON 和 CSV 包含 `vlm_applied`、`vlm_provider`、`vlm_reason` 和 `vlm_error`。模型请求失败时通常保留本地评分。无法读取的图片标记为 `score=0`，在 `error` 中给出原因，不参与入选。
 - **自动调用** — 可读取 JSON 契约、离线预检参数与环境，分别处理 JSON 结果和 stderr 日志。支持 MCP 的客户端可安装 `mcp` 扩展。
@@ -789,7 +867,7 @@ FlashGaze 用本地计算机视觉（CV）给照片打分并排序。还可以�
 
 1. 递归扫描 JPEG、PNG、WebP、BMP、TIFF、HEIC 和 HEIF 图片。HEIC/HEIF 解码需要 `heic` 扩展。扫描时跳过以点开头的文件和目录、配置的导出目录及 EXIF 备份。
 2. 在 CV 加权分上叠加可选的人像加分与 VLM 补偿，将分数限制在 0–100。启用评分插件时，插件可在排序前调整分数。
-3. 有效照片按得分从高到低排序，同分按完整路径升序。指定分数阈值后，阈值优先于 `--top`。去重会取消重复图片的入选标记，空出的名额不递补。
+3. 有效照片按得分从高到低排序，同分按完整路径升序。普通模式下阈值优先于 `--top`，单用 `--enable-dedup` 不递补。智能选片和去重补足同时遵守最低分和张数上限。
 4. 按请求生成报告和导出文件。清理未入选照片需另行调用 `cleanup`。
 
 **评分维度**
@@ -882,6 +960,37 @@ flashgaze cleanup ./photos --top 30 --no-vlm --dry-run --json
 
 </details>
 
+### 智能选片和人工复选
+
+从旅行照中尽量选够 50 张，可用 `--fill-top --top 50` 跳过近重复图，按分数向后递补。想从合照或人像连拍里挑一张，用 `--smart-select`，它还会比较同一目录下、与组内首张拍摄时间相差不超过两秒且画面相似的照片。缺少可靠 EXIF 拍摄时间时只判断近重复。两种模式默认本地运行，用内置 OpenCV 实现，无需安装 `imagededup`。指定最低分后，可用照片不足就少选。查看 `summary.selection.shortfall`、`shortfall_reason` 和 `warnings` 了解原因。
+
+需要眼睛和嘴部提示时，在源码目录运行 `python -m pip install -e ".[portrait]"`，该扩展依赖 dlib。只有同组中检测人数相同、质量接近的照片才会参考睁眼状态。疑似闭眼、无法判断和没有笑容都不会降低单张原始分。小脸和遮挡可能造成误判，建议查看原图。
+
+想稍后继续选片时，新建一个复选 ID。下例假定 #3 已选、#7 未选，实际使用时请替换为报告中的 `photo_id` 和当前版本号 `summary.review.revision`。
+
+```bash
+flashgaze score ./photos --smart-select --top 50 --review-id trip --no-vlm --json
+flashgaze review ./photos --review-id trip
+flashgaze review ./photos --review-id trip --action swap --photo-id 3 --replace-with 7 --revision 1
+flashgaze review ./photos --review-id trip --action export --revision 2 --dest-dir 精选
+```
+
+命令行、网页和 MCP 共用照片目录中的 `.flashgaze_reviews/<ID>/`。ID 由 1–64 位英文字母、数字、下划线或连字符组成，避开设备保留名。每次编辑自动保存，版本冲突时先刷新。用 `automatic_selected` 对照初选，以 `selected` 查看最终决定。手动排除不递补。复制复选结果请用 `review`，常规导出会重新计算入选。清理会核对扫描范围内各相册的复选名单，跳过手动保留、换入的照片，即使加 `--force` 也不会删除。复选不会移动或删除原图。
+
+### 均衡选片、内容分类和用途预览
+
+```bash
+flashgaze score ./photos --balance date,scene,people --top 50 --detect-defects --review-id holiday --json
+flashgaze score ./photos --preset grid9 --json
+flashgaze preferences --action show
+```
+
+高级功能默认在本机运行。按日期使用相机记录的当地拍摄日。按场景会启用内容分类，按人物会启用本相册内的匿名分组。分组只在内存中使用人脸特征，报告保存「人物 1」等组名。每轮优先考虑与最高可选分相差不超过 5 分的照片，最低分不变。可在网页中按类别、人物编号和日期筛选，再查看九宫格、头像或壁纸的裁切范围。
+
+安装 `.[classification]` 后，请按[使用指南](使用指南.md#本地分类模型)放置可信的 CLIP ViT-B/32 模型。程序不自动下载权重。仅使用 `--enable-vlm` 时才允许高级选片发送照片和评分信息到已配置的视觉模型，内容分类与评分共用请求。
+
+复选命令 `--action undo` 撤销最后一次名单修改，`--action learn` 确认学习当前人工决定。两者均需当前版本号。偏好只在本机保存匿名统计，满 20 条后用 `--personalize` 应用，最多调整 ±5 分。清理不使用这些高级推荐。
+
 ### 可恢复的目录评分
 
 启动前选好任务 ID。续跑时保持输入和评分参数一致，重复第一条命令即可。若要使用已配置的 VLM，首次和续跑都去掉 `--no-vlm`。
@@ -947,8 +1056,18 @@ Windows 下通过管道读取 JSON 时，可给子进程设置 `PYTHONUTF8=1`，
 | `--check` | 单独使用检查环境，放在命令前可预检参数，不执行实际操作。 |
 | `-h` / `--help` | 显示当前命令帮助。 |
 | `DIRECTORY` | 待扫描目录。省略子命令时默认使用 `score`。 |
+| `--review-id ID` | 新建带编号的复选名单，ID 不可重复。不能与任务、移动或写回 EXIF 同用。 |
+| `--balance AXES` | 在与当前最高可选分相差 5 分以内的照片中优先覆盖较少的日期、场景或人物。可组合 `date,scene,people`。 |
+| `--classify` | 使用本地 CLIP 或明确启用的视觉模型添加内容标签。缺少模型时回退到人像提示或「其他」。 |
+| `--enable-vlm` | 明确允许本次评分向已配置的视觉模型端点发送照片，不能与 `--no-vlm` 同用。 |
+| `--group-people` | 用可选本地人像扩展在本相册内分组，报告只有匿名组名，人脸向量仅在内存中使用。 |
+| `--detect-defects` | 提示疑似地平线倾斜、主体截断、背景杂乱、高光溢出或暗部细节丢失，不扣分。 |
+| `--personalize` | 累计 20 条确认过的人工选择后应用本机偏好。推荐调整不超过 ±5 分，保留原始评分。 |
+| `--preset NAME` | 选择 `grid9`、`avatar`、`phone-wallpaper` 或 `desktop-wallpaper`。裁切只用于预览，导出复制完整原图。 |
 | `--top N` | 按分数选前 N 张，默认 30。 |
-| `--threshold SCORE` | 分数阈值（替代 `--top`） |
+| `--threshold SCORE` | 最低分。普通模式下替代 `--top`，智能选片和去重补足仍受 `--top` 上限约束。 |
+| `--smart-select` | 智能选片。合并近重复图和相似连拍，每组择优后递补至 N 张。有本地人像模型时参考睁眼及人脸清晰度。 |
+| `--fill-top` | 仅去重补足，跳过近重复图并递补，不做连拍或表情分析。智能选片已包含此功能。 |
 | `--no-vlm` | 禁用 VLM，仅用 CV（零 API 成本） |
 | `--enable-composition` | 启用构图评分 *（实验性）* |
 | `--enable-noise` | 启用 BRISQUE 噪点评分。安装 `cv-enhanced` 扩展以使用 `opencv-contrib-python-headless`。模型随包分发在 `flashgaze/models/brisque/`。 |
@@ -1025,6 +1144,34 @@ Windows 下通过管道读取 JSON 时，可给子进程设置 `PYTHONUTF8=1`，
 <!-- END restore-zh -->
 
 清单文件名包含 UTC 时间戳（`YYYYMMDDTHHMMSSZ`）和进程号，例如 `.flashgaze_deleted_20261017T091200Z_1234.jsonl`。恢复时请使用 `summary.delete_manifest` 给出的实际路径。常规扫描会跳过隐藏的回收目录和清单。
+
+### 复选参数
+
+<!-- BEGIN review-zh -->
+| 参数 | 说明 |
+|---|---|
+| `-h` / `--help` | 显示当前命令帮助。 |
+| `DIRECTORY` | 存有复选名单的照片目录。 |
+| `--review-id ID` | 要打开的已有复选名单 ID。 |
+| `--action ACTION` | 查看 `show`（默认）、保留 `keep`、排除 `exclude`、换片 `swap`、单步撤销 `undo`、恢复初选 `reset`、确认学习 `learn` 或复制 `export`。 |
+| `--photo-id N` | 保留、排除或换出的照片编号。换出时该照片须已入选。 |
+| `--replace-with N` | 换入的未入选照片编号。 |
+| `--revision N` | 当前版本号 `summary.review.revision`，修改和导出时必填。 |
+| `--dest-dir PATH` | 复制到照片目录内的子目录，默认 `./精选`。仅 `export` 可用。 |
+| `--json` | 复选默认输出 JSON。 |
+| `--version` | 显示版本号并退出 |
+<!-- END review-zh -->
+
+### 本机偏好
+
+<!-- BEGIN preferences-zh -->
+| 参数 | 说明 |
+|---|---|
+| `-h` / `--help` | 显示当前命令帮助。 |
+| `--action ACTION` | 查看 `show`（默认）、暂停 `pause`、恢复 `resume` 或清空 `clear` 本机偏好。 |
+| `--json` | 偏好管理始终返回 JSON。 |
+| `--version` | 显示版本号并退出 |
+<!-- END preferences-zh -->
 
 ## VLM 提供商
 
@@ -1112,7 +1259,8 @@ flashgaze ./landscapes --scene landscape --top 30 --json
 |---|---|---|---|
 | `mcp` | `python -m pip install -e ".[mcp]"` | `python -m flashgaze.mcp_server` | 面向 AI 工具的 MCP Server |
 | `cv-enhanced` | `python -m pip install -e ".[cv-enhanced]"` | `--enable-noise` | BRISQUE 噪点评分 |
-| `portrait` | `python -m pip install -e ".[portrait]"` | `--enable-portrait` | 按人脸数量加分 |
+| `classification` | `python -m pip install -e ".[classification]"` | `--classify` / `--balance scene` | 安装 ONNX Runtime 与 Tokenizers，需另行提供本地 CLIP 模型文件。 |
+| `portrait` | `python -m pip install -e ".[portrait]"` | `--enable-portrait` / `--smart-select` | `--enable-portrait` 按人脸数量加分。`--smart-select` 使用本地睁眼、表情及人脸清晰度提示。 |
 | `dedup` | `python -m pip install -e ".[dedup]"` | `--enable-dedup` | PHash 去重 |
 | `vlm-multi` | `python -m pip install -e ".[vlm-multi]"` | `VLMClient(api_key=key, api_base=url, model=model, use_litellm=True)` | 适用于特殊端点的可选 LiteLLM 后端 |
 | `gui` | `python -m pip install -e ".[gui]"` | `flashgaze-webui` | 浏览器 GUI |
@@ -1166,7 +1314,7 @@ flashgaze score ./photos --no-vlm --enable-plugins --plugin-dir ./trusted-plugin
 
 **允许扫描的目录**由 `FLASHGAZE_MCP_ALLOWED_ROOTS` 指定，多个目录用逗号分隔。未配置或列表为空时默认仅限 MCP 服务器工作目录。如果照片放在其他位置，请将所在目录加入服务器配置并重启服务。
 
-- `score_images`、`export_selected_images` 和对应预检在扫描前解析 `directory` 的真实路径。源目录越界或路径解析失败时返回码 1，`details.kind="invalid_arguments"`。允许根内的目录不存在或没有支持的图片时返回码 3。导出目标须位于源目录内，移动文件或复用分数时同样适用。
+- `score_images`、`review_selection`、`export_selected_images` 和对应预检在扫描前解析 `directory` 的真实路径。源目录越界或路径解析失败时返回码 1，`details.kind="invalid_arguments"`。允许根内的目录不存在或没有支持的图片时返回码 3。导出目标须位于源目录内，移动文件或复用分数时同样适用。
 - `score_uploaded_images` 将越界路径列入 `details.skipped`，`score_single_image` 以返回码 1 拒绝。两者都不会读取越界图片的内容。
 - `cleanup_workspace_images` 可独立指定工作空间。通过 MCP 恢复时，清单须位于允许根内。
 
@@ -1176,7 +1324,9 @@ MCP 服务可通过上方 `env` 中的 `FLASHGAZE_CONFIG_FILE` 加载 JSON 配�
 
 | 工具 | 功能 |
 |---|---|
-| `score_images` | 递归为目录中的受支持图片评分，遵循常规扫描排除规则 |
+| `score_images` | 递归评分。可用 `smart_select=True` 或 `fill_top=True`，按需加 `review_id="trip"` 保存名单。 |
+| `review_selection` | 按目录和 ID 查看名单，带当前版本号可保留、排除、换片、撤销、恢复初选、确认学习或复制精选。 |
+| `manage_preferences` | 通过 `action` 查看、暂停、恢复或清空本机偏好。 |
 | `score_single_image` | 评分单张图片，返回详细指标 |
 | `score_uploaded_images` | 对指定路径列表的图片评分（不依赖目录结构） |
 | `check_invocation` | 预检工具名与参数，不执行目标操作 |
@@ -1246,10 +1396,11 @@ flashgaze-webui --dir ./photos --port 8080
 flashgaze-webui --host 0.0.0.0 --port 8080 --allow-root ./photos
 ```
 
-- 选择服务端的照片目录，设置入选张数或正数阈值。界面将空白或零阈值视为未设置。CLI 显式指定阈值 0 时，所有有效图片在去重前都会入选。
+- 选择服务端的照片目录，设置入选张数或正数阈值。界面将空白或零阈值视为未设置。普通 CLI 模式显式指定阈值 0 时，所有有效图片在去重前都会入选。
+- 选择「智能选片」或「仅去重补足」。评分后点击「开始复选」，在「当前照片」和「对比照片」两栏对比同组照片。输入已有复选 ID 并点击「打开 / 刷新」即可继续。复选导出只复制。
 - 勾选「禁用 VLM」后无需密钥，纯本地评分仍可调整并发数。表单优先于环境变量和服务进程的 `FLASHGAZE_CONFIG_FILE`。未勾选的复选框显式传入 `false`，留空的文本框可沿用配置值。
 - 用滑块分配已启用维度的权重。单独设为 0 的维度不参与加权。所有有效滑块都为 0 时，沿用配置文件或默认权重。
-- 按入选状态、最低分数或关键字筛选表格与缩略图画廊。筛选仅影响显示。界面表格有 18 列，分数经四舍五入，状态用勾号表示，省略 `path`。CSV 和 XLSX 共用 19 列清单格式。
+- 按入选状态、最低分数或关键字筛选表格与缩略图画廊。筛选仅影响显示。界面表格有 18 列，分数经四舍五入，状态用勾号表示，省略 `path`。普通 CSV 和 XLSX 共用 19 列清单格式，智能选片、去重补足和复选报告附加入选详情。
 - 可将入选照片复制或移动到源目录内，或下载 JSON、CSV、XLSX 报告。下载 XLSX 需要 `xlsx` 扩展。
 
 界面和 CLI 共用评分流程。复现结果时可核对生效的参数与逐图分数，计时、模型响应和显示格式可能存在差异。

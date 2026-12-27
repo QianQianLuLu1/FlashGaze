@@ -71,6 +71,31 @@ def test_cv_interrupt_resume(
     print(f"interrupted 1/3 -> completed 3/3, score calls={calls}, report=equal")
 
 
+@pytest.mark.parametrize("legacy", ["original", "smart", "fill"])
+def test_can_resume_task_created_before_curation_options(
+    photos: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, legacy: str
+) -> None:
+    from dataclasses import fields
+
+    from flashgaze.core import score_task
+
+    added = {"classify", "group_people", "detect_defects", "personalize", "preset", "balance"}
+    flags = []
+    if legacy == "original":
+        added.update(("smart_select", "fill_top"))
+    elif legacy == "fill":
+        flags = ["--fill-top"]
+    with monkeypatch.context() as old:
+        old.setattr(
+            score_task, "fields", lambda cfg: [f for f in fields(cfg) if f.name not in added]
+        )
+        status = _json(photos, capsys, *_PAUSE, *flags)
+    assert status["state"] == "paused"
+    assert main([str(photos), *_RUN, *flags, "--detect-defects"]) == ExitCode.PARAM_ERROR
+    assert _json(photos, capsys, "--task-status", "set1") == status
+    assert _json(photos, capsys, *_RUN, *flags)["state"] == "completed"
+
+
 def test_read_only_no_config_or_scan(
     photos: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:

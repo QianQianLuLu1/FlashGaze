@@ -10,14 +10,15 @@ FlashGaze（瞬选灵眸）用于本地图片评分、筛选和整理。可通�
 ## 2. 关键架构决策
 
 - 三个入口共用 [评分流程](flashgaze/core/pipeline.py)。普通目录评分的计时包括构造评分器与评分，扫描、EXIF 写回和导出另行处理。
-- 清晰度和曝光度构成默认 CV 分。构图、噪点和色彩可参与加权。VLM 补偿和人像加分参与合成，批量评分可在排序前叠加插件分。按分数降序、同分按路径升序排列，阈值优先于前 N 张，去重可取消重复图的入选标记。
+- 清晰度和曝光度构成默认 CV 分。构图、噪点和色彩可参与加权。VLM 补偿和人像加分参与合成，批量评分可在排序前叠加插件分。按分数降序、同分按路径升序排列，普通模式阈值优先于前 N 张，去重可取消重复图的入选标记。
+- [智能选片与去重补足](flashgaze/core/smart_selection.py)均先去重并过滤低分图，再按名额入选。[复选](flashgaze/core/review.py)跨入口共享 ID 和版本，手动操作优先，复选导出只复制。
 - CLI 通过 `--contract` 查看调用契约、`--check` 预检环境或参数。MCP 提供 `flashgaze://contract`、`tools/list` 和 `check_invocation`。预检不执行目标操作。
 - `score --task ID` 逐图保存进度。未确认的 VLM 请求可能已计费，续跑时单独处理。任务和普通评分的差异见[架构说明](docs/agent-context/architecture.md)。
 
 ## 3. 已知陷阱
 
 - **配置覆盖**　显式参数优先于环境变量、配置文件与默认值。对允许零值或布尔值的字段，区分省略、`0` 和 `false`。CLI 显式指定 `export_dir` 时还需启用导出。
-- **清理与恢复**　清理默认预览。实际清理默认移入同卷回收站，保留 `summary.delete_manifest` 指向的清单。直接删除无法恢复。CLI 的 `restore` 默认实际执行，可加 `--dry-run` 预览。MCP 恢复默认预览，且清单须在允许根内。
+- **清理与恢复**　清理默认预览。清理前汇总各复选名单的手动保留和换入项，锁定名单直到操作结束，强制参数也不能删除这些原图。实际清理默认移入同卷回收站，保留 `summary.delete_manifest` 指向的清单。直接删除无法恢复。CLI 的 `restore` 默认实际执行，可加 `--dry-run` 预览。MCP 恢复默认预览，且清单须在允许根内。
 - **删除确认**　默认至少 6 条评分记录且待删数超过可评分图片的 95% 时，常规实删被拦截。CLI 的 `cleanup --force` 需提供预览指纹，`--no-recycle` 还需 `--force`。MCP 的 `recycle=False` 本身不要求 `force`，强制实删仍校验指纹。
 - **兼容性**　运行时代码需能在 Python 3.10 上解析。NumPy 与类型检查器的兼容范围见 [PEP 695 说明](docs/PEP695_COMPAT.md)。可选依赖的导入时机影响子进程启动及标准输入输出，见[常见问题](docs/agent-context/pitfalls.md)。
 
@@ -27,6 +28,7 @@ FlashGaze（瞬选灵眸）用于本地图片评分、筛选和整理。可通�
 |---|---|
 | 不同入口评分或配置不一致 | [入口参数](tests/test_entry_contract.py)、[调用契约](tests/test_invocation_contract.py)、[评分流程](tests/test_pipeline.py) |
 | 入选、清理或恢复结果异常 | [入选规则](tests/test_selection_contract.py)、[工作空间与清单](tests/test_cleanup.py) |
+| 连拍分组、人像判断或复选冲突 | [智能选片](tests/test_smart_selection.py)、[人像提示](tests/test_smart_portraits.py)、[跨入口复选](tests/test_review.py) |
 | MCP 无响应或进程启动慢 | [真实 stdio 调用](tests/test_mcp_stdio.py)、[工作进程导入](tests/test_worker_import_budget.py) |
 | 报告格式或跨平台差异 | [快照比较](tests/test_golden_compare.py)、[端到端快照](tests/test_governance_baseline.py) |
 | 文档、依赖或 CI 规则变化 | [文档一致性](tests/test_docs_consistency.py)、[覆盖率与工作流](tests/test_coverage_gate_contract.py) |

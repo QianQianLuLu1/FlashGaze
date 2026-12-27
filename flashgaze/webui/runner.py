@@ -6,18 +6,21 @@
 from __future__ import annotations
 
 import tempfile
+import uuid
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
 
 from flashgaze.core.exporter import Exporter
 from flashgaze.core.pipeline import prepare, score_prepared
+from flashgaze.core.review import Review, ReviewError, create_review, run_review
 from flashgaze.core.vlm_client import sampling_params_for_config
 from flashgaze.models.options import ScoringOptions
 from flashgaze.models.schemas import Config, ExitCode, ImageScore
+from flashgaze.utils.atomic_write import atomic_write_text
 from flashgaze.utils.config import build_config
 from flashgaze.utils.logging import get_logger
-from flashgaze.utils.paths import is_within_any, resolve_within
+from flashgaze.utils.paths import is_within_any, protected_output, resolve_within
 
 logger = get_logger()
 
@@ -45,6 +48,7 @@ class ScoringResult:
         self.scored = scored
         self.elapsed_ms = elapsed_ms
         self.config = config
+        self.review: Review | None = None
         # 阶段1看门狗统计（HybridScorer.phase1_stats）；无池路径时全零，
         # summary 中不出现 phase1_timeout 小节（与既有报告结构一致）。
         self.phase1_stats: dict[str, int] = {"timed_out": 0, "pool_exhausted": 0, "rebuilds": 0}
@@ -52,7 +56,7 @@ class ScoringResult:
     @property
     def summary(self) -> dict[str, Any]:
         # build_report 的 summary 小节恒为 dict（内部构造），cast 收敛索引访问的 Any
-        return cast(
+        summary = cast(
             "dict[str, Any]",
             Exporter.build_report(
                 self.scored,
@@ -61,11 +65,58 @@ class ScoringResult:
                 vlm_sampling=sampling_params_for_config(self.config),
             )["summary"],
         )
+        if self.review is not None:
+            summary["review"] = self.review.metadata
+            if self.review.preferences is not None:
+                summary["preferences"] = self.review.preferences
+        return summary
 
     def to_rows(self) -> list[list[Any]]:
         """转成表格行（展示格式，与 app.TABLE_HEADERS 列数对齐）。
         逐行委托 ImageScore.to_display_row()，避免与 gallery 重复构造（C-09）。"""
         return [s.to_display_row() for s in self.scored]
+
+
+def _review_result(directory: str, review: Review) -> ScoringResult:
+    # 重新打开复选时不解析环境配置，也不复用 API 密钥、插件或旧导出参数。
+    config = Config(directory=str(Path(directory).resolve()), no_vlm=True)
+    result = ScoringResult(list(review.scores), 0, config)
+    result.review = review
+    return result
+
+
+def start_review(result: ScoringResult, review_id: str = "") -> ScoringResult:
+    if result.review is not None:
+        raise ReviewError("当前已在复选，修改将自动保存")
+    directory = result.config.directory
+    name = review_id.strip() or f"pick_{uuid.uuid4().hex[:10]}"
+    review = create_review(directory, name, result.scored, result.config)
+    return _review_result(directory, review)
+
+
+def open_review(
+    directory: str, review_id: str, *, allowed_roots: list[str] | None = None
+) -> ScoringResult:
+    if not directory.strip() or (allowed_roots and not is_within_any(directory, allowed_roots)):
+        raise ReviewError("请填写允许访问的照片目录")
+    return _review_result(directory, run_review(directory, review_id.strip()))
+
+
+def edit_review(
+    result: ScoringResult, action: str, photo_id: int | None = None, replace_with: int | None = None
+) -> ScoringResult:
+    if result.review is None:
+        raise ReviewError("请先开始复选或打开名单")
+    directory = result.config.directory
+    updated = run_review(
+        directory,
+        result.review.review_id,
+        action,
+        photo_id=photo_id,
+        replace_with=replace_with,
+        revision=result.review.revision,
+    )
+    return _review_result(directory, updated)
 
 
 def run_scoring(
@@ -144,6 +195,12 @@ def run_scoring(
     # 透传阶段1看门狗统计（score_prepared 返回的已是副本，持有安全）
     result.phase1_stats = phase1_stats
     msg = f"完成: 共 {len(scored)} 张，入选 {result.summary.get('selected', 0)} 张，耗时 {elapsed_ms} ms"
+    if config.selection_mode:
+        selection = result.summary["selection"]
+        if selection["shortfall"]:
+            msg += f"。{selection['shortfall_reason']}，少选 {selection['shortfall']} 张"
+        if selection["warnings"]:
+            msg += "。" + "。".join(selection["warnings"])
     return ExitCode.SUCCESS, msg, result
 
 
@@ -164,12 +221,35 @@ def export_to_dir(
     """
     if not result or not result.scored:
         return 0, "无可导出的结果"
+    if result.config.preset and move:
+        return 0, "用途预设只支持复制完整原图"
+    if result.review is not None:
+        if move:
+            return 0, "复选名单只支持复制，原图保持不变"
+        try:
+            copied = run_review(
+                result.config.directory,
+                result.review.review_id,
+                "export",
+                revision=result.review.revision,
+                dest_dir=dest_dir,
+            )
+        except (OSError, ValueError, RuntimeError) as exc:
+            return 0, f"导出失败：{exc}"
+        assert copied.export is not None
+        count = copied.export.exported
+        msg = f"复制 {count} 张到 {copied.destination}"
+        if copied.export.failures:
+            msg += f"，{len(copied.export.failures)} 张导出失败"
+        return count, msg
     # 导出越界硬拒绝：目标目录必须落在本次评分目录（workspace）内，
     # 杜绝 move=True 把高分图甩到 workspace 外的任意绝对路径（与 MCP 同强度）。
     # N-1 契约对齐：相对 dest_dir 以评分目录为基准解析（与 CLI _safe_output_path
     # 同源），Gradio 进程 CWD ≠ 评分目录时默认 ./精选 也能正确落盘。
     ws = Path(result.config.directory).resolve()
     dest = resolve_within(dest_dir, ws)
+    if protected_output(dest, directory=True):
+        return 0, "导出目录不能位于复选或任务记录中"
     if not is_within_any(dest, [ws]):
         return (
             0,
@@ -223,12 +303,19 @@ def export_manifest(
     # 的「已拒绝」同族）。
     ws = Path(result.config.directory).resolve()
     dest = resolve_within(path, ws)
+    if protected_output(dest):
+        return False, "清单路径与图片、任务或复选记录冲突，请另选位置"
     if not is_within_any(dest, [ws, Path(tempfile.gettempdir())]):
         return (
             False,
             f"清单路径 {path} 位于评分目录 {result.config.directory} 或系统临时目录之外（路径穿越风险，已拒绝）",
         )
     try:
+        if result.review is not None:
+            current = run_review(ws, result.review.review_id, revision=result.review.revision)
+            if fmt == "json":
+                atomic_write_text(dest, Exporter.dump_report_text(current.report()))
+                return True, f"已写入 {dest}"
         Exporter(result.config).write_manifest(result.scored, fmt, str(dest))
         return True, f"已写入 {dest}"
     except (OSError, ValueError) as e:
@@ -237,6 +324,8 @@ def export_manifest(
 
 def build_json_text(result: ScoringResult) -> str:
     """构造 JSON 文本（与 CLI stdout 输出一致），供前端下载预览。"""
+    if result.review is not None:
+        return Exporter.dump_report_text(result.review.report())
     report = Exporter.build_report(
         result.scored,
         result.elapsed_ms,

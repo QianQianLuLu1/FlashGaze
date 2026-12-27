@@ -1420,13 +1420,25 @@ class TestAllMcpToolsExposeMcpKnobs:
         import inspect
 
         MCP_KNOBS = knobs_for(ENTRY_MCP)
-        # 单图模式没有入选、并发和去重参数。导出和清理支持完整的评分参数。
+        curation = {
+            "balance",
+            "classify",
+            "detect_defects",
+            "group_people",
+            "personalize",
+            "preset",
+        }
+        # 高级推荐只用于批量选片和导出，不用于清理。
         EXPECTED_PER_TOOL = {
             "score_images": MCP_KNOBS,
-            "score_single_image": MCP_KNOBS - {"top", "threshold", "workers", "dedup"},
+            "score_single_image": MCP_KNOBS
+            - {"top", "threshold", "workers", "dedup", "fill_top", "smart_select"}
+            - curation,
             "score_uploaded_images": MCP_KNOBS,
             "export_selected_images": MCP_KNOBS,
-            "cleanup_workspace_images": MCP_KNOBS,
+            "cleanup_workspace_images": MCP_KNOBS - curation,
+            "manage_preferences": frozenset(),
+            "review_selection": frozenset(),
             "restore_workspace_images": frozenset(),
             "check_invocation": frozenset(),
         }

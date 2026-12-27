@@ -202,3 +202,29 @@ async def _roundtrip(workspace: Path) -> None:
         repeated = await call("restore_workspace_images", manifest=manifest, dry_run=False)
         assert repeated["status"] == "partial" and repeated["code"] == ExitCode.EXPORT_ERROR
         assert {row["kind"] for row in repeated["details"]["failed"]} == {"target_exists"}
+
+
+def test_mcp_stdio_smart_review(tmp_path: Path, fixtures_dir: Path) -> None:
+    for name in ("duplicate_a.jpg", "duplicate_b.jpg", "gray.jpg"):
+        shutil.copy2(fixtures_dir / name, tmp_path / name)
+    asyncio.run(asyncio.wait_for(_review_session(tmp_path), timeout=_SESSION_TIMEOUT))
+
+
+async def _review_session(workspace: Path) -> None:
+    async with _tool_session(workspace) as call:
+        args = {"directory": str(workspace), "review_id": "travel"}
+        created = await call("score_images", workers=1, smart_select=True, top=2, **args)
+        assert created["summary"]["review"]["revision"] == 1
+        assert [r["photo_id"] for r in created["images"] if r["selected"]] == [1, 3]
+        swap = {**args, "action": "swap", "photo_id": 1, "replace_with": 2, "revision": 1}
+        checked = await call("check_invocation", tool="review_selection", arguments=swap)
+        assert checked["code"] == 0
+        changed = await call("review_selection", **swap)
+        assert changed["summary"]["review"]["revision"] == 2
+        assert (await call("review_selection", **swap))["code"] == ExitCode.PARAM_ERROR
+        written = await call("review_selection", **args, action="export", revision=2)
+        assert written["summary"]["export"]["exported"] == 2
+        assert {p.name for p in (workspace / DEFAULT_EXPORT_DIR).iterdir()} == {
+            "duplicate_b.jpg",
+            "gray.jpg",
+        }

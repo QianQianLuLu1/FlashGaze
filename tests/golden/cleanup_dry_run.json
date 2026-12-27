@@ -551,6 +551,7 @@
     }
   ],
   "pending_delete": [],
+  "protected": [],
   "summary": {
     "audit_failed": false,
     "blocked": 0,
@@ -560,7 +561,9 @@
     "force_required": false,
     "mode": "dry_run",
     "pending": 0,
+    "protected": 0,
     "recycle": true,
+    "review_error": "",
     "scored_source": "engine",
     "selected": 26,
     "to_delete": 0,

@@ -31,6 +31,7 @@ from flashgaze.core.factory import make_scorer
 from flashgaze.core.pipeline import PreparedBatch, prepare, score_prepared, summary_extras
 from flashgaze.core.preflight import advice, check_environment, failure
 from flashgaze.core.response import response
+from flashgaze.core.review import check_new_review, create_review, review_response
 from flashgaze.defaults import (
     DEFAULT_EXPORT_DIR,
     DELETE_MANIFEST_PREFIX,
@@ -42,7 +43,7 @@ from flashgaze.models.options import ENTRY_MCP, ScoringOptions, knobs_for
 from flashgaze.models.schemas import Config, ExitCode, ImageScore
 from flashgaze.utils.config import build_config
 from flashgaze.utils.logging import get_logger
-from flashgaze.utils.paths import is_within, is_within_any, resolve_within
+from flashgaze.utils.paths import is_within, is_within_any, protected_output, resolve_within
 
 mcp = FastMCP("flashgaze")
 
@@ -308,6 +309,8 @@ def _export_destination(directory: str, dest_dir: str) -> Path:
         raise ValueError("dest_dir 不能为空")
     ws = Path(directory).resolve()
     dest = resolve_within(dest_dir, ws)
+    if protected_output(dest, directory=True):
+        raise ValueError("dest_dir 不能位于复选或任务记录中")
     if not is_within(dest, ws):
         raise ValueError(f"dest_dir {dest} 位于工作目录 {ws} 之外（路径穿越风险，已拒绝）")
     return dest
@@ -338,15 +341,30 @@ def _build_report(
     )
 
 
-def _score_batch(batch: PreparedBatch, details: dict[str, Any] | None = None) -> str:
+def _score_batch(
+    batch: PreparedBatch, details: dict[str, Any] | None = None, *, review_id: str | None = None
+) -> str:
     """目录与上传评分共用评分、空结果检查和采样参数回显。"""
+    if review_id is not None:
+        try:
+            check_new_review(batch.workspace, review_id)
+        except (OSError, RuntimeError, ValueError) as exc:
+            return _error(int(ExitCode.PARAM_ERROR), str(exc))
     result = _score_call(lambda: score_prepared(batch))
     if isinstance(result, str):
         return result
     scored, elapsed_ms, stats = result
     if not scored:
         return _error(int(ExitCode.NO_IMAGES), "评分结果为空")
-    return _build_report(scored, elapsed_ms, summary_extras(batch.config), details, stats)
+    extras = summary_extras(batch.config) or {}
+    if review_id is not None:
+        try:
+            review = create_review(batch.workspace, review_id, scored, batch.config)
+        except (OSError, RuntimeError, ValueError) as exc:
+            return _error(int(ExitCode.EXPORT_ERROR), str(exc))
+        scored = list(review.scores)
+        extras["review"] = review.metadata
+    return _build_report(scored, elapsed_ms, extras, details, stats)
 
 
 # ── MCP 工具：目录评分模式 ────────────────────────────
@@ -368,18 +386,36 @@ def score_images(
     vlm_provider: str | None = None,
     scene: str | None = None,
     no_downscale: bool = False,
+    smart_select: bool | None = None,
+    fill_top: bool | None = None,
+    review_id: str | None = None,
+    balance: str | None = None,
+    classify: bool | None = None,
+    detect_defects: bool | None = None,
+    group_people: bool | None = None,
+    personalize: bool | None = None,
+    preset: str | None = None,
 ) -> str:
     """对目录下的图片进行批量评分（递归子目录），返回 JSON 格式的评分报告。
 
     Args:
+        review_id: 可选，使用新的 ID 将复选名单保存在照片目录下，供 review_selection 调用
         directory: 图片所在目录，须位于 FLASHGAZE_MCP_ALLOWED_ROOTS 允许根内，默认根为服务器工作目录
         top: 选取前 N 张高分图（默认 30）
-        threshold: 分数阈值，设置后忽略 top（如 75.0 表示 >=75 分入选）
-        no_vlm: 是否禁用 VLM 仅用 CV 评分（默认 False，有 API Key 时启用 VLM）
+        threshold: 普通模式设置后忽略 top。smart_select 和 fill_top 将其用作最低分，top 仍为上限
+        no_vlm: 禁用 VLM。智能选片和去重补足默认本地运行，普通模式沿用已有配置
         enable_composition: 是否启用构图评分（实验性，默认 False）
         enable_noise: 是否启用 BRISQUE 噪点评分（需 cv-enhanced 扩展，默认 False）
         enable_color: 是否启用色彩丰富度评分（默认 False）
         enable_portrait: 是否启用人像专项评分（需 face_recognition，默认 False）
+        smart_select: 本地连拍择优、可选人像提示及去重后补足，threshold 为下限
+        fill_top: 启用轻量去重，按排名补满 top，threshold 为下限
+        balance: 质量接近时均衡日期、场景、人物，逗号分隔 date,scene,people
+        classify: 可选本地 CLIP 内容标签，显式 no_vlm=False 时复用在线评分请求
+        detect_defects: 提示疑似倾斜、截断、杂乱、曝光细节损失，不扣分
+        group_people: 当前相册内匿名人物分组，仅在内存中处理特征
+        personalize: 应用已确认的本机审美偏好，不自动学习
+        preset: grid9 / avatar / phone-wallpaper / desktop-wallpaper，只复制完整原图
         dedup: 是否启用 PHash 图片去重（需 imagededup，默认 False）
         dedup_threshold: PHash 汉明距离阈值（默认 8，越小越严格）
         workers: CV 进程和 VLM 线程的并发数（默认 4）
@@ -415,7 +451,7 @@ def score_images(
     if err := _validate_vlm(config):
         return err
 
-    return _score_batch(batch)
+    return _score_batch(batch, review_id=review_id)
 
 
 @mcp.tool()
@@ -498,18 +534,34 @@ def export_selected_images(
     no_downscale: bool = False,
     scored: list[ImageScore] | None = None,
     trust_scored: bool = False,
+    smart_select: bool | None = None,
+    fill_top: bool | None = None,
+    balance: str | None = None,
+    classify: bool | None = None,
+    detect_defects: bool | None = None,
+    group_people: bool | None = None,
+    personalize: bool | None = None,
+    preset: str | None = None,
 ) -> str:
     """评分后自动将高分图复制或移动到目标目录（同名文件自动追加序号后缀）。
 
     Args:
         directory: 源图片目录，须位于 FLASHGAZE_MCP_ALLOWED_ROOTS 允许根内，默认根为服务器工作目录
         top: 选取前 N 张（默认 30）
-        threshold: 分数阈值（替代 top）
-        no_vlm: 是否禁用 VLM（默认 False）
+        threshold: 普通模式设置后忽略 top。smart_select 和 fill_top 将其用作最低分，top 仍为上限
+        no_vlm: 禁用 VLM。智能选片和去重补足默认本地运行，普通模式沿用已有配置
         enable_composition: 是否启用构图评分（实验性，默认 False）
         enable_noise: 是否启用 BRISQUE 噪点评分（需 cv-enhanced 扩展，默认 False）
         enable_color: 是否启用色彩丰富度评分（默认 False）
         enable_portrait: 是否启用人像专项评分（需 face_recognition，默认 False）
+        smart_select: 本地连拍择优、可选人像提示及去重后补足，threshold 为下限
+        fill_top: 启用轻量去重，按排名补满 top，threshold 为下限
+        balance: 质量接近时均衡日期、场景、人物，逗号分隔 date,scene,people
+        classify: 可选本地 CLIP 内容标签，显式 no_vlm=False 时复用在线评分请求
+        detect_defects: 提示疑似倾斜、截断、杂乱、曝光细节损失，不扣分
+        group_people: 当前相册内匿名人物分组，仅在内存中处理特征
+        personalize: 应用已确认的本机审美偏好，不自动学习
+        preset: grid9 / avatar / phone-wallpaper / desktop-wallpaper，只复制完整原图
         dedup: 是否启用 PHash 图片去重（需 imagededup，默认 False）
         dedup_threshold: PHash 汉明距离阈值（默认 8，越小越严格）
         dest_dir: 目标目录路径（默认 ./精选；相对路径以 directory 为基准解析，与 CLI --export-dir 一致）
@@ -542,6 +594,8 @@ def export_selected_images(
     base_config = _tool_config(directory, locals())
     if isinstance(base_config, str):
         return base_config
+    if move and base_config.preset:
+        return _error(int(ExitCode.PARAM_ERROR), "用途预设只支持复制完整原图")
     batch = _prepare_export(directory, base_config, dest, move)
     config = batch.config
     images = batch.images
@@ -638,6 +692,14 @@ def score_uploaded_images(
     vlm_provider: str | None = None,
     scene: str | None = None,
     no_downscale: bool = False,
+    smart_select: bool | None = None,
+    fill_top: bool | None = None,
+    balance: str | None = None,
+    classify: bool | None = None,
+    detect_defects: bool | None = None,
+    group_people: bool | None = None,
+    personalize: bool | None = None,
+    preset: str | None = None,
 ) -> str:
     """对上传的图片路径列表进行评分，返回 JSON 评分报告。
 
@@ -649,12 +711,20 @@ def score_uploaded_images(
     Args:
         image_paths: 图片文件路径列表（绝对路径，必须位于允许扫描根内）
         top: 选取前 N 张高分图（默认 30）
-        threshold: 分数阈值，设置后忽略 top
-        no_vlm: 是否禁用 VLM 仅用 CV 评分（默认 False）
+        threshold: 普通模式设置后忽略 top。smart_select 和 fill_top 将其用作最低分，top 仍为上限
+        no_vlm: 禁用 VLM。智能选片和去重补足默认本地运行，普通模式沿用已有配置
         enable_composition: 是否启用构图评分（实验性，默认 False）
         enable_noise: 是否启用 BRISQUE 噪点评分（需 cv-enhanced 扩展，默认 False）
         enable_color: 是否启用色彩丰富度评分（默认 False）
         enable_portrait: 是否启用人像专项评分（需 face_recognition，默认 False）
+        smart_select: 本地连拍择优、可选人像提示及去重后补足，threshold 为下限
+        fill_top: 启用轻量去重，按排名补满 top，threshold 为下限
+        balance: 质量接近时均衡日期、场景、人物，逗号分隔 date,scene,people
+        classify: 可选本地 CLIP 内容标签，显式 no_vlm=False 时复用在线评分请求
+        detect_defects: 提示疑似倾斜、截断、杂乱、曝光细节损失，不扣分
+        group_people: 当前相册内匿名人物分组，仅在内存中处理特征
+        personalize: 应用已确认的本机审美偏好，不自动学习
+        preset: grid9 / avatar / phone-wallpaper / desktop-wallpaper，只复制完整原图
         dedup: 是否启用 PHash 图片去重（需 imagededup，默认 False）
         dedup_threshold: PHash 汉明距离阈值（默认 8，越小越严格）
         workers: CV 进程和 VLM 线程的并发数（默认 4）
@@ -722,6 +792,8 @@ def cleanup_workspace_images(
     force: bool = False,
     confirm_fingerprint: str | None = None,
     recycle: bool = True,
+    smart_select: bool | None = None,
+    fill_top: bool | None = None,
 ) -> str:
     """预览或移除工作空间内未入选的可评分图片。
 
@@ -733,12 +805,14 @@ def cleanup_workspace_images(
     Args:
         workspace: 待清理的工作空间目录。
         top: 按分数取前 N 张入选，默认 30。
-        threshold: 设定最低入选分数，优先于 top。
-        no_vlm: 是否禁用 VLM 仅用 CV 评分（默认 False）
+        threshold: 普通模式设置后忽略 top。smart_select 和 fill_top 将其用作最低分，top 仍为上限
+        no_vlm: 禁用 VLM。智能选片和去重补足默认本地运行，普通模式沿用已有配置
         enable_composition: 是否启用构图评分（实验性，默认 False）
         enable_noise: 是否启用 BRISQUE 噪点评分（需 cv-enhanced 扩展，默认 False）
         enable_color: 是否启用色彩丰富度评分（默认 False）
         enable_portrait: 是否启用人像专项评分（需 face_recognition，默认 False）
+        smart_select: 本地连拍择优、可选人像提示及去重后补足，threshold 为下限
+        fill_top: 启用轻量去重，按排名补满 top，threshold 为下限
         dedup: 是否启用 PHash 图片去重（需 imagededup，默认 False）
         dedup_threshold: PHash 汉明距离阈值（默认 8，越小越严格）
         dry_run: 试运行模式，只报告将要删除哪些文件，不实际删除（默认 True）
@@ -797,6 +871,8 @@ def cleanup_workspace_images(
     config = _tool_config(str(ws), locals())
     if isinstance(config, str):
         return config
+    if config.curation:
+        return _error(int(ExitCode.PARAM_ERROR), "清理不能使用高级选片设置，请关闭相应配置")
 
     # A2/A3 治理：扫描编排委托 core.pipeline.prepare（C-01 排除语义单一真源；
     # 后续 _resolve_scored / classify_and_delete 的清理链保持原地）
@@ -844,7 +920,17 @@ def cleanup_workspace_images(
         "deleted_files": deleted_files,
         "blocked_files": blocked_files,
         "unevaluated_files": result["unevaluated"],
+        "protected_files": result.get("protected", []),
     }
+
+    if result["summary"].get("review_error"):
+        return _error(
+            int(ExitCode.PARAM_ERROR),
+            result["summary"]["review_error"],
+            summary=result["summary"],
+            details=details,
+            status="blocked",
+        )
 
     # M-11：删除护栏触发（待删比例超阈值且未显式 force）时一张未删，绝不能报
     # success——否则 Agent 会误判「已按要求清理」。返回非 0 码 + status="blocked"，
@@ -988,6 +1074,9 @@ def _check_scoring(tool: str, args: dict[str, Any]) -> dict[str, Any]:
             if not isinstance(source, Path):
                 return source
             directory = str(source)
+        if tool == "score_images" and args.get("review_id") is not None:
+            check_new_review(directory, args["review_id"])
+            deferred.append("review_creation")
         config = _config_from(directory, options)
         if tool == "export_selected_images":
             try:
@@ -996,6 +1085,8 @@ def _check_scoring(tool: str, args: dict[str, Any]) -> dict[str, Any]:
                 return failure(ExitCode.PARAM_ERROR, "dest_dir 须为工作空间内的非空路径")
             if dest.exists() and not dest.is_dir():
                 return failure(ExitCode.EXPORT_ERROR, "dest_dir 已存在且不是目录")
+            if config.preset and args["move"]:
+                return failure(ExitCode.PARAM_ERROR, "用途预设只支持复制完整原图")
             batch = _prepare_export(directory, config, dest, args["move"])
             config = batch.config
             images = batch.images
@@ -1003,6 +1094,8 @@ def _check_scoring(tool: str, args: dict[str, Any]) -> dict[str, Any]:
             images = prepare(directory, config).images
 
     if tool == "cleanup_workspace_images":
+        if config.curation:
+            return failure(ExitCode.PARAM_ERROR, "清理不能使用高级选片设置，请关闭相应配置")
         if not args["recycle"]:
             warnings.append("no_recycle")
         elif not is_within_any(Path(args["workspace"]), _allowed_scan_roots()):
@@ -1025,6 +1118,42 @@ def _check_scoring(tool: str, args: dict[str, Any]) -> dict[str, Any]:
         report["message"] = "实际 force 清理前请用 dry_run 核对清单并提供 confirm_fingerprint"
         report["details"].update(advice("confirm_required"))
     return report
+
+
+def _review_request(arguments: Mapping[str, Any], *, check: bool) -> dict[str, Any]:
+    source = _directory_source(arguments["directory"])
+    if not isinstance(source, Path):
+        return source
+    return review_response({**arguments, "directory": str(source)}, check=check)
+
+
+@mcp.tool()
+def review_selection(
+    directory: str,
+    review_id: str,
+    action: str = "show",
+    photo_id: int | None = None,
+    replace_with: int | None = None,
+    revision: int | None = None,
+    dest_dir: str | None = None,
+) -> str:
+    """查看或更新复选名单。show 返回稳定编号及 summary.review.revision。
+    其余操作必须传当前 revision。keep/exclude 按 photo_id 保留或排除，
+    swap 将已选 photo_id 换为 replace_with，reset 恢复自动推荐。undo 撤销最近一次修改。
+    learn 仅在用户确认时更新本机偏好统计，重复提交替换已有贡献。
+    export 只复制当前入选项到相册内的 dest_dir，默认精选，不移动或删除原图。
+    """
+    report = _review_request(locals(), check=False)
+    return Exporter.dump_report_text(report) if not report["code"] else _render_failure(report)
+
+
+@mcp.tool()
+def manage_preferences(action: str) -> str:
+    """查看 show、暂停 pause、恢复 resume 或清空 clear 本机偏好。仅在用户明确要求时修改。"""
+    from flashgaze.core.preferences import preference_response
+
+    report = preference_response(action)
+    return Exporter.dump_report_text(report) if not report["code"] else _render_failure(report)
 
 
 @mcp.tool()
@@ -1055,7 +1184,13 @@ def check_invocation(tool: str, arguments: dict[str, Any]) -> str:
             details=advice("invalid_arguments"),
         )
     try:
-        if tool == "restore_workspace_images":
+        if tool == "manage_preferences":
+            from flashgaze.core.preferences import preference_response
+
+            report = preference_response(args["action"], check=True)
+        elif tool == "review_selection":
+            report = _review_request(args, check=True)
+        elif tool == "restore_workspace_images":
             _restore_manifest_path(args["manifest"])
             report = check_environment(deferred=["restore_records"])
         else:

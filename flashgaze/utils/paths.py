@@ -10,6 +10,15 @@ from __future__ import annotations
 from collections.abc import Iterable
 from pathlib import Path
 
+from flashgaze.defaults import REVIEW_FOLDER, SCORE_TASK_DIR_NAME, SUPPORTED_EXTENSIONS
+
+
+def protected_output(dest: Path, *, directory: bool = False) -> bool:
+    """阻止输出到任务或复选存储，也不允许把图片当作报告路径。传入已解析的路径。"""
+    if any(part.casefold() in (REVIEW_FOLDER, SCORE_TASK_DIR_NAME) for part in dest.parts):
+        return True
+    return not directory and dest.suffix.lower() in SUPPORTED_EXTENSIONS
+
 
 def resolve_within(raw: str | Path, base: str | Path) -> Path:
     """解析输出/目标路径：相对路径以 base 为基准，绝对路径直接规范化。

@@ -50,9 +50,16 @@ def _capabilities() -> dict[str, bool]:
     # 组件可发现并不保证其动态库、模型加载或实际图片解码成功。
     checks = {name: util.find_spec(name) is not None for name in _REQUIRED}
     checks.update({key: util.find_spec(name) is not None for key, name in _EXTRAS.items()})
+    checks["classification"] = all(
+        util.find_spec(m) is not None for m in ("onnxruntime", "tokenizers")
+    )
+    checks["clip_model"] = False
     checks["cv-enhanced"] = False
     if all(checks[name] for name in _REQUIRED):
         from flashgaze.core import cv_engine as cv
+        from flashgaze.core.classification import model_files
+
+        checks["clip_model"] = all(f.is_file() for f in model_files())
 
         # _resolve_model_pair 在显式允许下载时会联网。这里只查看本地文件。
         checks["cv-enhanced"] = cv._BRISQUE_API is not None and bool(
@@ -102,6 +109,17 @@ def check_environment(
         "vlm_provider": config.vlm_provider,
         "scene": config.scene,
     }
+    if config.selection_mode:
+        details["effective"].update(smart_select=config.smart_select, fill_top=True)
+    if config.curation:
+        details["effective"].update(
+            balance=config.balance,
+            classify=config.classify,
+            group_people=config.group_people,
+            detect_defects=config.detect_defects,
+            personalize=config.personalize,
+            preset=config.preset,
+        )
     if check_vlm and not config.no_vlm:
         from flashgaze.core.vlm_client import _validate_api_base_static
 
@@ -129,8 +147,10 @@ def check_environment(
         pending.append("plugins")
     for extra, enabled in (
         ("cv-enhanced", config.enable_noise),
-        ("dedup", config.dedup),
-        ("portrait", config.enable_portrait),
+        ("dedup", config.dedup and not config.selection_mode),
+        ("portrait", config.enable_portrait or config.smart_select),
+        ("classification", config.classify and config.no_vlm),
+        ("clip_model", config.classify and config.no_vlm),
         ("heic", any(Path(p).suffix.lower() in {".heic", ".heif"} for p in images or ())),
     ):
         if enabled and not checks[extra]:

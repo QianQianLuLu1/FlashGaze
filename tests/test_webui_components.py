@@ -52,7 +52,7 @@ from tests.webui_helpers import PREFILL_ENV_VARS, make_result, make_score
 # （清单单一来源：tests/webui_helpers.py，与 e2e conftest 共享——B4 治理）
 _PREFILL_ENV_VARS = PREFILL_ENV_VARS
 
-# run_btn.click 的 22 个输入组件，顺序必须与 _on_score 形参一致
+# run_btn.click 的 24 个输入组件，顺序必须与 _on_score 形参一致
 _SCORE_INPUT_IDS = [
     "fg-directory",
     "fg-top",
@@ -76,6 +76,15 @@ _SCORE_INPUT_IDS = [
     "fg-api-key",
     "fg-api-base",
     "fg-model",
+    "fg-smart-select",
+    "fg-fill-top",
+    "fg-balance",
+    "fg-classify",
+    "fg-defects",
+    "fg-group-people",
+    "fg-personalize",
+    "fg-preset",
+    "fg-online",
 ]
 
 # 首位 result_state 是 gr.State（无 elem_id），其余为展示组件；
@@ -99,6 +108,14 @@ _EXPECTED_HANDLER_NAMES = {
     "_on_download_json",
     "_on_download_csv",
     "_on_download_xlsx",
+    "review_start",
+    "review_load",
+    "review_keep",
+    "review_exclude",
+    "review_swap",
+    "review_reset",
+    "review_undo",
+    "review_learn",
 }
 
 
@@ -169,7 +186,7 @@ def _choice_values(choices: Any) -> list[Any]:
 
 
 def _form_defaults() -> dict[str, Any]:
-    """与 UI 初始状态一致的表单值（_on_score 的 22 个输入）。"""
+    """与 UI 初始状态一致的表单值（_on_score 的 24 个输入）。"""
     return {
         "directory": "",
         "top": DEFAULT_TOP,
@@ -193,6 +210,15 @@ def _form_defaults() -> dict[str, Any]:
         "api_key": "",
         "api_base": DEFAULT_API_BASE,
         "model": DEFAULT_MODEL,
+        "smart_select": False,
+        "fill_top": False,
+        "balance": [],
+        "classify": False,
+        "detect_defects": False,
+        "group_people": False,
+        "personalize": False,
+        "preset": "",
+        "online": False,
     }
 
 
@@ -222,6 +248,15 @@ def _run_score(demo: gradio.Blocks, **overrides: Any) -> list[tuple[Any, ...]]:
         "api_key",
         "api_base",
         "model",
+        "smart_select",
+        "fill_top",
+        "balance",
+        "classify",
+        "detect_defects",
+        "group_people",
+        "personalize",
+        "preset",
+        "online",
     ]
     return list(_fn(demo, "_on_score").fn(*(vals[k] for k in order)))
 
@@ -332,13 +367,13 @@ def test_workers_env_valid_is_prefilled(monkeypatch: pytest.MonkeyPatch) -> None
 
 
 def test_all_handlers_registered(demo: gradio.Blocks) -> None:
-    """build_app 注册了全部 7 个事件处理器。"""
+    """build_app 注册了评分、复选和导出处理器。"""
     names = {getattr(f.fn, "__name__", None) for f in demo.fns.values()}
     assert _EXPECTED_HANDLER_NAMES <= names
 
 
 def test_run_btn_wiring(demo: gradio.Blocks) -> None:
-    """run_btn.click 绑定 _on_score：22 输入 / 8 输出且顺序严格一致。"""
+    """run_btn.click 绑定 _on_score：24 输入 / 8 输出且顺序严格一致。"""
     bf = _fn(demo, "_on_score")
     assert inspect.isgeneratorfunction(bf.fn), "_on_score 必须是生成器以流式更新进度"
     assert _elem_ids(bf.inputs) == _SCORE_INPUT_IDS
@@ -368,6 +403,8 @@ def test_filter_btn_wiring(demo: gradio.Blocks) -> None:
         "fg-filter-selected",
         "fg-filter-min-score",
         "fg-filter-keyword",
+        "fg-filter-category",
+        "fg-filter-person",
     ]
     assert _elem_ids(bf.outputs) == ["fg-table", "fg-gallery", "fg-filter-status"]
 
@@ -382,15 +419,16 @@ def test_export_wiring(demo: gradio.Blocks) -> None:
     ):
         bf = _fn(demo, name)
         assert _elem_ids(bf.outputs) == ["fg-export-status", "fg-download"], name
-    # 导出按钮独有：inputs 为 State + 导出目录 + 移动开关
+    # 核对当前目录及复选 ID，防止在切换名单后误导出上一批。
     assert _elem_ids(_fn(demo, "_on_export").inputs) == [
         None,
         "fg-export-dir",
         "fg-export-move",
+        "fg-directory",
+        "fg-review-id",
     ]
-    # 三个下载按钮只依赖评分结果 State
     for name in ("_on_download_json", "_on_download_csv", "_on_download_xlsx"):
-        assert _elem_ids(_fn(demo, name).inputs) == [None], name
+        assert _elem_ids(_fn(demo, name).inputs) == [None, "fg-directory", "fg-review-id"], name
 
 
 # ── C. 处理器逻辑（直接调用） ─────────────────────────────────
@@ -748,3 +786,127 @@ def test_on_download_csv_and_xlsx(demo: gradio.Blocks, fixtures_dir: Path) -> No
     assert xlsx_path is not None and Path(xlsx_path).suffix == ".xlsx"
     assert Path(xlsx_path).stat().st_size > 0
     assert xlsx_update.get("visible") is True
+
+
+def test_review_handlers_compare_swap_refresh_and_reset(
+    demo: gradio.Blocks, tmp_path: Path, fixtures_dir: Path
+) -> None:
+    from flashgaze.core.review import run_review
+    from flashgaze.webui.review_panel import _pair
+
+    source = str(tmp_path)
+    for filename in ("duplicate_a.jpg", "duplicate_b.jpg", "gray.jpg", "corrupted.jpg"):
+        shutil.copy2(fixtures_dir / filename, tmp_path / filename)
+    local_mode = _fn(demo, "_local_mode").fn
+    local, fill, dedup = local_mode(True, True)
+    assert local["value"] and local["interactive"]
+    assert not fill["value"] and not dedup["interactive"]
+    assert local_mode(False, False)[0]["interactive"]
+    assert local_mode(False, True)[1]["value"]
+    result, *_ = _run_score(demo, directory=source, workers=1, top=2, fill_top=True)[-1]
+    assert result and result.config.no_vlm
+    start = _fn(demo, "review_start").fn
+    assert "先完成" in start(None, source, "day", None, None)[9]
+    assert "目录" in start(result, source + "/other", "day", None, None)[9]
+    panel = start(result, source, "day", None, None)
+    current, _, summary, rows, gallery = panel[:5]
+    assert summary["review"] == {"review_id": "day", "revision": 1}
+    assert panel[8] == "day" and "已保存" in panel[9]
+    assert _visible_flag(panel[10]) and not _interactive_flag(panel[11])
+    assert rows[0][0].startswith("#1") and "#1" in gallery[0][1]
+    assert panel[12]["value"] == "1" and panel[13]["value"] == "2"
+    assert "同组" in panel[13]["choices"][0][0] and len(panel[12]["choices"]) == 3
+    assert panel[14].ndim == panel[15].ndim == 3 and "初选理由" in panel[16]
+    assert _interactive_flag(panel[18])
+    assert _pair(current, "3", "2")[1]["value"] == "2"
+    swap = _fn(demo, "review_swap").fn
+    assert "打开" in swap(current, source, "wrong", "1", "2")[9]
+    changed = swap(current, source, "day", "1", "2")
+    assert changed[12]["value"] == "2" and "手动保留" in changed[16]
+    assert "刷新" in swap(current, source, "day", "1", "2")[9]
+    opened = _fn(demo, "review_load").fn(None, source, "day", None, None)
+    assert opened[0].review.revision == 2 and opened[2]["selected"] == 2
+    removed = _fn(demo, "review_exclude").fn(opened[0], source, "day", "2", None)
+    assert removed[2]["selected"] == 1 and "手动排除" in removed[16]
+    added = _fn(demo, "review_keep").fn(removed[0], source, "day", "1", None)
+    assert added[2]["selected"] == 2
+    reset = _fn(demo, "review_reset").fn(added[0], source, "day", "2", "1")
+    assert reset[2]["review"]["revision"] == 5
+    assert all(not row.manual for row in run_review(source, "day").scores)
+    assert not _visible_flag(_fn(demo, "clear_review").fn()[1])
+    rows, items, _ = _fn(demo, "_on_filter").fn(reset[0], False, 0, "#2")
+    assert len(rows) == len(items) == 1 and "#2" in items[0][1]
+
+
+def test_review_export_checks_directory_name_and_preview_integrity(
+    demo: gradio.Blocks, tmp_path: Path, fixtures_dir: Path
+) -> None:
+    from flashgaze.webui.review_panel import _pair
+
+    source = str(tmp_path)
+    photo = tmp_path / "gray.jpg"
+    shutil.copy2(fixtures_dir / "gray.jpg", photo)
+    result, *_ = _run_score(demo, directory=source, workers=1, top=1, fill_top=True)[-1]
+    panel = _fn(demo, "review_start").fn(result, source, "", None, None)
+    current, name = panel[0], panel[8]
+    assert name and not panel[13]["choices"] and panel[15] is None
+    assert not _interactive_flag(panel[18])
+    assert "没有" in panel[17]
+    export = _fn(demo, "_on_export").fn
+    for directory, ident in [(source, "wrong"), (source + "/other", name)]:
+        assert "打开" in export(current, "out", False, directory, ident)[0]
+        for fmt in ("json", "csv", "xlsx"):
+            msg, download = _fn(demo, "_on_download_" + fmt).fn(current, directory, ident)
+            assert "打开" in msg and download is None
+    assert not (tmp_path / "out").exists()
+    assert "复制 1 张" in export(current, "out", False, source, name)[0]
+    photo.write_bytes(b"new content")
+    updated = _pair(current, "1")
+    assert updated[2] is None and "变化" in updated[4]
+    assert "变化" in export(current, "blocked", False, source, name)[0]
+    assert not (tmp_path / "blocked").exists()
+
+
+def test_review_controls_use_photo_roles_and_local_tools(comps: dict[str, Any]) -> None:
+    assert comps["fg-review-keep"].value == "保留当前照片"
+    assert comps["fg-review-exclude"].value == "排除当前照片"
+    assert comps["fg-review-swap"].value == "换成对比照片"
+    for name in ("fg-review-left", "fg-review-right", "fg-gallery"):
+        component = comps[name]
+        if hasattr(component, "buttons"):
+            assert component.buttons and "fullscreen" in component.buttons
+            assert "share" not in component.buttons
+        else:
+            assert not getattr(component, "show_share_button", False)
+    assert comps["fg-review-left"].format == comps["fg-review-right"].format == "png"
+
+
+def test_advanced_panel_preview_and_filters_never_change_files(
+    demo: gradio.Blocks, tmp_path: Path, fixtures_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / ".user"))
+    for name in ("sharp.jpg", "dark.jpg", "gray.jpg"):
+        shutil.copy2(fixtures_dir / name, tmp_path / name)
+    current, *_ = _run_score(
+        demo,
+        directory=str(tmp_path),
+        workers=1,
+        preset="grid9",
+        balance=["date", "scene"],
+        detect_defects=True,
+        group_people=True,
+        personalize=True,
+    )[-1]
+    assert current.config.no_vlm and current.config.classify
+    assert (
+        current.config.group_people and current.config.detect_defects and current.config.personalize
+    )
+    view = _fn(demo, "preset_preview").fn(current)
+    assert _visible_flag(view[0]) and len(view[1]["choices"]) == 3
+    assert view[2].ndim == view[3].ndim == 3
+    assert view[3].shape[0] == view[3].shape[1]
+    selected = _fn(demo, "_on_filter").fn(current, False, 0, "", "其他", "")
+    assert len(selected[0]) == 3
+    assert "复制" in _fn(demo, "_on_export").fn(current, "out", True)[0]
+    assert not (tmp_path / "out").exists()
+    assert not (tmp_path / ".user").exists()

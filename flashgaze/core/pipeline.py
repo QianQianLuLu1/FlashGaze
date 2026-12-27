@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from flashgaze.core.factory import make_scorer
-from flashgaze.core.hybrid_scorer import HybridScorer
+from flashgaze.core.hybrid_scorer import HybridScorer, complete_selection
 from flashgaze.core.selection import mark_selected
 from flashgaze.core.vlm_client import sampling_params_for_config
 from flashgaze.models.schemas import Config, ImageScore
@@ -124,6 +124,9 @@ class TaskScorer:
         single = replace(config, workers=1, dedup=False, enable_plugins=False)
         self._batch = PreparedBatch(Path(config.directory).resolve(), single)
         self._scorer = make_scorer(single)
+        self._frames: dict[str, object] = {}
+        if config.selection_mode:
+            self._scorer.deferred_frames = self._frames
 
     @property
     def uses_vlm(self) -> bool:
@@ -157,6 +160,12 @@ class TaskScorer:
         if self._config.enable_plugins:
             self._scorer._run_plugins(scored)
         scored.sort(key=lambda s: (-s.score, s.path))
+        if self._config.selection_mode:
+            try:
+                complete_selection(scored, self._config, self._frames)
+            finally:
+                self._frames.clear()
+            return
         mark_selected(scored, self._config)
         if self._config.dedup:
             self._scorer.deduplicator.mark_duplicates(scored, encodings=None)

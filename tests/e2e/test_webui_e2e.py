@@ -245,11 +245,12 @@ def test_filter_refreshes_table_and_gallery(scored_page: Page, e2e_photo_dir: Pa
     )
     assert _table_row_count(page) == SELECTED_IMAGES
 
-    # 关键字 "sharp" 只命中 sharp.jpg（画廊不过滤关键字，与实现一致）
-    page.get_by_label("关键字（文件名/VLM理由）").fill("sharp")
+    # 表格与画廊都应只保留 sharp.jpg。
+    page.locator("#fg-filter-keyword input, #fg-filter-keyword textarea").first.fill("sharp")
     page.locator("#fg-filter-btn").click()
-    _wait_status(page, FILTER_STATUS, "筛选后 1 条", timeout=30000)
+    _wait_status(page, FILTER_STATUS, "筛选后 1 条 / 画廊 1 张", timeout=30000)
     assert _table_row_count(page) == 1
+    expect(page.locator("#fg-gallery .thumbnail-item")).to_have_count(1)
 
 
 # ── E9 导出交互 ──────────────────────────────────────────────
@@ -298,3 +299,128 @@ def test_download_json_delivers_file(scored_page: Page, tmp_path: Path) -> None:
     """下载 JSON：状态提示已写入、下载组件出现，且浏览器能真正取回文件。"""
     target = _download_json(scored_page, tmp_path)
     assert json.loads(target.read_text(encoding="utf-8"))
+
+
+def test_advanced_online_scoring_needs_explicit_opt_in(
+    page: Page, webui_url: str, e2e_photo_dir: Path
+) -> None:
+    """智能模式默认离线。即使放开总开关，未同意在线分析时也不会请求模型。"""
+    page.goto(webui_url)
+    page.get_by_label("图片目录").fill(str(e2e_photo_dir))
+    page.get_by_label("API Key").fill("")
+    page.locator("#fg-smart-select input").check()
+    disabled = page.locator("#fg-no-vlm input")
+    expect(disabled).to_be_checked()
+    expect(disabled).to_be_enabled()
+    disabled.uncheck()
+    page.locator("#fg-run-btn").click()
+    _wait_status(page, STATUS, "✅")
+    page.get_by_text("高级选片与用途预览", exact=True).click()
+    page.locator("#fg-online input").check()
+    page.locator("#fg-run-btn").click()
+    _wait_status(page, STATUS, "未配置 API Key")
+    disabled.check()
+    page.locator("#fg-run-btn").click()
+    _wait_status(page, STATUS, "✅")
+
+
+def test_review_swap_reload_and_copy(
+    page: Page, webui_url: str, fixtures_dir: Path, tmp_path: Path
+) -> None:
+    """浏览器实际换片，确认命令行同一名单可见，刷新后按修改结果复制。"""
+    from flashgaze.core.review import run_review
+
+    for name in ("duplicate_a.jpg", "duplicate_b.jpg", "gray.jpg"):
+        shutil.copy2(fixtures_dir / name, tmp_path / name)
+    page.goto(webui_url)
+    page.get_by_label("图片目录").fill(str(tmp_path))
+    page.locator("#fg-smart-select input").check(timeout=8000)
+    page.locator("#fg-run-btn").click()
+    _wait_status(page, STATUS, "✅")
+    page.get_by_label("复选 ID").fill("trip")
+    page.locator("#fg-review-start").click()
+    status = "#fg-review-status textarea, #fg-review-status input"
+    _wait_status(page, status, "版本 1")
+    expect(page.locator("#fg-review-left img").first).to_be_visible()
+    expect(page.locator("#fg-review-right img").first).to_be_visible()
+    page.locator("#fg-review-swap").click()
+    _wait_status(page, status, "版本 2")
+    review = run_review(tmp_path, "trip")
+    assert [r.file for r in review.scores if r.selected] == ["duplicate_b.jpg", "gray.jpg"]
+    second = next(r for r in review.scores if r.file == "duplicate_b.jpg")
+    gray = next(r for r in review.scores if r.file == "gray.jpg")
+    page.get_by_text("筛选（不影响导出，仅刷新表格与画廊）").click()
+    page.locator("#fg-filter-keyword input, #fg-filter-keyword textarea").first.fill(
+        f"#{second.photo_id}"
+    )
+    page.locator("#fg-filter-btn").click()
+    _wait_status(page, FILTER_STATUS, "筛选后 1 条 / 画廊 1 张", timeout=30000)
+    expect(page.locator("#fg-table")).to_contain_text(second.file)
+    expect(page.locator("#fg-gallery .thumbnail-item")).to_have_count(1)
+    page.reload()
+    page.get_by_label("图片目录").fill(str(tmp_path))
+    page.get_by_label("复选 ID").fill("trip")
+    page.locator("#fg-review-load").click()
+    _wait_status(page, status, "版本 2")
+    page.locator("#fg-review-undo").click()
+    _wait_status(page, status, "版本 3")
+    assert [s.file for s in run_review(tmp_path, "trip").scores if s.selected] == [
+        "duplicate_a.jpg",
+        "gray.jpg",
+    ]
+    expect(page.locator("#fg-review-undo")).to_be_disabled()
+    page.locator("#fg-review-swap").click()
+    _wait_status(page, status, "版本 4")
+
+    # 另一端排除了灰图。旧网页应提示刷新，禁止按旧名单复制。
+    run_review(tmp_path, "trip", "exclude", photo_id=gray.photo_id, revision=4)
+    page.locator("#fg-export-btn").click()
+    _wait_status(page, EXPORT_STATUS, "刷新")
+    assert not (tmp_path / "精选").exists()
+    page.locator("#fg-review-load").click()
+    _wait_status(page, status, "版本 5")
+    page.locator("#fg-export-btn").click()
+    _wait_status(page, EXPORT_STATUS, "复制 1 张")
+    assert {p.name for p in (tmp_path / "精选").iterdir()} == {"duplicate_b.jpg"}
+    for name in ("duplicate_a.jpg", "duplicate_b.jpg", "gray.jpg"):
+        assert (tmp_path / name).read_bytes() == (fixtures_dir / name).read_bytes()
+
+
+def test_grid_preview_and_filter_keep_originals(
+    page: Page, webui_url: str, fixtures_dir: Path, tmp_path: Path
+) -> None:
+    for name in ("sharp.jpg", "dark.jpg", "gray.jpg"):
+        shutil.copy2(fixtures_dir / name, tmp_path / name)
+    page.goto(webui_url)
+    page.get_by_label("图片目录").fill(str(tmp_path))
+    page.get_by_text("高级选片与用途预览", exact=True).click()
+    page.locator("#fg-preset input").click()
+    page.get_by_role("option", name="九宫格 · 最多 9 张", exact=True).click()
+    page.locator("#fg-defects input").check()
+    page.locator("#fg-run-btn").click()
+    _wait_status(page, STATUS, "✅")
+    # Firefox 延迟加载视口外的图片。先像用户一样滚动到结果，再检查实际像素。
+    preview = page.locator("#fg-preset-preview")
+    expect(preview).to_be_visible(timeout=30000)
+    preview.scroll_into_view_if_needed()
+    expect(page.locator("#fg-layout img").first).to_be_visible(timeout=30000)
+    expect(page.locator("#fg-crop-box img").first).to_be_visible()
+    expect(page.locator("#fg-export-move input")).to_be_disabled()
+    page.get_by_label("复选 ID").fill("grid")
+    page.locator("#fg-review-start").click()
+    status = "#fg-review-status textarea, #fg-review-status input"
+    _wait_status(page, status, "版本 1")
+    page.locator("#fg-review-exclude").click()
+    _wait_status(page, status, "版本 2")
+    preview.scroll_into_view_if_needed()
+    expect(page.locator("#fg-layout img").first).to_be_visible()
+    page.get_by_text("筛选（不影响导出，仅刷新表格与画廊）").click()
+    page.locator("#fg-filter-person input, #fg-filter-person textarea").first.fill("99")
+    page.locator("#fg-filter-btn").click()
+    _wait_status(page, FILTER_STATUS, "筛选后 0 条")
+    page.locator("#fg-export-btn").click()
+    _wait_status(page, EXPORT_STATUS, "复制 2 张")
+    copies = list((tmp_path / "精选").iterdir())
+    assert len(copies) == 2
+    for copy in copies:
+        assert copy.read_bytes() == (fixtures_dir / copy.name).read_bytes()
