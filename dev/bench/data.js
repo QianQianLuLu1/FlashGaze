@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798320705593,
+  "lastUpdate": 1798376392583,
   "repoUrl": "https://github.com/QianQianLuLu1/FlashGaze",
   "entries": {
     "Benchmark": [
@@ -7858,6 +7858,86 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.000011741891217415418",
             "extra": "mean: 483.2554100009645 usec\nrounds: 100"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "283140742+QianQianLuLu1@users.noreply.github.com",
+            "name": "QianQianLuLu1",
+            "username": "QianQianLuLu1"
+          },
+          "committer": {
+            "email": "283140742+QianQianLuLu1@users.noreply.github.com",
+            "name": "QianQianLuLu1",
+            "username": "QianQianLuLu1"
+          },
+          "distinct": true,
+          "id": "1c50eab4b37433642dffc945c7e39f592380b092",
+          "message": "feat(selection): 增强智能选片、跨端复选和原图保护\n\n支持连拍择优、日期场景人物均衡、内容分类、瑕疵提示、用途预览和可选的本机偏好学习。\n\n在 CLI、MCP 和网页共享复选名单和单步撤销。清理时保护各份名单中手动保留和换入的原图，并覆盖旧任务续跑和跨入口回归测试。",
+          "timestamp": "2026-12-27T20:58:09+08:00",
+          "tree_id": "d5c19f2e0d96ad6d0733dcfc563f1ff1a7ac6ebe",
+          "url": "https://github.com/QianQianLuLu1/FlashGaze/commit/1c50eab4b37433642dffc945c7e39f592380b092"
+        },
+        "date": 1798376392116,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "benchmarks/test_batch_bench.py::test_score_batch_small_20",
+            "value": 11.8385411323827,
+            "unit": "iter/sec",
+            "range": "stddev: 0.003526941631495512",
+            "extra": "mean: 84.46986742856666 msec\nrounds: 7"
+          },
+          {
+            "name": "benchmarks/test_cv_engine_bench.py::test_evaluate_2000x1500",
+            "value": 13.043041786817719,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0015791105022064623",
+            "extra": "mean: 76.66923225000133 msec\nrounds: 8"
+          },
+          {
+            "name": "benchmarks/test_cv_engine_bench.py::test_evaluate_512x384",
+            "value": 211.2742153921035,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0000219393558348636",
+            "extra": "mean: 4.7331852500036575 msec\nrounds: 8"
+          },
+          {
+            "name": "benchmarks/test_cv_engine_bench.py::test_compute_sharpness_inmemory",
+            "value": 2392.7867171572084,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000013050312510779533",
+            "extra": "mean: 417.92274791130035 usec\nrounds: 1436"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_decode_bgr_jpeg_2000x1500",
+            "value": 22.315923910446887,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0066340371133488665",
+            "extra": "mean: 44.81105080000134 msec\nrounds: 10"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_downscale_inter_area_3840",
+            "value": 45.67066155223592,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0010519876622001381",
+            "extra": "mean: 21.895894782611105 msec\nrounds: 46"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_encode_bgr_b64_2000x1500",
+            "value": 96.56910679197752,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00031034228955501675",
+            "extra": "mean: 10.355278548388469 msec\nrounds: 93"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_iter_images_scan",
+            "value": 1569.1905627064643,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0000167342293382606",
+            "extra": "mean: 637.2712299997829 usec\nrounds: 100"
           }
         ]
       }
