@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798376392583,
+  "lastUpdate": 1798408710441,
   "repoUrl": "https://github.com/QianQianLuLu1/FlashGaze",
   "entries": {
     "Benchmark": [
@@ -7938,6 +7938,91 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.0000167342293382606",
             "extra": "mean: 637.2712299997829 usec\nrounds: 100"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "QianQianLuLu1",
+            "username": "QianQianLuLu1",
+            "email": "283140742+QianQianLuLu1@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "QianQianLuLu1",
+            "username": "QianQianLuLu1",
+            "email": "283140742+QianQianLuLu1@users.noreply.github.com"
+          },
+          "id": "1c50eab4b37433642dffc945c7e39f592380b092",
+          "message": "feat(selection): 增强智能选片、跨端复选和原图保护\n\n支持连拍择优、日期场景人物均衡、内容分类、瑕疵提示、用途预览和可选的本机偏好学习。\n\n在 CLI、MCP 和网页共享复选名单和单步撤销。清理时保护各份名单中手动保留和换入的原图，并覆盖旧任务续跑和跨入口回归测试。",
+          "timestamp": "2026-12-27T12:58:09Z",
+          "url": "https://github.com/QianQianLuLu1/FlashGaze/commit/1c50eab4b37433642dffc945c7e39f592380b092"
+        },
+        "date": 1798408710207,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "benchmarks/test_batch_bench.py::test_score_batch_small_20",
+            "value": 18.997539208038276,
+            "unit": "iter/sec",
+            "range": "stddev: 0.001768522244606936",
+            "extra": "mean: 52.63839642856892 msec\nrounds: 7"
+          },
+          {
+            "name": "benchmarks/test_batch_bench.py::test_score_batch_full_100_2000x1500",
+            "value": 0.41746101961208176,
+            "unit": "iter/sec",
+            "range": "stddev: 0.02821640503897961",
+            "extra": "mean: 2.3954332333333355 sec\nrounds: 3"
+          },
+          {
+            "name": "benchmarks/test_cv_engine_bench.py::test_evaluate_2000x1500",
+            "value": 17.697940754555912,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0004683812124493707",
+            "extra": "mean: 56.50374887499687 msec\nrounds: 8"
+          },
+          {
+            "name": "benchmarks/test_cv_engine_bench.py::test_evaluate_512x384",
+            "value": 258.4689032344919,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000043737732216151973",
+            "extra": "mean: 3.8689373750031564 msec\nrounds: 8"
+          },
+          {
+            "name": "benchmarks/test_cv_engine_bench.py::test_compute_sharpness_inmemory",
+            "value": 2354.1325952252373,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00001692658848077982",
+            "extra": "mean: 424.78490889945925 usec\nrounds: 1899"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_decode_bgr_jpeg_2000x1500",
+            "value": 29.450884575724448,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00387950793544365",
+            "extra": "mean: 33.95483750000068 msec\nrounds: 10"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_downscale_inter_area_3840",
+            "value": 65.92867943417195,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00014812872749145792",
+            "extra": "mean: 15.167905812499605 msec\nrounds: 64"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_encode_bgr_b64_2000x1500",
+            "value": 128.37615009324858,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00023243702226155317",
+            "extra": "mean: 7.789608889763636 msec\nrounds: 127"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_iter_images_scan",
+            "value": 3249.289802723382,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000008958629165721276",
+            "extra": "mean: 307.75956000042015 usec\nrounds: 100"
           }
         ]
       }
