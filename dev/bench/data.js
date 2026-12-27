@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798408710441,
+  "lastUpdate": 1798414880460,
   "repoUrl": "https://github.com/QianQianLuLu1/FlashGaze",
   "entries": {
     "Benchmark": [
@@ -8023,6 +8023,86 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.000008958629165721276",
             "extra": "mean: 307.75956000042015 usec\nrounds: 100"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "283140742+QianQianLuLu1@users.noreply.github.com",
+            "name": "QianQianLuLu1",
+            "username": "QianQianLuLu1"
+          },
+          "committer": {
+            "email": "283140742+QianQianLuLu1@users.noreply.github.com",
+            "name": "QianQianLuLu1",
+            "username": "QianQianLuLu1"
+          },
+          "distinct": true,
+          "id": "24bccfbadf427790bf8ae09fbddc0e16e8259ddb",
+          "message": "feat(skill): 升级至 0.3.0，复用宿主模型选片、搜图和制作分享图\n\n分离通用 Skill 与独立程序，支持本地断点初筛、分批看图、按问题核实和配额选片。\n\n加入八种成品预设、分类复制、原图保护与回收恢复，并补充打包工具、使用文档和回归测试。",
+          "timestamp": "2026-12-28T07:39:40+08:00",
+          "tree_id": "6bb8c255a2dfd20e7c9f40fcdb7f6257fa16732c",
+          "url": "https://github.com/QianQianLuLu1/FlashGaze/commit/24bccfbadf427790bf8ae09fbddc0e16e8259ddb"
+        },
+        "date": 1798414880071,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "benchmarks/test_batch_bench.py::test_score_batch_small_20",
+            "value": 12.32168174395459,
+            "unit": "iter/sec",
+            "range": "stddev: 0.001253338773187676",
+            "extra": "mean: 81.15775271428609 msec\nrounds: 7"
+          },
+          {
+            "name": "benchmarks/test_cv_engine_bench.py::test_evaluate_2000x1500",
+            "value": 13.36369591773265,
+            "unit": "iter/sec",
+            "range": "stddev: 0.002729572043470916",
+            "extra": "mean: 74.82959849999827 msec\nrounds: 8"
+          },
+          {
+            "name": "benchmarks/test_cv_engine_bench.py::test_evaluate_512x384",
+            "value": 209.79779845540662,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0000764259493168647",
+            "extra": "mean: 4.76649424999831 msec\nrounds: 8"
+          },
+          {
+            "name": "benchmarks/test_cv_engine_bench.py::test_compute_sharpness_inmemory",
+            "value": 2453.735449516691,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000024792072857176942",
+            "extra": "mean: 407.54189706839367 usec\nrounds: 1535"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_decode_bgr_jpeg_2000x1500",
+            "value": 21.59387710797135,
+            "unit": "iter/sec",
+            "range": "stddev: 0.009217146494232036",
+            "extra": "mean: 46.30942349999998 msec\nrounds: 10"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_downscale_inter_area_3840",
+            "value": 44.52200754196071,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0022790427152187542",
+            "extra": "mean: 22.460802088888936 msec\nrounds: 45"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_encode_bgr_b64_2000x1500",
+            "value": 83.34027881347701,
+            "unit": "iter/sec",
+            "range": "stddev: 0.002184917249414554",
+            "extra": "mean: 11.998999934210556 msec\nrounds: 76"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_iter_images_scan",
+            "value": 1570.86850743503,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000017429482604493662",
+            "extra": "mean: 636.5905200001976 usec\nrounds: 100"
           }
         ]
       }
