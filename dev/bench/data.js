@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798508176893,
+  "lastUpdate": 1798586100286,
   "repoUrl": "https://github.com/QianQianLuLu1/FlashGaze",
   "entries": {
     "Benchmark": [
@@ -8188,6 +8188,91 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.000014040296612611637",
             "extra": "mean: 631.3058800049021 usec\nrounds: 100"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "QianQianLuLu1",
+            "username": "QianQianLuLu1",
+            "email": "283140742+QianQianLuLu1@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "QianQianLuLu1",
+            "username": "QianQianLuLu1",
+            "email": "283140742+QianQianLuLu1@users.noreply.github.com"
+          },
+          "id": "24bccfbadf427790bf8ae09fbddc0e16e8259ddb",
+          "message": "feat(skill): 升级至 0.3.0，复用宿主模型选片、搜图和制作分享图\n\n分离通用 Skill 与独立程序，支持本地断点初筛、分批看图、按问题核实和配额选片。\n\n加入八种成品预设、分类复制、原图保护与回收恢复，并补充打包工具、使用文档和回归测试。",
+          "timestamp": "2026-12-27T23:39:40Z",
+          "url": "https://github.com/QianQianLuLu1/FlashGaze/commit/24bccfbadf427790bf8ae09fbddc0e16e8259ddb"
+        },
+        "date": 1798586099867,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "benchmarks/test_batch_bench.py::test_score_batch_small_20",
+            "value": 12.016325414039548,
+            "unit": "iter/sec",
+            "range": "stddev: 0.001835240572824267",
+            "extra": "mean: 83.22011642857368 msec\nrounds: 7"
+          },
+          {
+            "name": "benchmarks/test_batch_bench.py::test_score_batch_full_100_2000x1500",
+            "value": 0.3086033263296908,
+            "unit": "iter/sec",
+            "range": "stddev: 0.017537291906797044",
+            "extra": "mean: 3.2404057723333417 sec\nrounds: 3"
+          },
+          {
+            "name": "benchmarks/test_cv_engine_bench.py::test_evaluate_2000x1500",
+            "value": 13.120961065785398,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0014949451485121944",
+            "extra": "mean: 76.21392937500815 msec\nrounds: 8"
+          },
+          {
+            "name": "benchmarks/test_cv_engine_bench.py::test_evaluate_512x384",
+            "value": 214.67717235954942,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0000740883147577372",
+            "extra": "mean: 4.6581571249930676 msec\nrounds: 8"
+          },
+          {
+            "name": "benchmarks/test_cv_engine_bench.py::test_compute_sharpness_inmemory",
+            "value": 2426.348660373258,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00001856549120422533",
+            "extra": "mean: 412.1419218646691 usec\nrounds: 1523"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_decode_bgr_jpeg_2000x1500",
+            "value": 22.12335462195764,
+            "unit": "iter/sec",
+            "range": "stddev: 0.007097885533928665",
+            "extra": "mean: 45.20110160000286 msec\nrounds: 10"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_downscale_inter_area_3840",
+            "value": 46.07905345449989,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0004711438505335592",
+            "extra": "mean: 21.701834673913947 msec\nrounds: 46"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_encode_bgr_b64_2000x1500",
+            "value": 96.36251661769356,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00028788964011647306",
+            "extra": "mean: 10.377479076925493 msec\nrounds: 91"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_iter_images_scan",
+            "value": 1548.3718088477206,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000017414231270869557",
+            "extra": "mean: 645.8397100010416 usec\nrounds: 100"
           }
         ]
       }
