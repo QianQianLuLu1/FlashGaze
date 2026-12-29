@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798412657633,
+  "lastUpdate": 1798511801969,
   "repoUrl": "https://github.com/QianQianLuLu1/FlashGaze",
   "entries": {
     "FlashGaze Extras Coverage": [
@@ -3941,6 +3941,63 @@ window.BENCHMARK_DATA = {
             "range": "RANGE",
             "unit": "%",
             "extra": "2026-12-27T23:03:57.707245+00:00"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "QianQianLuLu1",
+            "username": "QianQianLuLu1",
+            "email": "283140742+QianQianLuLu1@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "QianQianLuLu1",
+            "username": "QianQianLuLu1",
+            "email": "283140742+QianQianLuLu1@users.noreply.github.com"
+          },
+          "id": "24bccfbadf427790bf8ae09fbddc0e16e8259ddb",
+          "message": "feat(skill): 升级至 0.3.0，复用宿主模型选片、搜图和制作分享图\n\n分离通用 Skill 与独立程序，支持本地断点初筛、分批看图、按问题核实和配额选片。\n\n加入八种成品预设、分类复制、原图保护与回收恢复，并补充打包工具、使用文档和回归测试。",
+          "timestamp": "2026-12-27T23:39:40Z",
+          "url": "https://github.com/QianQianLuLu1/FlashGaze/commit/24bccfbadf427790bf8ae09fbddc0e16e8259ddb"
+        },
+        "date": 1798511800790,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "flashgaze.mcp_server",
+            "value": 90.41,
+            "range": "RANGE",
+            "unit": "%",
+            "extra": "2026-12-29T02:36:22.839294+00:00"
+          },
+          {
+            "name": "flashgaze.webui.app",
+            "value": 89.69,
+            "range": "RANGE",
+            "unit": "%",
+            "extra": "2026-12-29T02:36:22.839294+00:00"
+          },
+          {
+            "name": "flashgaze.core.xlsx_exporter",
+            "value": 100,
+            "range": "RANGE",
+            "unit": "%",
+            "extra": "2026-12-29T02:36:22.839294+00:00"
+          },
+          {
+            "name": "flashgaze.core.deduplicator",
+            "value": 89.02,
+            "range": "RANGE",
+            "unit": "%",
+            "extra": "2026-12-29T02:36:22.839294+00:00"
+          },
+          {
+            "name": "flashgaze.core.portrait_engine",
+            "value": 90.78,
+            "range": "RANGE",
+            "unit": "%",
+            "extra": "2026-12-29T02:36:22.839294+00:00"
           }
         ]
       }
