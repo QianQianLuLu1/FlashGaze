@@ -40,8 +40,8 @@
       "zh": "累计 20 条确认过的人工选择后应用本机偏好。推荐调整不超过 ±5 分，保留原始评分。"
     },
     "preset": {
-      "en": "Recommend `grid9`, `avatar`, `phone-wallpaper` or `desktop-wallpaper`. Preview crops only. Export copies full originals.",
-      "zh": "选择 `grid9`、`avatar`、`phone-wallpaper` 或 `desktop-wallpaper`。裁切只用于预览，导出复制完整原图。",
+      "en": "Choose `grid9`, `avatar`, `phone-wallpaper` or `desktop-wallpaper`. Crops are previews. Export copies full originals. Incompatible with `--move` and `--exif`.",
+      "zh": "选择 `grid9`、`avatar`、`phone-wallpaper` 或 `desktop-wallpaper`。裁切只用于预览，导出复制完整原图。不能与 `--move` 或 `--exif` 同用。",
       "arg": "NAME"
     },
     "enable_vlm": {
@@ -85,8 +85,8 @@
       "arg": "N"
     },
     "revision": {
-      "en": "Current `summary.review.revision`. Required for changes and exports.",
-      "zh": "当前版本号 `summary.review.revision`，修改和导出时必填。",
+      "en": "Current `summary.review.revision`. Required for every action except `show`. Neither `export` nor `learn` increments the revision.",
+      "zh": "当前版本号 `summary.review.revision`，除 `show` 外均必填。`export` 和 `learn` 不增加版本号。",
       "arg": "N"
     },
     "dest_dir": {
@@ -160,8 +160,8 @@
       "arg": "PATH"
     },
     "no_vlm": {
-      "en": "Disable VLM, CV-only mode (zero API cost)",
-      "zh": "禁用 VLM，仅用 CV（零 API 成本）"
+      "en": "Skip FlashGaze VLM requests. No VLM key is needed. Plugins and optional BRISQUE downloads have separate settings.",
+      "zh": "关闭 FlashGaze 的 VLM 请求，无需 VLM 密钥。插件和 BRISQUE 模型下载由各自的配置控制。"
     },
     "vlm_provider": {
       "en": "Select `qwen` (default), `openai`, `anthropic` or `ollama`. All use the built-in direct client by default. Only the optional LiteLLM backend needs `.[vlm-multi]`.",
@@ -383,8 +383,8 @@
       "zh": "以逗号分隔的主机后缀会整体替换内置清单。请保留仍需信任的官方域名。空值或非法输入回落到默认清单，匹配限主机本身或其子域名。"
     },
     "ENV_MCP_ALLOWED_ROOTS": {
-      "en": "Comma-separated roots for directory, single-image and uploaded-image scoring, export sources and restore manifests. Defaults to the server working directory. Cleanup checks its own workspace.",
-      "zh": "用于目录、单图和上传图片评分、导出源目录及恢复清单的允许根，默认是服务工作目录，多个根用英文逗号分隔。清理独立校验工作空间。"
+      "en": "Comma-separated roots for directory, single-image and uploaded-image scoring, review directories, export sources and restore manifests. Defaults to the server working directory. Cleanup checks its own workspace.",
+      "zh": "用于目录、单图和上传图片评分、复选目录、导出源目录及恢复清单的允许根，默认是服务工作目录，多个根用英文逗号分隔。清理独立校验工作空间。"
     },
     "ENV_ALLOW_UNTRUSTED_API_BASE": {
       "en": "Set `1`/`true`/`yes`/`on` to declare the current `api_base` trusted — silences the non-allowlist warning for self-hosted / custom gateways.",

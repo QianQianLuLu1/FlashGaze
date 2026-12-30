@@ -1,13 +1,17 @@
 # FlashGaze 发布与远端验证
 
+日常开发按改动选择检查，每项任务的验证累计不超过 120 秒。修复后只复跑失败项一次，计入同一时限。仅在用户明确要求时运行 `python -m tools.verify`、千图验收等高成本检查。详见 [AGENTS.md 第 4 节](../../AGENTS.md#日常开发的验收上限)。以下步骤供打包、演练和发布时按需查阅。
+
 ## 本地分发通用 Skill
 
-1. 用 `python -m tools.verify` 检查源代码。独立程序用 `python -m build --wheel` 构建，Twine 只检查 Python 分发包。
-2. 从仓库根目录运行 `python -m tools.package_skill` 或 `make skill`。ZIP 只含 `flashgaze/` 一个顶级目录。解压后从技能目录执行 `python -I scripts/fg.py --check`，按需安装本地图片依赖。不要将独立程序或测试环境附入 Skill。
-3. 在装有图片依赖的环境中运行 `python -I tools/verify_skill.py dist/flashgaze-0.3.0.zip`，版本号随源码调整。这项验收使用合成图片和模拟标签，验证断点、覆盖范围、配额、成品、分类副本、回收和恢复。真实视觉效果需另用宿主看图核对。
-4. 把同一版本的自测报告放入 `dist/` 后再次运行打包命令，核对 `SHA256SUMS-<版本>.txt`。通用 ZIP 与报告应单独交付，避免混入 PyPI 上传目录。以上操作均不执行远程发布。
+1. 从仓库根目录运行 `python -m tools.package_skill` 或 `make skill`，默认输出到 `dist/`。ZIP 只有 `flashgaze/` 一个顶级目录，包含本地工具及参考资料。
+2. 解压后进入技能目录，运行 `python -I scripts/fg.py --check` 检查依赖。缺少图片处理依赖时，可用 `python -I scripts/install.py` 创建隔离环境并安装。
+3. 如需千图验收，在装有图片依赖的环境中，从仓库根运行 `python -I tools/verify_skill.py dist/flashgaze-<版本>.zip`，将 `<版本>` 替换为实际包版本。脚本使用合成图片和模拟标签，验证断点、观察覆盖率、配额、成品、分类副本、回收和恢复。真实视觉效果需另用宿主看图核对。
+4. 核对输出目录中的 `SHA256SUMS-<版本>.txt`。自测报告可选。另附报告时，可将 `FlashGaze-<版本>-自测.md` 放在同一输出目录，重新运行打包命令更新清单。脚本收录该目录下文件名以 `flashgaze-<版本>` 开头的 ZIP、Markdown 和 wheel 文件，忽略大小写。
 
 ## 独立程序发布
+
+本地构建 wheel 可使用 `python -m build --wheel`。Twine 只校验 Python 分发包。通用 ZIP、校验清单和可选报告单独交付，避免混入 PyPI 上传目录。上述本地操作均不会触发远程发布。
 
 [发布工作流](../../.github/workflows/release.yml)有两种触发方式。Actions 中选择 **Run workflow** 只演练构建、快速测试和签名，即使取消勾选 `dry_run` 也不会发布。推送匹配的版本标签会启动正式发布。标签去掉 `v` 后应与 [`__version__`](../../flashgaze/__init__.py) 一致，`preflight` 在标签推送时检查这一点。
 

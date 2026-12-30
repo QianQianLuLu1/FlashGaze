@@ -6,7 +6,7 @@
 
 - 主矩阵在 Ubuntu、Windows 和 macOS 上分别运行 Python 3.10–3.13。基础测试安装 `.[mcp,gui,exif,heic]`，三个系统的 3.12 任务额外安装 `.[xlsx]` 并各跑两轮完整快照。主矩阵覆盖率包含 MCP、WebUI 和 EXIF，排除 XLSX、去重和人像模块。
 - `extras` 在 Ubuntu 和 macOS 的 Python 3.12 上运行，夜间采集使用 Ubuntu 和 Python 3.12。两者均安装[可选依赖清单](../.github/requirements-extras.txt)，验证 `face_recognition_models` 可以导入，再运行排除 `e2e` 和 `golden_cv` 的测试。
-- `setuptools<82` 仅约束可选模块测试环境。当人像模型依赖的 `pkg_resources` 缺失时，人像评分不可用。运行时导入保护会隔离标准流并捕获依赖导入时的退出，避免影响 MCP 输入流。
+- [人像扩展](../pyproject.toml)和可选模块测试环境均指定 `setuptools<82`。当人像模型依赖的 `pkg_resources` 缺失时，人像评分不可用。运行时导入保护会隔离标准流并捕获依赖导入时的退出，避免影响 MCP 输入流。
 
 ## 2. 监控与门禁总览
 

@@ -116,7 +116,7 @@ flashgaze ./photos --top 30 --json --no-vlm --export
 flashgaze ./photos --threshold 75 --json --no-vlm --csv
 ```
 
-For hybrid scoring, configure a [VLM provider](#vlm-providers) and run `flashgaze ./photos --top 30 --json`. The configured endpoint receives the images submitted for VLM scoring.
+For hybrid scoring, configure a [VLM provider](#vlm-providers) and run `flashgaze ./photos --top 30 --json --enable-vlm`. Ordinary scoring uses the configured VLM settings unless overridden. Smart, fill and advanced selection default to local scoring. Use `--enable-vlm` to send photos and scores to the configured endpoint for this run, or `--no-vlm` to disable VLM requests.
 
 **Preview cleanup separately.** The preview lists `pending_delete` and `summary.fingerprint`.
 
@@ -124,7 +124,7 @@ For hybrid scoring, configure a [VLM provider](#vlm-providers) and run `flashgaz
 flashgaze cleanup ./photos --top 30 --no-vlm --dry-run --json
 ```
 
-Review every candidate, including duplicates that may have a high score. Replace `--dry-run` with `--apply` to move unselected, scoreable photos to the local recycle directory. Check `summary.audit_failed` and save `summary.delete_manifest`. If the ratio guard blocks cleanup, preview again and confirm the new list before adding `--force --confirm-fingerprint FINGERPRINT` to the apply command. Replace `FINGERPRINT` with the reviewed fingerprint.
+Review `pending_delete`, which may include high-scoring duplicates. Cleanup protects photos manually kept or swapped in on saved shortlists. Replace `--dry-run` with `--apply` to recompute the candidates and move eligible photos to the local recycle directory. Check `summary.audit_failed` and save `summary.delete_manifest`. If the ratio guard blocks cleanup, preview again and confirm the new list before adding `--force --confirm-fingerprint FINGERPRINT` to the apply command. Replace `FINGERPRINT` with the reviewed fingerprint.
 
 To restore recycled photos, replace `MANIFEST` with the saved manifest path. Preview with `flashgaze restore "MANIFEST" --dry-run --json`. Remove `--dry-run` to perform the restore.
 
@@ -185,20 +185,22 @@ The CLI, web interface and MCP use the same `.flashgaze_reviews/<ID>/` under the
 ```bash
 flashgaze score ./photos --balance date,scene,people --top 50 --detect-defects --review-id holiday --json
 flashgaze score ./photos --preset grid9 --json
-flashgaze review ./photos --review-id holiday --action undo --revision 2
-flashgaze review ./photos --review-id holiday --action learn --revision 3
+flashgaze review ./photos --review-id holiday
 flashgaze preferences --action show
+flashgaze score ./next-trip --personalize --top 50 --json
 ```
 
-Use the current revision for every change. Undo restores the last edit, including a reset, and leaves exported copies alone. Learn records statistics only when requested. Each list contributes once. After 20 manual decisions, `--personalize` adjusts recommendations by at most 5 points. It preserves the reported base score and threshold. Use `preferences --action pause`, `resume` or `clear` to control these statistics.
+A new shortlist starts at revision 1. Read `summary.review.revision` before each action. If `summary.review.can_undo` is true, `review --action undo` with the current ID and revision reverses the last edit, including a reset. Exported copies stay in place. To learn from the remaining manual choices, use `review --action learn` with the updated revision. Learning replaces this list’s earlier contribution without changing its revision. Learning after all manual choices are cleared removes that contribution if it exists.
 
-Advanced options default to local processing. Choose `--enable-vlm` only if you want to send images to the configured endpoint. Classification then shares the scoring request. For local classification install `.[classification]` and place a trusted CLIP ViT-B/32 export in `~/.flashgaze/models/clip/` with `tokenizer.json`, `onnx/text_model.onnx` and `onnx/vision_model.onnx`. The two encoders can also use the `_quantized.onnx` suffix. No weights are fetched automatically. The optional `.[portrait]` extension provides anonymous groups for the current album. Face vectors stay in memory.
+Once you have confirmed 20 valid manual decisions, `--personalize` adjusts recommendations by at most 5 points without changing base scores or the threshold. Manage statistics with `preferences --action pause`, `resume` or `clear`.
+
+Advanced options enable smart selection. Use `--enable-vlm` on the CLI or `no_vlm=False` in MCP to allow model requests for the current run. Classification then shares the scoring request. For local classification install `.[classification]` and place a trusted CLIP ViT-B/32 export in `~/.flashgaze/models/clip/` with `tokenizer.json`, `onnx/text_model.onnx` and `onnx/vision_model.onnx`. The two encoders can also use the `_quantized.onnx` suffix. FlashGaze does not download CLIP weights. The optional `.[portrait]` extension provides anonymous groups for the current album. Face vectors stay in memory.
 
 Balancing considers images within 5 points of the best eligible remaining photo, using EXIF camera dates and available tags or groups. In the web interface, preview a 3×3 grid, a square avatar or 9∶16 and 16∶9 wallpapers. `summary.selection.presentation` lists photo IDs in display order. `crop_box` uses normalized left, top, right, bottom coordinates on the upright image. These presets export full-size copies only.
 
 ### Resumable directory scoring
 
-Choose an ID before starting. Repeat the first command with the same inputs and scoring options to resume. Omit `--no-vlm` on every run to use your configured VLM.
+Choose an ID before starting. Repeat the first command with the same inputs and scoring options to resume. To use your configured VLM, replace `--no-vlm` with `--enable-vlm` on both the first run and every resume.
 
 ```bash
 flashgaze score ./photos --task trip_01 --task-budget 45 --top 30 --no-vlm
@@ -268,12 +270,12 @@ For ordinary CLI, MCP and GUI directory scoring, `summary.elapsed_ms` covers sco
 | `--group-people` | Group similar faces within this album using the optional local portrait extension. Face vectors stay in memory. |
 | `--detect-defects` | Flag possible tilt, clipped subjects, busy backgrounds, lost shadows or highlights for review. No scoring penalty. |
 | `--personalize` | Apply local preferences after 20 confirmed decisions. Adjust recommendations by at most 5 points without changing the base score. |
-| `--preset NAME` | Recommend `grid9`, `avatar`, `phone-wallpaper` or `desktop-wallpaper`. Preview crops only. Export copies full originals. |
+| `--preset NAME` | Choose `grid9`, `avatar`, `phone-wallpaper` or `desktop-wallpaper`. Crops are previews. Export copies full originals. Incompatible with `--move` and `--exif`. |
 | `--top N` | Select the first N images by score (default 30). |
 | `--threshold SCORE` | Minimum score. Overrides `--top` in ordinary mode. Smart and fill modes also enforce the `--top` limit. |
 | `--smart-select` | Group near copies and similar bursts, choose one per group and fill up to N. Uses local portrait hints when available. |
 | `--fill-top` | Skip near duplicates and fill up to N without burst or expression analysis. Included in smart mode. |
-| `--no-vlm` | Disable VLM, CV-only mode (zero API cost) |
+| `--no-vlm` | Skip FlashGaze VLM requests. No VLM key is needed. Plugins and optional BRISQUE downloads have separate settings. |
 | `--enable-composition` | Enable rule-of-thirds scoring *(experimental)* |
 | `--enable-noise` | Enable BRISQUE noise scoring. The `cv-enhanced` extra supplies `opencv-contrib-python-headless`. Models ship in `flashgaze/models/brisque/`. |
 | `--enable-color` | Enable HSV color richness scoring |
@@ -320,7 +322,9 @@ For `score`, use `--json` for a report on stdout. Progress goes to stderr as a t
 
 ## CLI Options: `cleanup` and `restore`
 
-`flashgaze cleanup` accepts shared scoring options such as `--top`, `--threshold`, `--no-vlm`, `--workers` and `--scene`. Check `flashgaze cleanup --help` for its full argument list. Cleanup and restore print human-readable reports unless you request `--json`.
+`flashgaze cleanup` accepts shared scoring options such as `--top`, `--threshold`, `--no-vlm`, `--workers` and `--scene`. Check `flashgaze cleanup --help` for the full list. Cleanup and restore print human-readable reports unless you request `--json`.
+
+CLI and MCP cleanup reject configurations with `balance`, `classify`, `group_people`, `detect_defects`, `personalize` or `preset` enabled. Turn those settings off before previewing cleanup. Basic smart selection and fill mode remain available.
 
 <!-- BEGIN cleanup-en -->
 | Argument | Description |
@@ -361,7 +365,7 @@ A manifest name such as `.flashgaze_deleted_20261017T091200Z_1234.jsonl` contain
 | `--action ACTION` | Choose `show` (default), `keep`, `exclude`, `swap`, `undo` (last edit), `reset` (initial picks), `learn` (confirm preference statistics) or `export` (copy). |
 | `--photo-id N` | Photo number for keep, exclude or swap. For swap, choose a selected photo. |
 | `--replace-with N` | Unselected photo number to swap in. |
-| `--revision N` | Current `summary.review.revision`. Required for changes and exports. |
+| `--revision N` | Current `summary.review.revision`. Required for every action except `show`. Neither `export` nor `learn` increments the revision. |
 | `--dest-dir PATH` | Copy to a subdirectory of the source directory (default `./精选`). Only for `export`. |
 | `--json` | Review always returns JSON. |
 | `--version` | Show program version and exit |
@@ -519,11 +523,13 @@ Install the `mcp` extra with `python -m pip install -e ".[mcp]"`. For clients us
 
 **Allowed directories.** Set `FLASHGAZE_MCP_ALLOWED_ROOTS` to a comma-separated list of directories. An unset or empty list defaults to the MCP server's working directory. If you keep photos elsewhere, add their directory to the server configuration and restart the server.
 
-- `score_images`, `review_selection`, `export_selected_images` and their preflight checks resolve `directory` before scanning. A source outside the allowed roots or a path resolution error returns code 1 with `details.kind="invalid_arguments"`. A missing or empty directory inside a root returns code 3. Exports must stay within the source directory, including when moving files or reusing scores.
+- `score_images`, `export_selected_images`, `review_selection` and their preflight checks resolve `directory` first. A path outside the allowed roots or a resolution error returns code 1 with `details.kind="invalid_arguments"`. A missing directory or a non-directory path inside a root returns code 3.
+- Scoring and regular export also return code 3 when the scan finds no supported photos. Export destinations must stay inside the source directory, including for moves and reused scores.
+- `review_selection` opens a saved shortlist by ID. A missing shortlist, invalid ID or stale revision returns code 1. A file I/O error or partial copy can return code 5. When a listed photo is missing, check `summary.review.unavailable_ids`.
 - `score_uploaded_images` lists out-of-scope files in `details.skipped` and `score_single_image` rejects them with code 1. Neither reads image contents from those paths.
 - `cleanup_workspace_images` accepts a separately specified workspace. MCP restore requires a manifest inside an allowed root.
 
-> **Config file support:** the MCP Server loads the JSON config file pointed to by `FLASHGAZE_CONFIG_FILE` exactly like the CLI's `--config-file` — add it to the `env` block above. Precedence inside MCP: tool parameters > environment variables > config file > defaults.
+Set `FLASHGAZE_CONFIG_FILE` in the server’s `env` block to load a JSON configuration file. Explicit MCP tool inputs take precedence over environment variables, then the file, then built-in defaults.
 
 **MCP Tools:**
 
@@ -541,7 +547,7 @@ Install the `mcp` extra with `python -m pip install -e ".[mcp]"`. For clients us
 
 **From scoring to export or rollback in MCP**
 
-1. Choose a workspace under `FLASHGAZE_MCP_ALLOWED_ROOTS` so that MCP can restore the batch. Cleanup preflight lists this variable in `details.warnings` if the workspace is outside the allowed roots. Call `score_images(directory="C:/photos", top=30, no_vlm=True)`. Parse the JSON text and keep the `images` array.
+1. Choose a workspace under `FLASHGAZE_MCP_ALLOWED_ROOTS` so that MCP can restore the batch. With recycling enabled, cleanup preflight lists this variable in `details.warnings` if the workspace is outside the allowed roots. Call `score_images(directory="C:/photos", top=30, no_vlm=True)`. Parse the JSON text and keep the `images` array.
 2. To export, call `export_selected_images(directory="C:/photos", top=30, no_vlm=True, scored=images, trust_scored=True)`. Use this trust setting only with an unmodified report from a trusted source and unchanged files. Check `summary.scored_source` when supplying `scored`. Export and cleanup both recompute selection with the current `threshold` or `top`, scoring new files as needed. By default, passing `scored` reuses only error markers and recalculates scores.
 3. To clean up, call `cleanup_workspace_images(workspace="C:/photos", top=30, no_vlm=True, scored=images, trust_scored=True)` with the same trusted report. Review `details.deleted_files` and `summary.fingerprint`. Once confirmed, repeat with `dry_run=False` and keep `recycle=True`. Save `summary.delete_manifest` and check `summary.audit_failed` even on partial failure.
 4. Pass the non-null manifest path to `restore_workspace_images(manifest=path)` to preview. Review the results before repeating with `dry_run=False`. Restore refuses to overwrite existing files. Check `details.failed` for `status="partial"` and `code=5`. Restore covers recycled images with audit records, excluding export moves and permanent deletions.
@@ -603,7 +609,7 @@ flashgaze-webui --host 0.0.0.0 --port 8080 --allow-root ./photos
 
 - Select a directory on the server. Set the number of photos to keep, or use a positive threshold. The GUI treats a blank or zero threshold as unspecified. In ordinary CLI mode, a zero threshold selects all valid images before deduplication.
 - Choose 智能选片 (smart) or 仅去重补足 (fill). After scoring, click 开始复选 to compare two photos. Use 打开 / 刷新 with a saved ID to resume. Review exports are copy-only.
-- Disable VLM to run without a key. The worker count stays editable for local scoring. The form takes priority over environment variables and the server’s `FLASHGAZE_CONFIG_FILE`. Unchecked boxes explicitly supply `false`. Blank text fields can inherit configuration.
+- Disable VLM to run without a key. To use a model with smart, fill or advanced selection, check 允许高级选片调用视觉模型 and clear 禁用 VLM. The worker count stays editable for local scoring. The form takes priority over environment variables and the server’s `FLASHGAZE_CONFIG_FILE`. Blank text fields can inherit configuration.
 - Set weights for enabled dimensions. An individual zero excludes that dimension from the weighted score. With all effective sliders at zero, FlashGaze uses configured or default weights.
 - Filter the ranked table and thumbnail gallery by selection, minimum score or keyword. Filters affect only the display. The 18-column table rounds scores, uses check marks and omits `path`. Ordinary CSV and XLSX reports share 19 columns. Smart, fill and review reports append selection details.
 - Copy or move selected photos within the source directory, or download a JSON, CSV or XLSX report. XLSX needs the `xlsx` extra.
@@ -612,9 +618,11 @@ The GUI and CLI share the scoring pipeline. Compare effective settings and image
 
 ## AI Agent Skill
 
-Extract the complete top-level `flashgaze/` folder from the universal Skill ZIP into the host's skills directory. Keep `SKILL.md`, `scripts/` and `references/` together. Run `python -I scripts/fg.py --check` from that folder. If needed, run `python -I scripts/install.py` once. Your chosen host model interprets images when it can see them. The Skill uses no bundled models, API keys or independent inference service. Image privacy depends on the host. See the [photo workflow](SKILL.md) and the [standalone CLI reference](docs/standalone.md).
+Extract the entire top-level `flashgaze/` folder from the universal Skill ZIP into the host’s skills directory. Keep `SKILL.md`, `scripts/` and `references/` together. Your host model interprets images when it can see them. The Skill uses no bundled models, API keys or independent inference service. Image privacy depends on the host. See the [photo workflow](SKILL.md) and the [standalone CLI reference](docs/standalone.md).
 
-Build the universal ZIP from source with `python -m tools.package_skill`. The standalone wheel also provides the local helper as `flashgaze-local`. The remaining examples in this section use the separate standalone program.
+From that folder, run `python -I scripts/fg.py --check`. Look for `ready: true` for basic image support and `heic: true` for HEIC/HEIF. If needed, run `python -I scripts/install.py` with `--heic` for those formats, then check the reported interpreter and capabilities again.
+
+Build the universal ZIP from source with `python -m tools.package_skill`. The standalone wheel provides the same local operations via `flashgaze-local`. The Skill’s dependency check belongs to `scripts/fg.py`. For the standalone environment use `flashgaze --check`. The example below uses the standalone program.
 
 <details>
 <summary><b>One-shot scoring from Python</b></summary>
@@ -663,7 +671,7 @@ For scoring settings, explicit CLI arguments, MCP tool inputs or GUI form values
 | `FLASHGAZE_DEDUP_THRESHOLD` | PHash Hamming distance for `--enable-dedup`. Lower values match fewer images. | `8` |
 | `FLASHGAZE_ALLOW_PRIVATE_TARGETS` | Set `true` only for trusted, self-hosted endpoints. This allows private, link-local, reserved and multicast addresses. `ollama` already allows private targets by default. | `false` |
 | `FLASHGAZE_API_BASE_ALLOWLIST` | Comma-separated host suffixes replace the complete built-in list. Include all official hosts you still trust. Invalid or empty input restores the built-in list. Only exact hosts or subdomains match. | `dashscope.aliyuncs.com`, `dashscope-intl.aliyuncs.com`, `api.openai.com`, `api.anthropic.com`, `localhost`, `host.docker.internal` |
-| `FLASHGAZE_MCP_ALLOWED_ROOTS` | Comma-separated roots for directory, single-image and uploaded-image scoring, export sources and restore manifests. Defaults to the server working directory. Cleanup checks its own workspace. | `cwd` |
+| `FLASHGAZE_MCP_ALLOWED_ROOTS` | Comma-separated roots for directory, single-image and uploaded-image scoring, review directories, export sources and restore manifests. Defaults to the server working directory. Cleanup checks its own workspace. | `cwd` |
 | `FLASHGAZE_ALLOW_UNTRUSTED_API_BASE` | Set `1`/`true`/`yes`/`on` to declare the current `api_base` trusted — silences the non-allowlist warning for self-hosted / custom gateways. | `false` |
 | `FLASHGAZE_TIMEOUT` | Request timeout (seconds) | `30` |
 | `FLASHGAZE_WORKERS` | Concurrency for CV processes and VLM threads. | `4` |
@@ -699,11 +707,17 @@ See [config.example.json](config.example.json) for the file format. The CLI, MCP
 
 - For `score`, scorer construction normally returns 6 on failure. A BRISQUE integrity failure or an exception during scoring returns 4. A failed image usually has a per-image `error` instead.
 - When a cleanup guard blocks the batch, no photos are deleted. Review a fresh preview before confirming that batch. To restore an earlier recycled batch, use `restore` with the audit manifest.
-- [MCP](#mcp-server) reports partial export or deletion with `status="partial"` and `code=5`. Inspect `details.failures` for exports or `details.delete_failures` for cleanup.
+- [MCP](#mcp-server) reports partial export or deletion with `status="partial"` and `code=5`. Inspect `details.failures` for `export_selected_images`, `summary.export.failures` for `review_selection` exports, or `details.delete_failures` for cleanup.
 
 ## Testing
 
-From the repository root, install the test dependencies once and run the local gate.
+For routine development, run only checks directly related to the change. All local verification for one task shares a **120-second budget**, including waits and reruns. After a fix, rerun only the failed checks once within that budget. When time runs out, stop checking, report what remains unverified and the resulting risks, and continue development. See [AGENTS.md, section 4](AGENTS.md#日常开发的验收上限).
+
+For example, use `python -m tools.sync_docs --check` for generated reference tables. For changes to quota validation, run just `python -m pytest -q -x tests/test_quotas.py::test_invalid_rules`.
+
+### Full local verification
+
+Run the full suite or costly specialized checks only when the user explicitly requests them. From the repository root, install the dependencies once and use the second command for full verification. CI runs independently.
 
 <!-- BEGIN verify-en -->
 ```bash
@@ -827,7 +841,7 @@ Without GNU Make, use the Python commands in the linked Makefile. When updating 
 
 The [release workflow](.github/workflows/release.yml) builds a source distribution and wheel, checks packaged data, smoke-tests the wheel in a clean environment, runs a fast test subset and generates signed provenance and a CycloneDX SBOM. **Run workflow** in Actions rehearses these stages without publishing. See [release verification](docs/agent-context/release.md).
 
-1. Set `__version__` in [flashgaze/__init__.py](flashgaze/__init__.py). Update the README version badge and move unreleased entries in [CHANGELOG.md](CHANGELOG.md) under `[x.y.z] - YYYY-MM-DD`.
+1. Set `__version__` in [flashgaze/__init__.py](flashgaze/__init__.py) and match `metadata.version` in [SKILL.md](SKILL.md). Update the README badge and any versioned ZIP examples. Move unreleased entries in [CHANGELOG.md](CHANGELOG.md) under `[x.y.z] - YYYY-MM-DD`.
 2. Commit and push these changes. Check the main CI results for the intended release commit.
 3. From that commit, replace `x.y.z` with the package version and run `git tag vx.y.z` followed by `git push origin vx.y.z`. Only a matching version tag push triggers publication to PyPI and GitHub Releases.
 
@@ -839,12 +853,12 @@ For PyPI Trusted Publishing, register the GitHub owner and repository name separ
 | PyPI upload | Check which files are already present. PyPI rejects duplicate uploads. The GitHub Release waits for publication to succeed. |
 | GitHub Release only | The package is already on PyPI. Re-run the failed `github-release` job. |
 
-Local packaging checks cover only the build and metadata validation.
+The release workflow publishes the Python distributions. Build the universal Skill ZIP separately with `python -m tools.package_skill`. For local Python builds, limit Twine to wheels and source distributions so it skips Skill archives and reports in `dist/`.
 
 ```bash
 python -m pip install build twine
 python -m build
-python -m twine check --strict dist/*
+python -m twine check --strict dist/*.whl dist/*.tar.gz
 ```
 
 ---
@@ -919,7 +933,7 @@ flashgaze ./photos --top 30 --json --no-vlm --export
 flashgaze ./photos --threshold 75 --json --no-vlm --csv
 ```
 
-需要混合评分时，先配置 [VLM 提供商](#vlm-提供商)，再运行 `flashgaze ./photos --top 30 --json`。用于 VLM 评分的图片会发送到配置的端点。
+需要混合评分时，先配置 [VLM 提供商](#vlm-提供商)，再运行 `flashgaze ./photos --top 30 --json --enable-vlm`。普通评分沿用配置中的 VLM 设置。智能选片、去重补足和高级选片默认在本机运行。使用 `--enable-vlm` 允许本次运行将照片和评分发给配置的端点，使用 `--no-vlm` 关闭 VLM 请求。
 
 **清理前先单独预览。** 报告中列出待清理文件 `pending_delete` 及清单指纹 `summary.fingerprint`。
 
@@ -927,7 +941,7 @@ flashgaze ./photos --threshold 75 --json --no-vlm --csv
 flashgaze cleanup ./photos --top 30 --no-vlm --dry-run --json
 ```
 
-逐项核对清单。启用去重时，高分的重复图也可能在其中。将 `--dry-run` 换成 `--apply` 后，未入选的可评分图片会移入本地回收目录。检查 `summary.audit_failed`，保存 `summary.delete_manifest`。若比例护栏拦截了清理，请重新预览并确认最新清单，再在实际清理命令后加 `--force --confirm-fingerprint FINGERPRINT`，用本次核对的指纹替换 `FINGERPRINT`。
+逐项核对 `pending_delete`。启用去重时，高分的重复图也可能在其中。清理会保护复选名单中手动保留和换入的照片。将 `--dry-run` 换成 `--apply` 后，程序会重新计算待清理清单，把符合条件的照片移入本地回收目录。检查 `summary.audit_failed`，保存 `summary.delete_manifest`。若清理因待删比例过高被拦截，请重新预览并确认最新清单，再在实际清理命令后加 `--force --confirm-fingerprint FINGERPRINT`，用本次核对的指纹替换 `FINGERPRINT`。
 
 如需恢复回收目录中的照片，用保存的清单路径替换 `MANIFEST`。先运行 `flashgaze restore "MANIFEST" --dry-run --json` 预览，去掉 `--dry-run` 后将实际恢复。
 
@@ -988,18 +1002,22 @@ flashgaze review ./photos --review-id trip --action export --revision 2 --dest-d
 ```bash
 flashgaze score ./photos --balance date,scene,people --top 50 --detect-defects --review-id holiday --json
 flashgaze score ./photos --preset grid9 --json
+flashgaze review ./photos --review-id holiday
 flashgaze preferences --action show
+flashgaze score ./next-trip --personalize --top 50 --json
 ```
 
-高级功能默认在本机运行。按日期使用相机记录的当地拍摄日。按场景会启用内容分类，按人物会启用本相册内的匿名分组。分组只在内存中使用人脸特征，报告保存「人物 1」等组名。每轮优先考虑与最高可选分相差不超过 5 分的照片，最低分不变。可在网页中按类别、人物编号和日期筛选，再查看九宫格、头像或壁纸的裁切范围。
+高级选项会自动开启智能选片。按日期使用相机记录的当地拍摄日。按场景会启用内容分类，按人物会启用本相册内的匿名分组。分组只在内存中使用人脸特征，报告保存「人物 1」等组名。每轮优先考虑与最高可选分相差不超过 5 分的照片，最低分不变。可在网页中按类别、人物编号和日期筛选，再查看九宫格、头像或壁纸的裁切范围。
 
-安装 `.[classification]` 后，请按[使用指南](使用指南.md#本地分类模型)放置可信的 CLIP ViT-B/32 模型。程序不自动下载权重。仅使用 `--enable-vlm` 时才允许高级选片发送照片和评分信息到已配置的视觉模型，内容分类与评分共用请求。
+安装 `.[classification]` 后，请按[使用指南](使用指南.md#本地分类模型)放置可信的 CLIP ViT-B/32 模型。程序不自动下载 CLIP 权重。如需让高级选片调用视觉模型，CLI 使用 `--enable-vlm`，MCP 显式传入 `no_vlm=False`。内容分类与评分共用同一次请求。
 
-复选命令 `--action undo` 撤销最后一次名单修改，`--action learn` 确认学习当前人工决定。两者均需当前版本号。偏好只在本机保存匿名统计，满 20 条后用 `--personalize` 应用，最多调整 ±5 分。清理不使用这些高级推荐。
+新建名单的版本为 1。操作前先读取 `summary.review.revision`。当 `summary.review.can_undo` 为真时，可向复选命令传入当前版本号和 `--action undo` 撤销最近一次修改，已导出的副本不受影响。若要学习剩余的人工决定，使用更新后的版本号和 `--action learn`。学习会替换本名单的历史贡献，名单版本不变。撤销所有人工选择后再次学习，可移除该名单之前的贡献。
+
+偏好仅在本机保存匿名统计。累计 20 条确认过的有效人工选择后，`--personalize` 可在 ±5 分内调整推荐，原始分和最低分保持不变。可用 `preferences --action pause`、`resume` 或 `clear` 管理偏好。
 
 ### 可恢复的目录评分
 
-启动前选好任务 ID。续跑时保持输入和评分参数一致，重复第一条命令即可。若要使用已配置的 VLM，首次和续跑都去掉 `--no-vlm`。
+启动前选好任务 ID。续跑时保持输入和评分参数一致，重复第一条命令即可。若要使用已配置的 VLM，首次运行和每次续跑都将 `--no-vlm` 换成 `--enable-vlm`。
 
 ```bash
 flashgaze score ./photos --task trip_01 --task-budget 45 --top 30 --no-vlm
@@ -1069,12 +1087,12 @@ Windows 下通过管道读取 JSON 时，可给子进程设置 `PYTHONUTF8=1`，
 | `--group-people` | 用可选本地人像扩展在本相册内分组，报告只有匿名组名，人脸向量仅在内存中使用。 |
 | `--detect-defects` | 提示疑似地平线倾斜、主体截断、背景杂乱、高光溢出或暗部细节丢失，不扣分。 |
 | `--personalize` | 累计 20 条确认过的人工选择后应用本机偏好。推荐调整不超过 ±5 分，保留原始评分。 |
-| `--preset NAME` | 选择 `grid9`、`avatar`、`phone-wallpaper` 或 `desktop-wallpaper`。裁切只用于预览，导出复制完整原图。 |
+| `--preset NAME` | 选择 `grid9`、`avatar`、`phone-wallpaper` 或 `desktop-wallpaper`。裁切只用于预览，导出复制完整原图。不能与 `--move` 或 `--exif` 同用。 |
 | `--top N` | 按分数选前 N 张，默认 30。 |
 | `--threshold SCORE` | 最低分。普通模式下替代 `--top`，智能选片和去重补足仍受 `--top` 上限约束。 |
 | `--smart-select` | 智能选片。合并近重复图和相似连拍，每组择优后递补至 N 张。有本地人像模型时参考睁眼及人脸清晰度。 |
 | `--fill-top` | 仅去重补足，跳过近重复图并递补，不做连拍或表情分析。智能选片已包含此功能。 |
-| `--no-vlm` | 禁用 VLM，仅用 CV（零 API 成本） |
+| `--no-vlm` | 关闭 FlashGaze 的 VLM 请求，无需 VLM 密钥。插件和 BRISQUE 模型下载由各自的配置控制。 |
 | `--enable-composition` | 启用构图评分 *（实验性）* |
 | `--enable-noise` | 启用 BRISQUE 噪点评分。安装 `cv-enhanced` 扩展以使用 `opencv-contrib-python-headless`。模型随包分发在 `flashgaze/models/brisque/`。 |
 | `--enable-color` | 启用色彩丰富度评分 |
@@ -1123,6 +1141,8 @@ Windows 下通过管道读取 JSON 时，可给子进程设置 `PYTHONUTF8=1`，
 
 `flashgaze cleanup` 支持 `--top`、`--threshold`、`--no-vlm`、`--workers`、`--scene` 等评分参数，完整列表可运行 `flashgaze cleanup --help` 查看。清理和恢复默认输出可读文本，使用 `--json` 可获取结构化报告。
 
+CLI 和 MCP 清理均支持基础智能选片和去重补足。若生效配置中启用了 `balance`、`classify`、`group_people`、`detect_defects`、`personalize` 或 `preset`，清理会拒绝执行。请先关闭这些高级设置再预览。
+
 <!-- BEGIN cleanup-zh -->
 | 参数 | 说明 |
 |---|---|
@@ -1162,7 +1182,7 @@ Windows 下通过管道读取 JSON 时，可给子进程设置 `PYTHONUTF8=1`，
 | `--action ACTION` | 查看 `show`（默认）、保留 `keep`、排除 `exclude`、换片 `swap`、单步撤销 `undo`、恢复初选 `reset`、确认学习 `learn` 或复制 `export`。 |
 | `--photo-id N` | 保留、排除或换出的照片编号。换出时该照片须已入选。 |
 | `--replace-with N` | 换入的未入选照片编号。 |
-| `--revision N` | 当前版本号 `summary.review.revision`，修改和导出时必填。 |
+| `--revision N` | 当前版本号 `summary.review.revision`，除 `show` 外均必填。`export` 和 `learn` 不增加版本号。 |
 | `--dest-dir PATH` | 复制到照片目录内的子目录，默认 `./精选`。仅 `export` 可用。 |
 | `--json` | 复选默认输出 JSON。 |
 | `--version` | 显示版本号并退出 |
@@ -1320,7 +1340,9 @@ flashgaze score ./photos --no-vlm --enable-plugins --plugin-dir ./trusted-plugin
 
 **允许扫描的目录**由 `FLASHGAZE_MCP_ALLOWED_ROOTS` 指定，多个目录用逗号分隔。未配置或列表为空时默认仅限 MCP 服务器工作目录。如果照片放在其他位置，请将所在目录加入服务器配置并重启服务。
 
-- `score_images`、`review_selection`、`export_selected_images` 和对应预检在扫描前解析 `directory` 的真实路径。源目录越界或路径解析失败时返回码 1，`details.kind="invalid_arguments"`。允许根内的目录不存在或没有支持的图片时返回码 3。导出目标须位于源目录内，移动文件或复用分数时同样适用。
+- `score_images`、`export_selected_images`、`review_selection` 和对应预检会先解析 `directory` 的真实路径。源目录越界或路径解析失败时返回码 1，`details.kind="invalid_arguments"`。允许根内的路径不存在或不是目录时返回码 3。
+- 目录评分和常规导出扫描不到支持的图片时也返回码 3。导出目标须位于源目录内，移动文件或复用分数时同样适用。
+- `review_selection` 按 ID 打开已有名单。名单不存在、ID 无效或版本冲突时返回码 1，文件读写异常或部分复制失败时可能返回码 5。名单中的原图缺失时，可查看 `summary.review.unavailable_ids`。
 - `score_uploaded_images` 将越界路径列入 `details.skipped`，`score_single_image` 以返回码 1 拒绝。两者都不会读取越界图片的内容。
 - `cleanup_workspace_images` 可独立指定工作空间。通过 MCP 恢复时，清单须位于允许根内。
 
@@ -1342,7 +1364,7 @@ MCP 服务可通过上方 `env` 中的 `FLASHGAZE_CONFIG_FILE` 加载 JSON 配�
 
 **在 MCP 内完成评分、导出或清理与回滚**
 
-1. 选择 `FLASHGAZE_MCP_ALLOWED_ROOTS` 内的工作空间，确保 MCP 可以回滚。工作空间越界时，清理预检会在 `details.warnings` 中列出该变量名。调用 `score_images(directory="C:/photos", top=30, no_vlm=True)`，解析返回的 JSON 文本并保留 `images` 数组。
+1. 选择 `FLASHGAZE_MCP_ALLOWED_ROOTS` 内的工作空间，便于通过 MCP 恢复。启用回收站时，若工作空间越界，清理预检会在 `details.warnings` 中列出该变量名。调用 `score_images(directory="C:/photos", top=30, no_vlm=True)`，解析返回的 JSON 文本并保留 `images` 数组。
 2. 导出时调用 `export_selected_images(directory="C:/photos", top=30, no_vlm=True, scored=images, trust_scored=True)`。仅在图片未改变且原始报告来源可信、未经修改时启用信任复用。传入 `scored` 后可查 `summary.scored_source`。导出和清理都会按当前 `threshold` 或 `top` 重算入选，并给新增图片补评分。默认传入 `scored` 只复用损坏标记，分数重新计算。
 3. 清理时用同一份可信报告调用 `cleanup_workspace_images(workspace="C:/photos", top=30, no_vlm=True, scored=images, trust_scored=True)`，核对 `details.deleted_files` 和 `summary.fingerprint`。确认后加 `dry_run=False` 再调用，保留 `recycle=True`。即使部分失败也要保存 `summary.delete_manifest`，检查 `summary.audit_failed`。
 4. 将非空清单路径传给 `restore_workspace_images(manifest=path)`，默认只预览。核对后加 `dry_run=False` 实际恢复，遇到同名文件会拒绝覆盖。若 `status="partial"`、`code=5`，查看 `details.failed`。回滚仅适用于有审计记录的回收站图片，无法撤销导出移动或永久删除。
@@ -1404,7 +1426,7 @@ flashgaze-webui --host 0.0.0.0 --port 8080 --allow-root ./photos
 
 - 选择服务端的照片目录，设置入选张数或正数阈值。界面将空白或零阈值视为未设置。普通 CLI 模式显式指定阈值 0 时，所有有效图片在去重前都会入选。
 - 选择「智能选片」或「仅去重补足」。评分后点击「开始复选」，在「当前照片」和「对比照片」两栏对比同组照片。输入已有复选 ID 并点击「打开 / 刷新」即可继续。复选导出只复制。
-- 勾选「禁用 VLM」后无需密钥，纯本地评分仍可调整并发数。表单优先于环境变量和服务进程的 `FLASHGAZE_CONFIG_FILE`。未勾选的复选框显式传入 `false`，留空的文本框可沿用配置值。
+- 勾选「禁用 VLM」后无需密钥，纯本地评分仍可调整并发数。智能选片、去重补足和高级选片若要调用模型，需勾选「允许高级选片调用视觉模型」，并取消勾选「禁用 VLM」。表单优先于环境变量和服务进程的 `FLASHGAZE_CONFIG_FILE`。留空的文本框可沿用配置值。
 - 用滑块分配已启用维度的权重。单独设为 0 的维度不参与加权。所有有效滑块都为 0 时，沿用配置文件或默认权重。
 - 按入选状态、最低分数或关键字筛选表格与缩略图画廊。筛选仅影响显示。界面表格有 18 列，分数经四舍五入，状态用勾号表示，省略 `path`。普通 CSV 和 XLSX 共用 19 列清单格式，智能选片、去重补足和复选报告附加入选详情。
 - 可将入选照片复制或移动到源目录内，或下载 JSON、CSV、XLSX 报告。下载 XLSX 需要 `xlsx` 扩展。
@@ -1415,7 +1437,9 @@ flashgaze-webui --host 0.0.0.0 --port 8080 --allow-root ./photos
 
 将通用 Skill 压缩包中的 `flashgaze/` 整个目录放入宿主的技能目录。保留 [SKILL.md](SKILL.md)、`scripts/` 和 `references/`。技能通过宿主当前模型看图，独立的 Python 工具仅在本机处理文件。技能包不带模型、密钥或推理服务，模型能否看图及图片是否离开本机由宿主决定。
 
-进入技能目录运行 `python -I scripts/fg.py --check`。缺依赖时执行 `python -I scripts/install.py`。参见[使用指南](使用指南.md)。在开发环境中通过 `python -m tools.package_skill` 生成通用技能包。独立安装程序还提供 `flashgaze-local` 同名操作入口。本节以下示例使用[独立程序](docs/standalone.md)。
+进入技能目录运行 `python -I scripts/fg.py --check`。`ready: true` 表示基础图片依赖就绪。处理 HEIC/HEIF 时还要确认 `heic: true`。缺依赖时执行 `python -I scripts/install.py`，需要 HEIC/HEIF 时加 `--heic`，再核对自检返回的解释器路径和支持情况。详见[使用指南](使用指南.md#安装通用-skill)。
+
+在开发环境中通过 `python -m tools.package_skill` 生成通用技能包。独立程序的 `flashgaze-local` 提供相同的本地操作子命令。技能依赖自检由 `scripts/fg.py` 提供，独立程序环境检查使用 `flashgaze --check`。本节以下示例使用[独立程序](docs/standalone.md)。
 
 <details>
 <summary><b>从 Python 调用单次评分</b></summary>
@@ -1464,7 +1488,7 @@ for img in report["images"]:
 | `FLASHGAZE_DEDUP_THRESHOLD` | 去重（`--enable-dedup`）PHash 汉明距离阈值，越小越严格 | `8` |
 | `FLASHGAZE_ALLOW_PRIVATE_TARGETS` | 只对可信的自托管端点设为 `true`，允许解析到私网、链路本地、保留或组播地址。`ollama` 默认已允许私网目标。 | `false` |
 | `FLASHGAZE_API_BASE_ALLOWLIST` | 以逗号分隔的主机后缀会整体替换内置清单。请保留仍需信任的官方域名。空值或非法输入回落到默认清单，匹配限主机本身或其子域名。 | `dashscope.aliyuncs.com`, `dashscope-intl.aliyuncs.com`, `api.openai.com`, `api.anthropic.com`, `localhost`, `host.docker.internal` |
-| `FLASHGAZE_MCP_ALLOWED_ROOTS` | 用于目录、单图和上传图片评分、导出源目录及恢复清单的允许根，默认是服务工作目录，多个根用英文逗号分隔。清理独立校验工作空间。 | `cwd` |
+| `FLASHGAZE_MCP_ALLOWED_ROOTS` | 用于目录、单图和上传图片评分、复选目录、导出源目录及恢复清单的允许根，默认是服务工作目录，多个根用英文逗号分隔。清理独立校验工作空间。 | `cwd` |
 | `FLASHGAZE_ALLOW_UNTRUSTED_API_BASE` | 设为 `1`/`true`/`yes`/`on` 表示已确认当前 `api_base` 可信，非白名单端点不再告警（自托管 / 自建网关场景）。 | `false` |
 | `FLASHGAZE_TIMEOUT` | 请求超时（秒） | `30` |
 | `FLASHGAZE_WORKERS` | CV 评分进程和 VLM 请求线程的并发数。 | `4` |
@@ -1500,11 +1524,17 @@ for img in report["images"]:
 
 - 常规 `score` 构造评分器失败通常返回 6，BRISQUE 完整性校验失败或评分阶段异常返回 4。单张图片失败通常只记录在该图的 `error` 中。
 - 批量清理护栏触发时不会删除图片。若要继续清理，请重新预览并确认本批清单。恢复已回收的照片则使用 `restore` 和对应审计清单。
-- [MCP](#mcp-server-1) 导出或清理部分失败时返回 `status="partial"` 和 `code=5`。导出失败详情见 `details.failures`，删除失败详情见 `details.delete_failures`。
+- [MCP](#mcp-server-1) 导出或清理部分失败时返回 `status="partial"` 和 `code=5`。常规导出失败详情见 `details.failures`，复选导出见 `summary.export.failures`，清理见 `details.delete_failures`。
 
 ## 测试
 
-在仓库根目录安装一次开发依赖，之后运行第二条命令即可复现本地门禁。
+日常开发只运行与本次改动直接相关的检查。每个任务的所有本地验收累计上限为 **120 秒**，等待和重跑时间都计入。修复后仅在剩余时间内复跑失败项一次。到时停止验收，说明尚未验证的内容及风险，继续开发。详见 [AGENTS.md 第 4 节](AGENTS.md#日常开发的验收上限)。
+
+例如，生成的参数表可用 `python -m tools.sync_docs --check` 核对。修改配额规则的输入校验时，可单独运行 `python -m pytest -q -x tests/test_quotas.py::test_invalid_rules`。
+
+### 本地完整验收
+
+仅在用户明确要求时执行全量验收或高耗时专项检查。下方第一条命令用于在仓库根目录首次安装开发依赖，第二条执行完整验收。CI 按工作流独立执行。
 
 <!-- BEGIN verify-zh -->
 ```bash
@@ -1629,7 +1659,7 @@ CI 的 `lint` 任务运行这两项检查。`pyproject.toml` 指定目标版本 
 
 [发布工作流](.github/workflows/release.yml) 构建源码包和 wheel、检查包内数据、在干净环境中试装 wheel、运行快速测试子集，并生成签名来源证明和 CycloneDX 物料清单。在 Actions 中手动选择 **Run workflow** 可演练这些步骤，跳过正式发布。核验方法见[发布说明](docs/agent-context/release.md)。
 
-1. 更新 [flashgaze/__init__.py](flashgaze/__init__.py) 中的 `__version__`，同步 README 版本徽章，并将 [CHANGELOG.md](CHANGELOG.md) 的待发布条目放到 `[x.y.z] - YYYY-MM-DD` 下。
+1. 更新 [flashgaze/__init__.py](flashgaze/__init__.py) 中的 `__version__`，同步 [SKILL.md](SKILL.md) 的 `metadata.version`、README 版本徽章和带版本号的 ZIP 示例，并将 [CHANGELOG.md](CHANGELOG.md) 的待发布条目放到 `[x.y.z] - YYYY-MM-DD` 下。
 2. 提交并推送这些更新，核对待发布提交的主 CI 结果。
 3. 在该提交上，用实际包版本替换 `x.y.z`，依次运行 `git tag vx.y.z` 和 `git push origin vx.y.z`。只有推送与包版本匹配的版本标签才会触发 PyPI 和 GitHub Release 发布。
 
@@ -1641,12 +1671,12 @@ CI 的 `lint` 任务运行这两项检查。`pyproject.toml` 指定目标版本 
 | PyPI 上传 | 先检查哪些文件已上传。PyPI 拒绝重复上传，GitHub Release 等待发布成功后才会创建。 |
 | 仅 GitHub Release | 包已发布到 PyPI，单独重跑失败的 `github-release` 任务。 |
 
-以下本地命令只覆盖构建与元数据检查。
+发布工作流发布 Python 分发包。通用 Skill ZIP 通过 `python -m tools.package_skill` 单独构建。本地构建时，Twine 只检查 wheel 与源码包，以免将 `dist/` 中的技能压缩包和报告混入校验。
 
 ```bash
 python -m pip install build twine
 python -m build
-python -m twine check --strict dist/*
+python -m twine check --strict dist/*.whl dist/*.tar.gz
 ```
 
 ---

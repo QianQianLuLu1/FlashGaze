@@ -14,31 +14,31 @@
 | 预览或清理未入选图片 | CLI `cleanup`、MCP `cleanup_workspace_images`，默认预览 |
 | 从回收站恢复 | CLI `restore` 默认执行，MCP `restore_workspace_images` 默认预览 |
 
-评分、复制、移动和清理是不同的操作。仅需筛选时读取报告的 `selected` 字段即可。启动前检查配置文件是否已启用导出、移动、写回或插件。`--no-vlm` 关闭 VLM 请求，插件仍可能执行外部操作。
+只需筛选时，读取报告的 `selected` 字段即可。运行前检查生效配置中的导出、移动、EXIF 写回和插件选项。`--no-vlm` 关闭 FlashGaze 的 VLM 请求。启用的插件仍可执行外部操作，缺失的 BRISQUE 模型能否联网下载由 `FLASHGAZE_BRISQUE_ALLOW_DOWNLOAD` 单独控制。
 
 ## 智能选片和人工复选
 
-用户要求「连拍挑最好的一张」「合照尽量没人闭眼」时用 `--smart-select`。仅要求「去重后选够 50 张」时用 `--fill-top --top 50`。两种模式默认本地运行，自动选择都遵守最低分和数量上限。用户仅要求排名或按分数筛选时保留普通模式。
+连拍择优、合照中优先挑选睁眼照片可用 `--smart-select`。只需去重后尽量选够 50 张，可用 `--fill-top --top 50`。两种模式默认本地运行，同时遵守最低分和数量上限。普通模式适合排名或单纯按分数筛选。
 
-1. 如果用户想稍后复选或换片，评分时传一个新 `review_id`（1–64 位英文字母、数字、下划线或连字符，避开设备保留名）。已有 ID 用 `review` 打开。若要求「先给我看」，给出编号、文件名、推荐理由和同组备选，到此暂停，等用户指示再导出。仅需一次报告时省略 ID。
-2. 从 `summary.selection` 读取目标、缺额 `shortfall`、原因和 `warnings`。智能选片结合近重复度、同目录两秒内的拍摄时间和画面相似度。人像扩展可提示疑似闭眼人数 `closed_faces`、嘴部特征和人脸清晰度。遇到缺模型、遮挡或结果不明时告知用户需要复核。不能把未知当作睁眼，不能据此推断情绪。没有合适替代时仍保留候选。
-3. 查 `summary.review.revision` 和 `images[].photo_id`，以展示给用户的编号为准。若「第三张」指当前列表的第三项，先映射到其真实编号。换出已选图，换入未选图。仅按明确指示用 `keep` 额外保留或 `exclude` 排除，排除后不自动补位。`reset` 会撤销整份名单的人工修改。每次修改均自动保存并返回新版本。遇到版本冲突，刷新并核对新名单再操作。
-4. 最终以 `selected` 为准，`automatic_selected` 和 `selection_reason` 保留初选判断。仅通过 `review --action export` 或 `review_selection(action="export", ...)` 复制复选结果。普通导出和清理会重算入选。清理另行保护当前及扫描范围内子相册所有复选名单里手动保留、换入的照片。排除照片只改变名单，绝不据此清理原图。
-5. 需要撤销时，按最新版本执行 `review --action undo`，可撤销最近一次有效的保留、排除、换片或恢复初选。查看 `summary.review.can_undo`，缺省表示没有可撤销操作。已导出的副本保持不变。遇到 `unavailable_ids` 时提示缺失编号，必要时先恢复原图。
+1. 保存复选名单时，CLI 评分传 `--review-id ID`，MCP 评分传 `review_id`。使用新的 ID，长度为 1–64 位，仅含英文字母、数字、下划线或连字符，避开设备保留名。已有名单用 `review --action show` 查看编号、文件名、推荐理由和同组备选。仅需一次报告可省略 ID。
+2. 从 `summary.selection` 读取目标、缺额 `shortfall`、原因和 `warnings`。智能选片结合近重复度、同目录两秒内的拍摄时间和画面相似度。人像扩展可提示疑似闭眼人数 `closed_faces`、嘴部特征和人脸清晰度。结果未知时无法判断是否睁眼，嘴部特征也不能说明情绪。没有合适替代时仍保留候选。
+3. 以 `images[].photo_id` 标识照片，列表位置可能随筛选变化。除 `show` 外，各操作都需传当前的 `summary.review.revision`。`swap` 换出已选图、换入未选图，`keep` 额外保留，`exclude` 排除且不自动补位，`reset` 撤销整份名单的人工修改。修改后自动保存并返回新版本。遇到版本冲突，刷新名单再操作。
+4. 最终入选以 `selected` 为准，`automatic_selected` 和 `selection_reason` 保留初选判断。用 `review --action export` 或 `review_selection(action="export", ...)` 复制复选结果。`exclude` 只改变名单，不删除原图。普通导出和清理会重算入选。清理额外保护当前及扫描范围内子相册所有复选名单中手动保留或换入的照片。
+5. `review --action undo` 可撤销最近一次有效的保留、排除、换片或恢复初选。`summary.review.can_undo` 缺省表示没有可撤销操作。已导出的副本保持不变。`summary.review.unavailable_ids` 列出原图缺失的编号。
 
 ## 选择高级功能
 
 | 用户目标 | 调用和说明 |
 |---|---|
-| 各天、场景或人物尽量均衡 | `score --balance date,scene,people --top 50`，只传用户需要的维度。与本轮最高可选分相差不超过 5 分才调整覆盖，仍遵守最低分。 |
-| 查看内容和可能的瑕疵 | `--classify --detect-defects`，展示 `tags`、`tag_source`、`defects` 和 `analysis_warning`。提示仅供复核，不能据此清理照片。 |
+| 各天、场景或人物尽量均衡 | `score --balance date,scene,people --top 50`，维度可按需组合。与本轮最高可选分相差不超过 5 分才调整覆盖，仍遵守最低分。 |
+| 查看内容和可能的瑕疵 | `--classify --detect-defects`，展示 `tags`、`tag_source`、`defects` 和 `analysis_warning`。瑕疵提示供复核，不扣分。 |
 | 按人物整理 | `--group-people` 或 `--balance people`。使用本地人像扩展，组名只在当前相册内有效，不推断身份。 |
 | 九宫格、头像或壁纸 | `--preset grid9`、`avatar`、`phone-wallpaper` 或 `desktop-wallpaper`。按 `summary.selection.presentation` 返回的编号排序。网页可显示裁切框和九宫格，只复制完整原图。 |
 | 撤销一次编辑 | `flashgaze review ./photos --review-id trip --action undo --revision 2`，替换为实际 ID 和版本。 |
-| 确认学习偏好 | 仅在用户明确要求学习时用 `review --action learn` 并传名单和版本。重复学习同一名单会更新其贡献。用户只要求选片时不写偏好。 |
-| 使用或管理偏好 | `--personalize` 使用累计 20 条以上确认记录的统计。查看 `preference_adjustment` 与原始 `score`，调整范围 ±5。用 `preferences --action show` 查看，用户明确要求时才使用 `pause`、`resume` 或 `clear`。 |
+| 确认学习偏好 | `review --action learn` 配合名单 ID 和当前版本，把已确认的人工选择写入本机偏好。重复学习同一名单会更新其贡献。普通选片不写偏好。 |
+| 使用或管理偏好 | `--personalize` 使用累计 20 条以上确认记录的统计。查看 `preference_adjustment` 与原始 `score`，调整范围 ±5。`preferences --action show` 查看偏好，`pause`、`resume` 和 `clear` 分别暂停、恢复和清空偏好。 |
 
-高级参数自动启用智能选片，默认本地分析。场景均衡和九宫格启用分类，人物均衡启用分组。缺少可选模型时报告限制并继续基础推荐。只有明确允许发送照片时才用 `--enable-vlm` 或 MCP 的 `no_vlm=False`。MCP 批量评分、上传评分和导出使用同名下划线参数，偏好管理调用 `manage_preferences(action="show")`。普通清理不接受高级推荐参数。先检查 `summary.review_error` 和 `protected`（MCP 为 `details.protected_files`），保护名单不能被强制删除绕过。
+高级选片参数自动启用智能选片，默认本地分析。场景均衡和九宫格启用分类，人物均衡启用分组。缺少可选模型时报告限制并继续基础推荐。CLI 的 `--enable-vlm` 和 MCP 显式传入的 `no_vlm=False` 允许本次评分向配置的端点发送图片和提示词。MCP 批量评分、上传评分和导出使用同名下划线参数，偏好管理调用 `manage_preferences(action="show")`。
 
 以下示例假设初选 #3 已选、#7 未选，初始版本为 1。执行时替换实际编号和版本。
 
@@ -110,11 +110,11 @@ flashgaze score ./photos --threshold 75 --json --no-vlm
 
 普通模式下 `threshold` 优先于 `top`。分数相同时按路径升序。损坏图片不参与入选。去重会取消副本的入选标记，最终张数可能少于 `top`。
 
-需要复制精选时，使用 `flashgaze score ./photos --top 30 --json --no-vlm --export`。默认导出目录为 `./photos/精选`。指定 `--move` 会移动原图。启用 VLM 前，先配置可信端点和密钥，再去掉 `--no-vlm` 并确认有效配置已启用 VLM。
+需要复制精选时，使用 `flashgaze score ./photos --top 30 --json --no-vlm --export`。默认导出目录为 `./photos/精选`。`--move` 与 `--export` 一起使用时会移动原图。`--review-id` 和 `--preset` 均不允许同时移动原图或写回 EXIF。要使用 VLM，先配置可信端点和密钥，再将 `--no-vlm` 换成 `--enable-vlm`。
 
 ### 长任务与超时恢复
 
-为每批图片预先选定 ID，使用 1–64 位英文字母、数字、下划线或连字符，避开 Windows 设备保留名。任务保存在评分目录的 `.flashgaze_tasks/<ID>/`。以下示例使用纯 CV，有 VLM 配置时可在首次和续跑命令中都去掉 `--no-vlm`。
+为每批图片预先选定 ID，使用 1–64 位英文字母、数字、下划线或连字符，避开 Windows 设备保留名。任务保存在评分目录的 `.flashgaze_tasks/<ID>/`。以下示例关闭 VLM。需要 VLM 时，首次和续跑命令都将 `--no-vlm` 换成 `--enable-vlm`，保持有效配置一致。
 
 ```bash
 flashgaze score ./photos --task trip_01 --task-budget 45 --top 30 --no-vlm
@@ -145,9 +145,10 @@ flashgaze score ./photos --task-result trip_01
 }
 ```
 
-`FLASHGAZE_MCP_ALLOWED_ROOTS` 用英文逗号分隔多个目录，未设置或列表为空时使用服务进程的工作目录。目录评分、导出、单图评分、上传列表及恢复清单受此范围限制。调整客户端环境变量后重启服务。
+`FLASHGAZE_MCP_ALLOWED_ROOTS` 用英文逗号分隔多个目录，未设置或列表为空时使用服务进程的工作目录。目录评分、复选、导出、单图评分、上传列表及恢复清单受此范围限制。调整客户端环境变量后重启服务。
 
-- `score_images`、`review_selection` 和 `export_selected_images` 及其预检先检查源目录真实路径。越界或解析失败返回 1，允许根内的目录不存在或无有效图片时返回 3。导出目标还须在源工作空间内。
+- `score_images`、`review_selection`、`export_selected_images` 和对应预检先解析源目录真实路径。越界或解析失败返回 1，允许根内的目录不存在返回 3。评分和普通导出扫描不到支持的图片时返回 3。导出目标须位于源工作空间内。
+- `review_selection` 按 ID 读取已有名单，记录不存在或不完整时返回 1。即使原图缺失，仍可用 `show` 查看名单和 `summary.review.unavailable_ids`。
 - `cleanup_workspace_images` 可独立指定 `workspace`。恢复时，`.flashgaze_deleted_*.jsonl` 清单需位于允许根内，不能使用链接，且清单每条记录的工作空间应与清单所在目录一致。
 - 五个评分相关工具省略 `no_downscale` 时继承配置文件。显式 `False` 允许 CV 将长边预缩放至最多 2048 像素。`True` 仅跳过这一步，清晰度、噪点和 VLM 编码仍有各自的尺寸限制。
 
@@ -218,6 +219,10 @@ flashgaze cleanup ./photos --top 30 --no-vlm --dry-run --json
 - 需要恢复时使用 `summary.delete_manifest` 的实际路径。先执行 `flashgaze restore "清单路径" --dry-run --json`，核对 `summary.pending` 和 `failed` 后去掉 `--dry-run` 执行。恢复拒绝覆盖已有文件。
 
 ### 两种入口的清理限制
+
+清理支持智能选片和去重补足。若合并配置后仍启用了 `balance`、`classify`、`group_people`、`detect_defects`、`personalize` 或 `preset` 中的任一项，CLI 和 MCP 的预检及清理都会返回 1。请检查 `FLASHGAZE_CONFIG_FILE` 和 CLI `--config-file` 指定的文件。关闭冲突设置后重新预览，或单独评分并复制复选结果。
+
+核对 `summary.review_error` 及受保护的照片，CLI 查看 `protected`，MCP 查看 `details.protected_files`。强制清理也会保留受保护的原图。
 
 当评分记录总数至少为 6，且待删数占可评分图片的比例**超过 95%** 时，普通实际清理会整批拦截。损坏图计入记录总数，计算占比时排除。仅 CLI 支持通过 `--guard-min-sample` 或配置项 `cleanup_guard_min_sample` 调整最小样本量。
 
@@ -293,12 +298,12 @@ flashgaze cleanup ./photos --top 30 --no-vlm --dry-run --json
 | `--group-people` | 用可选本地人像扩展在本相册内分组，报告只有匿名组名，人脸向量仅在内存中使用。 |
 | `--detect-defects` | 提示疑似地平线倾斜、主体截断、背景杂乱、高光溢出或暗部细节丢失，不扣分。 |
 | `--personalize` | 累计 20 条确认过的人工选择后应用本机偏好。推荐调整不超过 ±5 分，保留原始评分。 |
-| `--preset NAME` | 选择 `grid9`、`avatar`、`phone-wallpaper` 或 `desktop-wallpaper`。裁切只用于预览，导出复制完整原图。 |
+| `--preset NAME` | 选择 `grid9`、`avatar`、`phone-wallpaper` 或 `desktop-wallpaper`。裁切只用于预览，导出复制完整原图。不能与 `--move` 或 `--exif` 同用。 |
 | `--top N` | 按分数选前 N 张，默认 30。 |
 | `--threshold SCORE` | 最低分。普通模式下替代 `--top`，智能选片和去重补足仍受 `--top` 上限约束。 |
 | `--smart-select` | 智能选片。合并近重复图和相似连拍，每组择优后递补至 N 张。有本地人像模型时参考睁眼及人脸清晰度。 |
 | `--fill-top` | 仅去重补足，跳过近重复图并递补，不做连拍或表情分析。智能选片已包含此功能。 |
-| `--no-vlm` | 禁用 VLM，仅用 CV（零 API 成本） |
+| `--no-vlm` | 关闭 FlashGaze 的 VLM 请求，无需 VLM 密钥。插件和 BRISQUE 模型下载由各自的配置控制。 |
 | `--enable-composition` | 启用构图评分 *（实验性）* |
 | `--enable-noise` | 启用 BRISQUE 噪点评分。安装 `cv-enhanced` 扩展以使用 `opencv-contrib-python-headless`。模型随包分发在 `flashgaze/models/brisque/`。 |
 | `--enable-color` | 启用色彩丰富度评分 |
@@ -350,7 +355,7 @@ flashgaze cleanup ./photos --top 30 --no-vlm --dry-run --json
 | `--action ACTION` | 查看 `show`（默认）、保留 `keep`、排除 `exclude`、换片 `swap`、单步撤销 `undo`、恢复初选 `reset`、确认学习 `learn` 或复制 `export`。 |
 | `--photo-id N` | 保留、排除或换出的照片编号。换出时该照片须已入选。 |
 | `--replace-with N` | 换入的未入选照片编号。 |
-| `--revision N` | 当前版本号 `summary.review.revision`，修改和导出时必填。 |
+| `--revision N` | 当前版本号 `summary.review.revision`，除 `show` 外均必填。`export` 和 `learn` 不增加版本号。 |
 | `--dest-dir PATH` | 复制到照片目录内的子目录，默认 `./精选`。仅 `export` 可用。 |
 | `--json` | 复选默认输出 JSON。 |
 | `--version` | 显示版本号并退出 |
@@ -382,7 +387,7 @@ flashgaze cleanup ./photos --top 30 --no-vlm --dry-run --json
 | `FLASHGAZE_DEDUP_THRESHOLD` | 去重（`--enable-dedup`）PHash 汉明距离阈值，越小越严格 | `8` |
 | `FLASHGAZE_ALLOW_PRIVATE_TARGETS` | 只对可信的自托管端点设为 `true`，允许解析到私网、链路本地、保留或组播地址。`ollama` 默认已允许私网目标。 | `false` |
 | `FLASHGAZE_API_BASE_ALLOWLIST` | 以逗号分隔的主机后缀会整体替换内置清单。请保留仍需信任的官方域名。空值或非法输入回落到默认清单，匹配限主机本身或其子域名。 | `dashscope.aliyuncs.com`, `dashscope-intl.aliyuncs.com`, `api.openai.com`, `api.anthropic.com`, `localhost`, `host.docker.internal` |
-| `FLASHGAZE_MCP_ALLOWED_ROOTS` | 用于目录、单图和上传图片评分、导出源目录及恢复清单的允许根，默认是服务工作目录，多个根用英文逗号分隔。清理独立校验工作空间。 | `cwd` |
+| `FLASHGAZE_MCP_ALLOWED_ROOTS` | 用于目录、单图和上传图片评分、复选目录、导出源目录及恢复清单的允许根，默认是服务工作目录，多个根用英文逗号分隔。清理独立校验工作空间。 | `cwd` |
 | `FLASHGAZE_ALLOW_UNTRUSTED_API_BASE` | 设为 `1`/`true`/`yes`/`on` 表示已确认当前 `api_base` 可信，非白名单端点不再告警（自托管 / 自建网关场景）。 | `false` |
 | `FLASHGAZE_TIMEOUT` | 请求超时（秒） | `30` |
 | `FLASHGAZE_WORKERS` | CV 评分进程和 VLM 请求线程的并发数。 | `4` |

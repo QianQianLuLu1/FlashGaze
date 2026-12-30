@@ -1,6 +1,8 @@
 # FlashGaze 常见问题与回归验证
 
-从仓库根运行下面的命令。完整安装与检查入口见 [AGENTS.md §5](../../AGENTS.md)。涉及文件移动、恢复或 EXIF 写回的测试使用临时副本。回退代码无法撤销已删除的文件、已发出的 VLM 请求或已发布的分发包。
+各节列出对应症状的排查方法和可选命令。在仓库根目录按改动选择相关检查，每项日常任务的本地验证累计不超过 120 秒，含等待和复跑。修复后只复跑失败项一次。仅在用户明确要求时运行全量测试、快照复验、浏览器矩阵、性能基准或千图验收等高成本检查。详见 [AGENTS.md 第 4 节](../../AGENTS.md#日常开发的验收上限)。
+
+涉及文件移动、恢复或 EXIF 写回的测试使用临时副本。回退代码无法撤销已删除的文件、已发出的 VLM 请求或已发布的分发包。
 
 ## 3.1 NumPy 版本和 Python 下限
 
@@ -52,7 +54,7 @@ mypy 按目标平台解析标准库类型。可运行 `python -m mypy --platform
 
 ## 3.11 人像依赖与 MCP 标准流
 
-缺少 `pkg_resources` 时人像评分可能不可用。[CI 扩展依赖](../../.github/requirements-extras.txt)限制 setuptools 版本并检查模型包能否导入。产品安装依赖见 `pyproject.toml`。
+`face_recognition_models` 依赖 `pkg_resources`。为此，[人像扩展](../../pyproject.toml)和 [CI 扩展依赖](../../.github/requirements-extras.txt)均指定 `setuptools<82`。缺少 `pkg_resources` 时人像评分不可用。CI 还会检查模型包能否导入。
 
 [`guard_import`](../../flashgaze/utils/optional.py) 临时隔离标准输入输出，将导入时的 `SystemExit` 转为 `ImportError`。Windows 实际启动 MCP 服务时，在启动 stdio 读线程前先加载人像和去重模块。可分别运行 `tests/test_portrait_import_guard.py`、`tests/test_optional.py` 和 `tests/test_mcp_stdio.py`，区分缺包、导入期退出和本地库阻塞。
 
