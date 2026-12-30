@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798586100286,
+  "lastUpdate": 1798616321419,
   "repoUrl": "https://github.com/QianQianLuLu1/FlashGaze",
   "entries": {
     "Benchmark": [
@@ -8273,6 +8273,86 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.000017414231270869557",
             "extra": "mean: 645.8397100010416 usec\nrounds: 100"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "283140742+QianQianLuLu1@users.noreply.github.com",
+            "name": "QianQianLuLu1",
+            "username": "QianQianLuLu1"
+          },
+          "committer": {
+            "email": "283140742+QianQianLuLu1@users.noreply.github.com",
+            "name": "QianQianLuLu1",
+            "username": "QianQianLuLu1"
+          },
+          "distinct": true,
+          "id": "1e64549bc4b26b6fb690734c076fbb3f6556e9df",
+          "message": "docs: 修订选片与发布指南，限制日常验收累计用时为 120 秒\n\n同步中英文命令参考和 Skill 操作说明，明确复选、清理及恢复条件。日常开发仅验证相关改动，修复后只复跑失败项一次，完整验收按需执行。",
+          "timestamp": "2026-12-30T15:36:55+08:00",
+          "tree_id": "c938024155f8391f89d96ab185342ff0ed680644",
+          "url": "https://github.com/QianQianLuLu1/FlashGaze/commit/1e64549bc4b26b6fb690734c076fbb3f6556e9df"
+        },
+        "date": 1798616320860,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "benchmarks/test_batch_bench.py::test_score_batch_small_20",
+            "value": 14.594512486656207,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0012744533913498027",
+            "extra": "mean: 68.51890400000015 msec\nrounds: 7"
+          },
+          {
+            "name": "benchmarks/test_cv_engine_bench.py::test_evaluate_2000x1500",
+            "value": 13.731179427573306,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0025833906748837115",
+            "extra": "mean: 72.82695600000099 msec\nrounds: 8"
+          },
+          {
+            "name": "benchmarks/test_cv_engine_bench.py::test_evaluate_512x384",
+            "value": 251.84940891268855,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0001696555062551186",
+            "extra": "mean: 3.970626749998374 msec\nrounds: 8"
+          },
+          {
+            "name": "benchmarks/test_cv_engine_bench.py::test_compute_sharpness_inmemory",
+            "value": 3057.825486972316,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00001589645618997225",
+            "extra": "mean: 327.02978121558624 usec\nrounds: 1810"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_decode_bgr_jpeg_2000x1500",
+            "value": 21.494628151734503,
+            "unit": "iter/sec",
+            "range": "stddev: 0.007710042117847193",
+            "extra": "mean: 46.52325190000113 msec\nrounds: 10"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_downscale_inter_area_3840",
+            "value": 49.665543513174235,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00032985426674128805",
+            "extra": "mean: 20.134683510203423 msec\nrounds: 49"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_encode_bgr_b64_2000x1500",
+            "value": 106.4021718205608,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0002694905745542097",
+            "extra": "mean: 9.39830440384642 msec\nrounds: 104"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_iter_images_scan",
+            "value": 2064.2835655128074,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000010652259008359733",
+            "extra": "mean: 484.4295700002732 usec\nrounds: 100"
           }
         ]
       }
