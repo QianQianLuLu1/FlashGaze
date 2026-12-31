@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798673034441,
+  "lastUpdate": 1798758981270,
   "repoUrl": "https://github.com/QianQianLuLu1/FlashGaze",
   "entries": {
     "Benchmark": [
@@ -8438,6 +8438,91 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.000005500010019116872",
             "extra": "mean: 391.05364000000975 usec\nrounds: 100"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "QianQianLuLu1",
+            "username": "QianQianLuLu1",
+            "email": "283140742+QianQianLuLu1@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "QianQianLuLu1",
+            "username": "QianQianLuLu1",
+            "email": "283140742+QianQianLuLu1@users.noreply.github.com"
+          },
+          "id": "1e64549bc4b26b6fb690734c076fbb3f6556e9df",
+          "message": "docs: 修订选片与发布指南，限制日常验收累计用时为 120 秒\n\n同步中英文命令参考和 Skill 操作说明，明确复选、清理及恢复条件。日常开发仅验证相关改动，修复后只复跑失败项一次，完整验收按需执行。",
+          "timestamp": "2026-12-30T07:36:55Z",
+          "url": "https://github.com/QianQianLuLu1/FlashGaze/commit/1e64549bc4b26b6fb690734c076fbb3f6556e9df"
+        },
+        "date": 1798758980948,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "benchmarks/test_batch_bench.py::test_score_batch_small_20",
+            "value": 12.618150002483626,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0025695001915854413",
+            "extra": "mean: 79.25092028571308 msec\nrounds: 7"
+          },
+          {
+            "name": "benchmarks/test_batch_bench.py::test_score_batch_full_100_2000x1500",
+            "value": 0.33319870228741605,
+            "unit": "iter/sec",
+            "range": "stddev: 0.06396187650090636",
+            "extra": "mean: 3.0012121689999964 sec\nrounds: 3"
+          },
+          {
+            "name": "benchmarks/test_cv_engine_bench.py::test_evaluate_2000x1500",
+            "value": 12.470834692732353,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0022105883517492377",
+            "extra": "mean: 80.18709449999939 msec\nrounds: 8"
+          },
+          {
+            "name": "benchmarks/test_cv_engine_bench.py::test_evaluate_512x384",
+            "value": 203.1003522648641,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00007007709293920119",
+            "extra": "mean: 4.9236743750000755 msec\nrounds: 8"
+          },
+          {
+            "name": "benchmarks/test_cv_engine_bench.py::test_compute_sharpness_inmemory",
+            "value": 2663.4491023048117,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000012914989220380928",
+            "extra": "mean: 375.4530165921517 usec\nrounds: 1567"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_decode_bgr_jpeg_2000x1500",
+            "value": 18.782512752616668,
+            "unit": "iter/sec",
+            "range": "stddev: 0.007134981738053998",
+            "extra": "mean: 53.24101270000128 msec\nrounds: 10"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_downscale_inter_area_3840",
+            "value": 42.668192126640854,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0003992617968594212",
+            "extra": "mean: 23.436662069767596 msec\nrounds: 43"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_encode_bgr_b64_2000x1500",
+            "value": 93.49342433997315,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00022257676900974381",
+            "extra": "mean: 10.695939388888656 msec\nrounds: 90"
+          },
+          {
+            "name": "benchmarks/test_image_io_bench.py::test_iter_images_scan",
+            "value": 1814.3993892580415,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000008096432137413281",
+            "extra": "mean: 551.146570000185 usec\nrounds: 100"
           }
         ]
       }
