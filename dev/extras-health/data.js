@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798677547408,
+  "lastUpdate": 1798764365946,
   "repoUrl": "https://github.com/QianQianLuLu1/FlashGaze",
   "entries": {
     "FlashGaze Extras Coverage": [
@@ -4112,6 +4112,63 @@ window.BENCHMARK_DATA = {
             "range": "RANGE",
             "unit": "%",
             "extra": "2026-12-31T00:38:49.923419+00:00"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "QianQianLuLu1",
+            "username": "QianQianLuLu1",
+            "email": "283140742+QianQianLuLu1@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "QianQianLuLu1",
+            "username": "QianQianLuLu1",
+            "email": "283140742+QianQianLuLu1@users.noreply.github.com"
+          },
+          "id": "1e64549bc4b26b6fb690734c076fbb3f6556e9df",
+          "message": "docs: 修订选片与发布指南，限制日常验收累计用时为 120 秒\n\n同步中英文命令参考和 Skill 操作说明，明确复选、清理及恢复条件。日常开发仅验证相关改动，修复后只复跑失败项一次，完整验收按需执行。",
+          "timestamp": "2026-12-30T07:36:55Z",
+          "url": "https://github.com/QianQianLuLu1/FlashGaze/commit/1e64549bc4b26b6fb690734c076fbb3f6556e9df"
+        },
+        "date": 1798764365204,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "flashgaze.mcp_server",
+            "value": 90.41,
+            "range": "RANGE",
+            "unit": "%",
+            "extra": "2027-01-01T00:45:50.125167+00:00"
+          },
+          {
+            "name": "flashgaze.webui.app",
+            "value": 89.69,
+            "range": "RANGE",
+            "unit": "%",
+            "extra": "2027-01-01T00:45:50.125167+00:00"
+          },
+          {
+            "name": "flashgaze.core.xlsx_exporter",
+            "value": 100,
+            "range": "RANGE",
+            "unit": "%",
+            "extra": "2027-01-01T00:45:50.125167+00:00"
+          },
+          {
+            "name": "flashgaze.core.deduplicator",
+            "value": 89.02,
+            "range": "RANGE",
+            "unit": "%",
+            "extra": "2027-01-01T00:45:50.125167+00:00"
+          },
+          {
+            "name": "flashgaze.core.portrait_engine",
+            "value": 90.78,
+            "range": "RANGE",
+            "unit": "%",
+            "extra": "2027-01-01T00:45:50.125167+00:00"
           }
         ]
       }
